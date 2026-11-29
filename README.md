@@ -22,7 +22,9 @@ All other routes are unavailable. The internal pricing estimator uses integer mi
 
 ## Scope
 
-The planned modular API handles organizational operations, authentication, official transactions and licensing. No standalone document library, general import, editor, or signing workflow. Files are handled only within authorized application requirements, requested replacements and final release. Electronic Signatures is an optional local own-signature image download utility, not a backend signing service. Native and hosted forms plus external website/API bridge share one case engine. Storage is optional: data-only services need none; file-enabled services can use optional paid TalaWorks Storage ($10/TB/month), approved customer storage or external connector. No actual provisioning or billing is implemented. Requested replacement keeps the case ID; repeat submission is independent, not a version. Supabase Cloud is the initial managed database and authentication platform. Self-hosted Supabase (on Hetzner or other approved infrastructure) and optional organization-owned deployments remain supported architectural targets. No live project is connected yet.
+Group-first submission platform and TalaBridge. An account creates or joins independent Submission Groups with explicit grants; no mandatory organization, service, department or standalone form. Groups accept files and optional metadata, or metadata only, through native/hosted intake or trusted external websites/APIs. One case ID and distinct tracking reference per independent application; requested file replacement keeps identity; repeat is new case. No version history, general document import/library, editor or signing API. Download-only visual signature utility is local. Optional managed storage $10/TB/month, BYOS or verified connector; data-only no storage charge. Private billing account can sponsor multiple groups, distinct eligible internal members counted once per payer, never grants content access. Proposed Group tier replaces Organization without changing agreed historical pricing. No actual storage provision or billing.
+
+Supabase Cloud initial Auth/PostgreSQL, portable self-hosted deployment later. Previous project access checked successfully; application not connected and no migrations applied. See [submission access plan](docs/submission-access.md) and [architecture](docs/architecture.md).
 
 ## Deployment policy: cloud first, self-host ready
 
@@ -40,10 +42,10 @@ Before applying migrations:
 1. Verify authorized access to the selected project and inspect existing schemas, migration history and environment status without changing data.
 2. Configure the project URL and publishable key privately; use a server-only database connection string or privileged credentials only where needed. The example environment values are placeholders, and the current starter does not consume them yet.
 3. Develop and test versioned schema migrations and authorization policies against a local/test environment before applying reviewed migrations to the selected cloud project.
-4. Verify tenant isolation, applicant ownership, action permissions, backups and recovery before accepting real records.
+4. Verify group isolation, applicant ownership, action permissions, backups and recovery before accepting real records.
 
 A subsequent read-only check verified project access, healthy status and an empty public table list and migration history. Reverify before migration. No database mutation, migration or live application connection has been completed.
 
 ## Status and safety
 
-Foundation only. No production authentication, billing, database, storage connections, synchronization or deployment is enabled. Do not use with real organizational records until integration and security testing are complete. Do not commit credentials or customer data.
+Foundation only. No production authentication, billing, database, storage connections, synchronization or deployment is enabled. Do not use with real submission records until integration and security testing are complete. Do not commit credentials or customer data.
