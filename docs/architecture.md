@@ -6,7 +6,7 @@ Start as a modular monolith. TalaWorks focuses on submissions, tracking, workflo
 
 ## Deployment decision: Supabase Cloud first
 
-Use managed Supabase Cloud initially for PostgreSQL and authentication. The application API remains independently deployable. Preserve the ability to move to self-hosted Supabase using Docker on Hetzner or another approved host, and to operate customer-owned nodes later. Do not require a cloud-specific service for core business logic without documenting a portable alternative.
+Use managed Supabase Cloud initially for PostgreSQL and authentication. The application API remains independently deployable. Use the existing owner-selected Supabase Cloud project as the initial development target; the exact project reference is kept in private project documentation and environment configuration. Access verification is pending because the connected accounts lack permission. Do not create a replacement project, assume the target is empty, or apply migrations until access, existing schema/migration history and environment readiness have been verified. Preserve the ability to move to self-hosted Supabase using Docker on Hetzner or another approved host, and to operate customer-owned nodes later. Do not require a cloud-specific service for core business logic without documenting a portable alternative.
 
 - Version SQL schema migrations, RLS policies, database functions and extension requirements; validate on cloud and a compatible self-hosted test environment before migration.
 - Keep project URLs, keys, database connections, auth issuer and related settings environment-specific. Never commit real credentials. Validate tokens and tenant membership on the server; do not expose privileged keys to the browser.

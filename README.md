@@ -32,6 +32,18 @@ A future move to self-hosted Supabase requires a tested backup and restore, comp
 
 See [architecture and implementation plan](docs/architecture.md) and [submission identity, authorization and lifecycle plan](docs/submission-access.md).
 
+## Selected Supabase Cloud environment
+
+The owner has designated an existing Supabase Cloud project for the initial TalaWorks development database. Its exact project reference is recorded in the private frontend implementation plan and must be supplied through environment configuration; do not hardcode it in this public repository.
+
+Before applying migrations:
+1. Verify authorized access to the selected project and inspect existing schemas, migration history and environment status without changing data.
+2. Configure the project URL and publishable key privately; use a server-only database connection string or privileged credentials only where needed. The example environment values are placeholders, and the current starter does not consume them yet.
+3. Develop and test versioned schema migrations and authorization policies against a local/test environment before applying reviewed migrations to the selected cloud project.
+4. Verify tenant isolation, applicant ownership, action permissions, backups and recovery before accepting real records.
+
+Access verification is currently blocked by the connected Supabase accounts returning permission errors. No database inspection, migration or live application connection has been completed.
+
 ## Status and safety
 
 Foundation only. No production authentication, billing, database, storage connections, synchronization or deployment is enabled. Do not use with real organizational records until integration and security testing are complete. Do not commit credentials or customer data.
