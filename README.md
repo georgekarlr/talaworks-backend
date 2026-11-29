@@ -2,20 +2,30 @@
 
 Backend foundation for an infrastructure-independent digital workplace.
 
+## Run locally
+
+Requires Node.js 22.18+ (or a supported newer release). No external dependencies are needed for this foundation.
+
+```sh
+npm start
+npm test
+```
+
+The development server binds to 127.0.0.1:8080 by default. Set HOST and PORT in your environment to override them. The sample environment file is documentation; it is not loaded automatically.
+
+| Method | Route | Behavior |
+|---|---|---|
+| GET | /health or /api/v1/health | Process health |
+| GET | /ready | Returns 503 until production dependencies are implemented |
+
+All other routes are unavailable. The internal pricing estimator uses integer minor currency units: base fee + additional member quantity times unit rate + recurring add-ons. No fixed seat packages or real charges are implemented.
+
 ## Scope
 
-A modular, server-authoritative API for organizational operations. Document editing remains client-side; permanent customer document binaries belong in customer-owned storage. The intended production database and identity layer is PostgreSQL/Supabase, with optional organization-owned deployments.
+The planned modular API handles organizational operations, authentication, official transactions and licensing. Document editing remains client-side; permanent customer files belong in customer-owned storage. PostgreSQL/Supabase and optional organization-owned deployments are planned, not connected.
 
-## Development status
+See [architecture and implementation plan](docs/architecture.md).
 
-Initial foundation only. No production authentication, billing, storage connections, synchronization or deployment is enabled. Do not use for real organizational records until security and integration testing are complete.
+## Status and safety
 
-## Design goals
-
-- Tenant isolation and explicit authorization on every protected operation.
-- Base subscription plus individually priced additional members, without fixed seat packages.
-- Customer-owned file storage and independent backups.
-- Optional federation using authorized, versioned events and one authoritative owner per record.
-- Composable business logic and versioned API contracts.
-
-No customer data or credentials should be committed to this repository.
+Foundation only. No production authentication, billing, database, storage connections, synchronization or deployment is enabled. Do not use with real organizational records until integration and security testing are complete. Do not commit credentials or customer data.
