@@ -30,7 +30,7 @@ Native / hosted group upload / external website
           (no group content privilege)
 ```
 
-Separate frontend repository, typed service interfaces. Shared domain validation for native and bridge. Server authoritative for IDs, receipts, scoped membership/action, pricing/quota, state transitions and audit. Public tracking separate safe projection, rate-limited, not auth. Each file operation case/slot/final-output scoped. No broad workspace APIs. Retention/holds and legacy authorized recovery remain.
+Separate frontend repository, typed service interfaces. Shared domain validation for native and bridge. Server authoritative for IDs, receipts, scoped membership/action, pricing/quota, state transitions and audit. Public tracking separate safe projection, rate-limited, not auth. Each file operation case/slot/final-output scoped. Group approval output policy supports status-only (default), optional files, required files. Generic externally prepared approval files, not document types/templates/generators; separate approve and release grants, durable validated storage and authorized applicant download. Required output/acknowledgment gates completion; no public download by reference. No broad workspace APIs. Retention/holds and legacy authorized recovery remain.
 
 ## Before and after / causes and solutions
 
