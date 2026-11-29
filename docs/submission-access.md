@@ -1,29 +1,31 @@
 # Submission Groups, identity, authorization and lifecycle — backend plan
 
-Updated: 2026-11-29. Planned, not deployed. Align with [Ultimate Plan](https://github.com/georgekarlr/talaworks/blob/main/ULTIMATE_PLAN.md) and [Current Implementation Plan](https://github.com/georgekarlr/talaworks/blob/main/CURRENT_IMPLEMENTATION_PLAN.md). Replaces organization/service-centric and versioned-case architecture.
+Updated: 2026-11-30. Planned, not deployed. Align with [Ultimate Plan](https://github.com/georgekarlr/talaworks/blob/main/ULTIMATE_PLAN.md) and [Current Implementation Plan](https://github.com/georgekarlr/talaworks/blob/main/CURRENT_IMPLEMENTATION_PLAN.md). Supersedes independent-group and guest-intake assumptions while retaining no services or versioning.
 
 ## 1. Goals and decisions
 
-One canonical group-scoped submission engine serves native accounts, group share links, trusted external identity and TalaBridge APIs. No mandatory organization, service, department, standalone form or document library. Group is independent ownership/access scope; optional metadata and processing stages, file-first default, metadata-only allowed. Electronic Signatures local own visual PNG download only, no signing API. Case-only file intake, requested replacement, final release. No application/file versioning. Optional managed storage US$10/TB/month or BYOS/approved connector; data-only needs no storage. Supabase Cloud Auth/Postgres initially, portable self-hosted migration later. Selected project accessible and empty public table/migration list at previous read-only check; reverify before work. Exact reference in private configuration. No production or real data until tested.
+Canonical authenticated principal across Tala native and linked verified organization accounts. No guests, no Submitter staff role. Organizations lightweight group container/staff context, not required for citizens, no service hierarchy. One account can own applications and be staff across multiple organizations. External-only authentication supported without a second native registration. Native and TalaBridge share case engine; optional metadata, file-only, generic optional approval files, no application/file versions or standalone import/editor/signing. Local own signature PNG utility. Storage $10/TB/month optional, BYOS or connector; metadata-only no storage when no outputs. Supabase Cloud Auth/Postgres initially; selected project previously checked healthy/public tables/migrations empty, recheck before work, exact ref private. Portable self-host later. No production data until verified.
 
 ## 2. Proposed schema and identity
 
-Finalize SQL after inspecting project/source; proposed tables:
-- profiles, external_identity_mappings (trusted issuer/integration/subject to verified principal);
-- submission_groups (immutable UUID, owner, name, state), group_members (active/invited/revoked), role presets, group_permissions, optional case assignment grants, ownership transfer requests;
-- group_settings/published intake policy snapshots, optional metadata field definitions and requirement slots, optional processing stages;
-- submissions (immutable UUID, group ID, verified applicant/submitter, channel, external reference, status, assignment, due dates, current metadata, decision); current submission_files/slots (one current file per slot); replacement_requests, review_decisions, messages, internal_notes, submission_events, final_outputs, acknowledgments;
-- group-scoped integration registrations and explicit connector group/action grants, launch sessions, webhook subscriptions/outbox/delivery attempts;
-- billing_accounts, billing_allocations, subscriptions, storage_entitlements/reservations, storage_destinations/object references, immutable billing history; private payment boundary separate from group rights;
-- audit_logs, removal_requests, retention/holds, disposal approvals, idempotency_records, legacy ID maps.
+- principals (canonical stable UUID, profile, state); auth_identities (native/external provider kind, issuer, verified subject, provider/integration trust namespace, principal FK, verifiedAt/status), unique provider subject namespace; verified linking transactions, recovery and audit;
+- organizations (ID, name, owner, state), organization_memberships (principal, org, status, admin grants), invitations, ownership transfers;
+- submission_groups (group ID, organization ID), group_members and explicit group/action grants, optional case assignment scope; applicant eligibility independent of staff; group auth provider policy, intake/metadata/slots/processing snapshots;
+- submissions (immutable UUID, org/group, applicant principal, submitter principal, channel, optional external ref, status, current metadata), current files/slots, replacement requests, decisions, messages/notes/events, generic approval outputs and acknowledgments;
+- organization integration/provider registrations and explicit group/action grants, identity mapping, launch sessions, webhooks/outbox/delivery;
+- billing accounts/allocations/subscriptions/storage entitlements/reservations/destinations/object refs, billing history, audit/retention/holds/removal/idempotency/legacy mappings.
 
-No required organizationId/serviceId, no attachment_versions, response revision history or submission version counters. Configuration/API/schema versions and internal concurrency token allowed, not file/case versioning. Group ID and case ID immutable; public receipt unpredictable unique, issued after durable first submit. Draft retains ID; authorized replacement retains ID; explicit repeat independent new case/reference. Scoped unique external reference/idempotency key; repeated retries do not create duplicate cases. Tenant/group-aware composite foreign keys and indexes enforce group consistency for child records, storage and grants. Billing account is not a tenant-wide content role. Optional old identifiers only in migration/legacy lookup, not mandatory hierarchy. Do not guess applicant ownership or fabricate repeat cases.
+Composite org/group foreign keys and case-scoped children, immutable owner/group IDs; no serviceId or file/submission version counters. One current file/slot. Unique unpredictable public receipt after durable submit; draft/replacement same ID, repeat new case; retries idempotent. Canonical principal independent of email, organization or provider. No automatic account merge by email/name/external numeric ID, no guest principal for new cases.
 
-## 3. Group creation, grants and isolation
+## 3. Identity, linking, organization membership and access
 
-Authenticated person creates private named group; name only mandatory user field. In transaction create group and explicit owner grant; billing entitlement enforced separately (free eligibility/limits unresolved). Group members can be invited, accept, revoked; active authorized identities only. Owner/Manager/Processor/Approver/Viewer/Submitter are proposed grant presets, not automatic privileges. Separate manageSettings, manageMembers, view, process, assign, approve, release, requestReplacement, fulfill, repeat intake, draft delete, withdraw, remove, restore, dispose, manageIntegration and storage/payer actions. Group owner grant explicit; preserve last owner, accepted/audited owner and payer transfer; no payer/platform bypass. Same principal may participate differently across groups. Applicants submit without staff membership; verified ownership/delegation gates own case reads and actions. Optional case assignment restrictions. Public intake never reveals queue or member roster. Multiple enabled channels permitted; guest verified claim/scoped session for private followup. Paused intake still permits eligible processing, replacement, export. Archive/delete group separately with case/retention/hold checks, no cascading loss.
+Tala authentication via Supabase Auth initially. External provider trusted configuration per organization, verified issuer/audience/expiry/subject and appropriate authentication flow; external-only user mapped to canonical principal without native password. Existing principal links another external identity only with authenticated session, fresh external proof, explicit consent, uniqueness/transaction checks and audited state; if already bound to different principal require fresh proof of both and controlled collision/recovery, no auto merge or ownership reassignment. Same email allowed across distinct provider identities; no account enumeration. Unlink requires reauthentication and at least one other usable sign-in method, audit and revocation; no case deletion. Recovery using native/provider verified sign-in, optional linked native continuity; external-only uses provider recovery. Revoked provider/session stops access via that credential; revoke applicable staff grants; owned cases remain tied to verified principal subject to lawful retention/policy, not automatic transfer. Do not expose linked identities across organizations. Verify actual Supabase/provider capabilities and current security docs before implementation.
 
-Verify JWT issuer/audience/expiry or trusted external mapped session, authoritative group memberships and explicit action grant, applicant ownership, case group/state, current policy and retention restrictions. Ignore self-asserted owner/group/role, name/email, IDs, subscription role, tracking reference. Deny by default, neutral unavailable errors. Scope all queries before counts/search/pagination; applicant/public safe projections, no internal notes/contacts/files/custody by public tracking. RLS on all exposed tables; appropriate grants, update USING/WITH CHECK, invoker views/functions, least privilege. Privileged credentials server only, no bypass as substitute for checks; tests with real restricted identities. Public tracking minimal allowlisted status/reference, safe label if published, timestamps/approved next step, rate limits; no raw free text or private downloads. Revoke future download authorizations promptly, short-lived transfer URLs.
+Group auth policy native Tala, approved external provider(s), or both. Public group link shows safe intake info only until sign-in, no anonymous draft/upload/submit or guest access. Restricted applicant eligibility separate from org/group staff membership. Authenticated own-case access and global My Submissions recover forgotten references after login; public reference not authentication. Minimal status-only public lookup optional compatibility, not private access/recovery.
+
+Organization owner invites verified principal, assigns one or multiple groups and per-group roles Owner/Manager/Processor/Approver/Viewer/custom. No Submitter preset. Active org membership AND explicit group/action grant plus case scope/state for staff. Owner has explicit admin grant, not universal case read (proposed explicit owner view on group creation); delegated manager cannot grant beyond authority. Membership accepted before access, pending no grants, group revocation affects group, org revocation invalidates all org staff access. Last owner protected, ownership/payer transfer accepted/audited. Applicant owns own cases regardless of staff membership; staff can be applicant on same account; optional conflict rule. Payer, selected org, email or linked account alone no authority. Group create under authorized organization; minimal org registration only for operators, no service/sector. Pause intake not existing processing. Group/organization archive no cascade deletion.
+
+Deny default, verify native/mapped session and principal server-side, active membership, grant/action, org/group/case scope, lifecycle/retention. No client-supplied actor/role/ownership or unrestricted patch. Scope all queries incl counts/search, nested files, notes, outputs, exports, integrations and notifications. Role-safe projections, no raw case to applicant or unscoped legacy bundle. RLS on all exposed tables, least privilege grants, invoker views/functions, update USING/WITH CHECK; privileged credentials server-only. Public tracking predefined safe event/status only, no arbitrary event note, PII, storage link or physical location; rate limit. Staff selected organization scopes cache and API; global owned cases unaffected. Revocation denies new storage URLs; short-lived transfers. Test with restricted real identities.
 
 ## 4. Processing, replacement and repeat
 
@@ -39,20 +41,23 @@ Group policy approval_output_mode = status_only (default), optional_files, requi
 
 ## 5. Optional storage and billing
 
-Data-only group with no file output needs no file destination; input/output file-enabled requires eligible explicitly selected managed/BYOS/verified connector before receipt. Proposed whole decimal TB purchased at 1000 cents/TB/month; minimum, proration, annual/traffic/backup terms need approval. $10 rate specified. Managed provider not selected. Separate entitlements from descriptors and case permissions. Billing account can sponsor multiple explicitly allocated groups, one active allocation per paid group; no payer content access. Group tier proposed rename of Organization, base $29 including one member + $1/additional unique eligible active internal member (provisional), Personal free eligibility/limits undecided, Custom negotiated. Count distinct eligible internal members across allocated groups once, including owner and retained-access leave, exclude invited/former and submit-only/public applicants. Unrelated paying accounts separate. Preserve legacy agreements/invoices, no automatic charge. Price safe integer cents = base+additional members+1000*managed TB+other approved add-ons. BYOS/data-only no capacity charge. No double-billing or per-group base fee within one account.
+Data-only group with no file output needs no file destination; input/output file-enabled requires eligible explicitly selected managed/BYOS/verified connector before receipt. Proposed whole decimal TB purchased at 1000 cents/TB/month; minimum, proration, annual/traffic/backup terms need approval. $10 rate specified. Managed provider not selected. Separate entitlements from descriptors and case permissions. Billing account can sponsor multiple explicitly allocated groups, one active allocation per paid group; no payer content access. Organization tier (restore label; preserve legacy Group contracts), base $29 including one member + $1/additional unique eligible active internal member (provisional), Personal free eligibility/limits undecided, Custom negotiated. Count distinct eligible internal members across allocated groups once, including owner and retained-access leave, exclude invited/former and submit-only/public applicants. Unrelated paying accounts separate. Preserve legacy agreements/invoices, no automatic charge. Price safe integer cents = base+additional members+1000*managed TB+other approved add-ons. BYOS/data-only no capacity charge. No double-billing or per-group base fee within one account.
 
 Scoped storage destination ownership and allocation; shared managed capacity only among authorized allocated groups. Reserve committed+pending bytes transactionally, protect concurrent limits and replacement staging, release failed reservations, authorize short-lived uploads/downloads with group/case/slot/output scope and actual file validation before receipt. No generic document upload or arbitrary URL fetch, no silent overage/upgrade/fallback. At capacity preserve reads/export, block or queue writes, explicit expansion. No destructive cancellation; retention/hold and grace/export policy. Independent backup and restore. Cost validation includes wholesale/traffic/requests/backup/support/payment/operations; at all-in cost above $10/TB storage loses money. No actual provision/billing until verified.
 
 ## 6. Proposed native and TalaBridge API
 
 Use /api/v1 with versioned contracts; exact names subject to implementation review.
-- GET/POST /groups — authorized group listing / create group.
-- GET /groups/:groupId, explicit settings and member/invitation actions — group grants and owner transfer.
-- GET /groups/:groupId/intake — published safe intake definition; private requires session.
+- GET /me/organizations — active verified staff memberships; POST /organizations — eligible owner creates minimal organization.
+- POST /organizations/:orgId/member-actions — invite/accept/assign explicit group grants/revoke/transfer under owner or delegated grant.
+- GET /me/identities, POST /me/identity-link-sessions and /me/identity-link-actions — scoped link/exchange/unlink with fresh proof and replay/last-method checks.
+- GET/POST /organizations/:orgId/groups — selected organization authorized listing / create group.
+- GET /groups/:groupId (resolve and verify parent organization), explicit settings and member/invitation actions — group grants and owner transfer.
+- GET /groups/:groupId/intake — safe public instructions; authenticated allowed method required before draft/upload/submission; private requires explicit eligibility.
 - GET /groups/:groupId/submissions — authorized received queue.
 - POST /groups/:groupId/submissions — create eligible draft/independent application.
 - GET /groups/:groupId/submissions/:submissionId — authorized exact case, role-specific projection.
-- GET /me/submissions, /me/received — owned/authorized cross-group lists.
+- GET /me/submissions — global verified owned cases; GET /organizations/:orgId/received — scoped staff cases across authorized groups.
 - POST /groups/:groupId/submissions/:submissionId/actions — allowlisted submit, assign, review, approve/reject, release, acknowledge, withdraw, close; explicit grant/state check.
 - POST /groups/:groupId/submissions/:submissionId/replacement-requests and /replacement-requests/:requestId/fulfill — target slots/fields.
 - POST /groups/:groupId/submissions/:submissionId/attachments/authorize and /attachments/:attachmentId/download-authorization — exact scoped transfers.
@@ -62,39 +67,36 @@ Use /api/v1 with versioned contracts; exact names subject to implementation revi
 - POST /bridge/sessions and /bridge/exchange — scoped authorized launch and single-use exchange.
 - Billing account pricing/entitlement endpoints scoped separately; no data privilege from payment.
 
-Validate all payloads/route IDs/group grants, state, repeat/replacement policy, idempotency and transactions. No organization/service endpoint required; legacy lookup only maps exact authorized case. No unrestricted list/update, no direct external DB credentials.
+Validate all payloads/route IDs/group grants, state, repeat/replacement policy, idempotency and transactions. No service endpoint required; organization and group scope both checked; legacy lookup only maps exact authorized case. No unrestricted list/update, no direct external DB credentials.
 
 ## 7. Bridge design
 
-Hosted group upload link (optional metadata fields) can exist without integration. External website retains own auth/forms; connector registration explicit allowed groups/action/audience, verified external subject mapping, exact return/callback/origin, typed metadata mapping, server-only secret, revocation and sanitized logs. Prefer OIDC where suitable; custom authenticated server-to-server launch short-lived one-use opaque code, replay protection, group/audience/session scope, approved redirect, normal browser tab (no automation). External role/ownership ID not proof; verified mapping and grants required. API uses same group engine. No PII/secrets in URLs, arbitrary privileged plugin or fetching untrusted destinations. Webhooks signed, minimal scoped events, retries/deduplication, timestamp/replay checks, network restrictions, revocation/audit. Verify current provider/security docs before implementing actual integration.
+Hosted group upload link (optional metadata fields) can exist without integration. External website retains own auth/forms; connector and provider registration scoped to organization plus explicit allowed groups/action/audience, verified external subject mapping, exact return/callback/origin, typed metadata mapping, server-only secret, revocation and sanitized logs. Prefer OIDC where suitable; custom authenticated server-to-server launch short-lived one-use opaque code, replay protection, group/audience/session scope, approved redirect, normal browser tab (no automation). External role/ownership ID not proof; verified provider and canonical mapping plus org membership/group grants required for staff. Link identities only via fresh proof; no guest or email merge. API uses same group engine. No PII/secrets in URLs, arbitrary privileged plugin or fetching untrusted destinations. Webhooks signed, minimal scoped events, retries/deduplication, timestamp/replay checks, network restrictions, revocation/audit. Verify current provider/security docs before implementing actual integration.
 
 ## 8. Architecture
 
 ```text
-Native users / group share links | External website / API
-                     v
-            Unified authenticated API / TalaBridge
-                     |
-            verified principal + group/action grants
-                |                       |
-       group intake rules             submission state/current slots
-                +-----------------------+
-                     |
-              Supabase Cloud Auth/PostgreSQL/RLS
-               |                       |
-         audit/outbox           optional managed storage / BYOS / connector
-               |
-        billing account + group allocation (no content privilege)
+Native Tala sign-in | trusted organization sign-in
+                    |
+             canonical linked principal
+                 |                   |
+        global owned cases      selected organization staff
+                               active org + group grant
+                 +--- unified submission API ---+
+                     |                          |
+           Supabase Auth/Postgres/RLS     billing entitlement
+              audit/outbox + optional scoped storage
+                      managed $10/TB / BYOS / connector
 ```
 
 ## 9. Migration, implementation and verification
 
-Previous live project public tables/migrations empty; recheck, do not assume. Develop test migrations and scoped policies; do not import fictional demo records. For real legacy import if later authorized: stable old org/service maps to group, unmapped cases private Legacy/Uncategorized per old org; same names not merged. Preserve exact IDs/reference and legacy links, verify prior scoped grants before conversion, lock ambiguous ownership/access, no copying all members to every group. Preserve billing agreements, map old subscriptions to separate payer accounts/explicit allocations, preserve data/files/records/signed originals/holds and reliable active attachment pointer; historical versions restricted recovery only, never split into invented cases or purge. Idempotent transactional mapping and review, no broad access.
+Recheck selected Supabase project and migrations; do not import fictional demo data. If importing real legacy data later, preserve group/case IDs, refs, blobs, released outputs, records/holds, precise memberships and subscriptions. Restore org from reliable legacyOrigin, no merge by name/email/payer alone; unmapped groups private owner-controlled separate org by proposed default, ambiguous ownership locked for review. Derive org memberships only from verified group grants, no broadened case access. Remove Submitter, preserve separate eligible applicant access, unknown legacy guest ownership controlled review only, no new guests. No auto-link by email or case transfer; old contracts preserved. Idempotent migrations, restricted legacy recovery.
 
-1. Inspect selected project/current source; local/test SQL migrations for groups, principals, memberships/grants, case/slot tables, policy and billing allocation/RLS; review and apply only after test.
-2. Native create/join, authorized group/own lists, exact case, data-only and file-intake API, durable receipt. Test group A vs B even same payer, public intake not queue, owner/last owner/revocation and view-only action denied.
-3. Current file slots, optional storage authorization, quota reservation, replacement/repeat concurrency, processing/release/retention/audit. Test same ID replacement, failed swap preserves file, separate repeat ID, duplicate retries, disabled policies, no version history, safe cleanup/restore/hold.
-4. Hosted links and trusted group-scoped bridge exchange, metadata mapping, API/webhooks; test spoofing, replay, redirect, revocation, duplicate deliveries and group-scope.
-5. Frontend integration, pricing dedup/capacity, legacy migration, tests with restricted identities, backup/restore and operational readiness. Manual update only for changed behavior. Provider/security/economics before paid storage launch. Portable self-host migration rehearsed later.
+1. Local/test SQL migrations for canonical identities/org/members/groups/grants/cases/billing, RLS; inspect and review before cloud.
+2. Native auth/recovery and owner group assignment, scoped selected-org reads, global owned cases, authenticated intake. Tests: citizen no staff role, same email not auto merge, cross-org/group denial, group revoke vs org revoke, last owner, payer not authorization, no guest/private reference access.
+3. Current files/replacement/repeat, generic approval file policy, separate release, quota/retention/audit; durable receipt and idempotency, safe tracking and legacy export.
+4. Verified external auth/bridge link/exchange/unlink/recovery, hosted login, scoped API/webhooks. Test same-email multi-provider linking with proof, collision, provider revocation, replay/redirect, last method, no cross-org exposure, external-only sign-in, owned cases without ID, scoped processor actions.
+5. Frontend integration, role/navigation tests, billing dedup/optional capacity, test/build/backup/restore, manual only changed behavior. Provider/security/cost validation before paid launch. Self-host later.
 
 Foundation only, no deployed case APIs, group schema/RLS, real bridge or storage adapters. Documentation does not mutate Supabase.

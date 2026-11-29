@@ -1,10 +1,10 @@
 # Backend architecture and implementation plan
 
-Updated: 2026-11-29.
+Updated: 2026-11-30.
 
 ## Goals and decisions
 
-TalaWorks is a group-first submission platform and integration bridge, not a general workspace. Native and external websites share one case engine. Independent Submission Groups own their intake rules, members/grants, current attachments/optional metadata, processing and tracking. No mandatory organization/service hierarchy, standalone form/document library/import/editor, application/file versioning or signing API. Electronic Signatures local own visual PNG download only. Requested replacement retains case identity; repeat submission is a separate case. Storage optional: data-only, TalaWorks Storage $10/TB/month, BYOS or verified connector. Private billing account sponsors groups, not content authority. See [submission access plan](submission-access.md).
+TalaWorks is a lightweight authenticated application processing platform and bridge. One canonical principal can sign in with native Tala auth or verified external organization account; explicit verified linking supports multiple external identities including same email, never automatic email merge. No guest submissions or Submitter staff role. Organization is minimal staff context/group container, not mandatory for citizens, no Services. Owner manages organization members and assigns per-group roles; active org membership and group/action grant required for staff. My Submissions global to verified ownership and tracking. External-only applicants need no second registration; account recovery via native/provider sign-in, linked accounts independently verified. Native and bridge share API. No broad workspace, document import/editor, file versioning or signing API. Generic optional approval files, requested replacement same case, repeat separate. Optional managed storage $10/TB/month or BYOS/connector; separate payer from group grants. See [submission access plan](submission-access.md).
 
 ## Deployment and portability
 
@@ -15,46 +15,46 @@ Future self-host migration: inventory dependencies, versions, extensions, identi
 ## Architecture
 
 ```text
-Native / hosted group upload / external website
-                 |
-        authenticated API + TalaBridge
-                 |
-        verified identity + group/action authorization
-                 |
-        group settings + submission commands/queries
-                 |                    |
-          PostgreSQL/RLS           optional file adapter
-          audit/outbox             $10/TB managed / BYOS / connector
-                 |
-          billing account + explicit group allocations
-          (no group content privilege)
+Native Tala authentication | trusted organization authentication
+                         |
+                  verified canonical principal
+                    |                    |
+         owned My Submissions      organization staff context
+                                  active membership + group grant
+                    +----- unified case API -----+
+                         |                      |
+                   org/group/case          separate billing allocation
+                         |
+                  Supabase Auth/Postgres/RLS
+                  audit/outbox + optional file adapters
+                  $10/TB managed/BYOS/connector
 ```
 
-Separate frontend repository, typed service interfaces. Shared domain validation for native and bridge. Server authoritative for IDs, receipts, scoped membership/action, pricing/quota, state transitions and audit. Public tracking separate safe projection, rate-limited, not auth. Each file operation case/slot/final-output scoped. Group approval output policy supports status-only (default), optional files, required files. Generic externally prepared approval files, not document types/templates/generators; separate approve and release grants, durable validated storage and authorized applicant download. Required output/acknowledgment gates completion; no public download by reference. No broad workspace APIs. Retention/holds and legacy authorized recovery remain.
+Backend derives actor from verified session; no caller-supplied identity/role. Explicit authenticated link/unlink/recovery with fresh proof of both accounts when linking, unique provider issuer/subject namespace, audit, collision/replay/last-method protection. Owner group assignments and revocation, safe list/detail/exports, typed action commands, composite org/group/case constraints, scoped storage. Public link requires authentication before intake; public tracking if retained minimal status only. No raw free text, private files or anonymous ownership. One email may have multiple separately verified external accounts. Group or org removal revokes staff rights, not applicant ownership. Payer/selected context/linked account alone no grant.
 
 ## Before and after / causes and solutions
 
 | Before | Target |
 |---|---|
-| Organization/service hierarchy | Independent named groups and optional group metadata/settings |
-| Org-wide permissions | Group grants and verified own-case access; explicit scoped actions |
-| File versions | Requested exchange of current slot, separate repeat case |
-| Browser mock services | Authenticated APIs and RLS, scoped projections |
-| Per-org pricing | Private payer sponsors groups; distinct member count, no duplicate base |
-| Storage assumed | Data-only, optional paid managed capacity, BYOS or connector |
-| Separate document/work modules | Case-only files, assignments/messages/retention/tracking |
-| Standalone portal only | Native + hosted upload + trusted bridge/API |
+| Separate staff/applicant identities or guest | Canonical verified principal; no guest |
+| Independent groups | Lightweight organization selector and group membership |
+| Submitter role | Authenticated own-case applicant |
+| Unscoped received | Active selected org and authorized group |
+| Reference-dependent tracking | My Submissions plus verified recovery |
+| Whole-record mutation and raw returns | Typed server actions and role-safe projections |
+| File versions | Current slot replacement or new independent repeat |
+| Fixed storage | Optional managed $10/TB / BYOS / data only |
 
-Avoid client-controlled owner or permission, raw record updates, receipt before storage validation, public note exposure, duplicate retries, cross-group child records or storage references, destructive deletion and hidden payer access. Use transactional commands, composite group constraints, explicit role grants, restricted RLS tests, safe projections, idempotency, quota reservations, retention-safe cleanup and independent backups.
+No unrestricted updates, automatic email linking, cross-org/grant inheritance, broad legacy export, premature receipt or destructive cleanup. RLS restricted identity tests, idempotency, quota reservations, audit and retention safeguards.
 
 ## Pricing and storage
 
-Three plans Personal, Group (proposed Organization rename), Custom. Provisional $29 base including one member + $1 additional unique active internal member per payer, no separate base per group in same account. One explicit allocation per paid group, accepted/audited transfer; payer has no content privilege. Count union of eligible members, not sum of memberships; public/submit-only, invited/former excluded, retained-access leave included. Preserve prior agreements/invoices, no unapproved billing. Personal limits/terms undecided. Managed storage $10/TB/month owner-specified; proposed whole decimal TB, terms/traffic/backup/proration unresolved. Server pricing safe integer minor units; no double charge or storage charge for BYOS/data-only. Quota and committed/reserved bytes enforced across allocated groups, scope file permissions to group/case, no silent overage/upgrades/fallback or destructive cancellation. Provider economics/security/durability and legal requirements before paid launch; no provider selected.
+Three plans Personal, Organization (restore label; preserve Group contracts), Custom. Provisional $29 base including one member + $1 additional unique active internal member per payer, no separate base per group in same account. One explicit allocation per paid group, accepted/audited transfer; payer has no content privilege. Count union of eligible members, not sum of memberships; public/submit-only, invited/former excluded, retained-access leave included. Preserve prior agreements/invoices, no unapproved billing. Personal limits/terms undecided. Managed storage $10/TB/month owner-specified; proposed whole decimal TB, terms/traffic/backup/proration unresolved. Server pricing safe integer minor units; no double charge or storage charge for BYOS/data-only. Quota and committed/reserved bytes enforced across allocated groups, scope file permissions to group/case, no silent overage/upgrades/fallback or destructive cancellation. Provider economics/security/durability and legal requirements before paid launch; no provider selected.
 
 ## Implementation sequence
 
-1. Preserve current foundation, inspect selected project and latest frontend, confirm data migration and commercial assumptions. Version SQL test migrations for groups, principals/members/grants and billing allocations.
-2. Auth/RLS and scoped group create/join/settings, owned/received/exact case reads, native data-only and file-enabled intake; no real records until isolated.
+1. Preserve current foundation, inspect project/frontend and migration assumptions. Test SQL migrations for principals/auth identities, organizations/memberships, groups/grants and billing allocations.
+2. Native auth, secure linking/recovery and RLS; owner organization/group assignments, scoped received and global owned cases, authenticated intake only. No real records until isolated.
 3. Optional storage adapters, current slot replacements and independent repeat eligibility, typed processing/assignment/messages/decision/release, public tracking, archive/retention/audit.
 4. Hosted group share links, trusted OIDC or server handoff scoped to group, same APIs, external metadata, signed webhooks. Test identity spoofing, replay, callbacks, revocation, cross-group access.
 5. Frontend integration, migration/read-only recovery, test/build/backup/recovery, manual changes only behavior. Paid storage and subscription billing after entitlement/operational validation. Self-host/federation later if justified.
