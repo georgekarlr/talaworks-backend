@@ -74,3 +74,8 @@ UI adapt current slate/shared controls, no new workspace. Group Retention tab: p
 6. Tests: active/held/appealed case denied, separate input/output timing, public/shared revocation, protected/shared reference and versioned bucket, cancellation/extension, approval role scope, failure/partial retry/idempotency, full vs file-only disposal, original status unchanged, no download after effective deletion, no historical content leak, restore honors disposal, no automatic purge at quota/payment expiry, no cross-tenant data access, payer no file authority, no surprise charge. Document test/backup results and update manual only for changed behavior.
 
 No code, migrations, provider plan upgrades, actual deletion, scheduled production job or billing change in this documentation extension.
+
+
+## Selected payment provider
+
+PayMongo is selected for TalaWorks billing. Initial hosted checkout and invoice-based renewals; provider-verified payment and idempotent server-side entitlement posting, PHP invoice amount locked from approved pricing/FX policy, optional recurring payments only after separate activation and consent. No cross-product secrets, no simulated payment, no live collection until authorized implementation and testing. See [PayMongo billing plan](paymongo-billing.md).

@@ -57,3 +57,8 @@ A subsequent read-only check verified project access, healthy status and an empt
 ## Status and safety
 
 Foundation only. No production authentication, billing, database, storage connections, synchronization or deployment is enabled. Do not use with real submission records until integration and security testing are complete. Do not commit credentials or customer data.
+
+
+## Selected payment provider
+
+PayMongo is selected for TalaWorks billing. Initial hosted checkout and invoice-based renewals; provider-verified payment and idempotent server-side entitlement posting, PHP invoice amount locked from approved pricing/FX policy, optional recurring payments only after separate activation and consent. No cross-product secrets, no simulated payment, no live collection until authorized implementation and testing. See [PayMongo billing plan](docs/paymongo-billing.md).

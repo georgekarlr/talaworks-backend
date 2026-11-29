@@ -80,3 +80,8 @@ Backblaze B2 is selected for managed file bytes; provider-neutral private adapte
 ## UI boundaries and current status
 
 No frontend in backend repo. Adapt existing frontend design, simplify group-first UI. Data only through authorized queries/commands. No generic import, signature storage or editor endpoints. Foundation health and pricing utility only; no real schema/Auth/RLS/case API/bridge/storage/billing/deployment. Documentation is not deployment. Do not use with real submissions.
+
+
+## Selected payment provider
+
+PayMongo is selected for TalaWorks billing. Initial hosted checkout and invoice-based renewals; provider-verified payment and idempotent server-side entitlement posting, PHP invoice amount locked from approved pricing/FX policy, optional recurring payments only after separate activation and consent. No cross-product secrets, no simulated payment, no live collection until authorized implementation and testing. See [PayMongo billing plan](paymongo-billing.md).
