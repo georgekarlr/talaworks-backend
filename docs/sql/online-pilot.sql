@@ -88,8 +88,8 @@ $$;
 revoke all on function tw_core.project_case(tw_core.submissions) from public,anon;
 grant execute on function tw_core.project_case(tw_core.submissions) to authenticated;
 create function public.tw_list_submissions(p_mode text,p_org uuid default null) returns jsonb language sql stable security invoker set search_path='' as $$
- select coalesce(jsonb_agg(tw_core.project_case(s) order by s.created_at desc),'[]'::jsonb) from
- (select * from tw_core.submissions s where (p_mode='mine' and s.applicant_id=auth.uid()) or (p_mode='received' and s.organization_id=p_org and exists(select 1 from tw_core.groups g where g.id=s.group_id and g.owner_id=auth.uid())) order by s.created_at desc limit 100) s
+ select coalesce(jsonb_agg(tw_core.project_case(q.case_row) order by q.created_at desc),'[]'::jsonb) from
+ (select s as case_row,s.created_at from tw_core.submissions s where (p_mode='mine' and s.applicant_id=auth.uid()) or (p_mode='received' and s.organization_id=p_org and exists(select 1 from tw_core.groups g where g.id=s.group_id and g.owner_id=auth.uid())) order by s.created_at desc limit 100) q
 $$;
 create function public.tw_get_submission(p_case uuid) returns jsonb language sql stable security invoker set search_path='' as $$select tw_core.project_case(s) from tw_core.submissions s where s.id=p_case$$;
 create function public.tw_submit(p_group uuid,p_request uuid,p_title text,p_details text) returns jsonb language plpgsql security invoker set search_path='' as $$
