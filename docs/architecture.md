@@ -59,6 +59,10 @@ Extend user-linked files with distinct restricted user, organization-policy, exp
 
 Three plans Personal, Organization (restore label; preserve Group contracts), Custom. Provisional $29 base including one member + $1 additional unique active internal member per payer, no separate base per group in same account. One explicit allocation per paid group, accepted/audited transfer; payer has no content privilege. Count union of eligible members, not sum of memberships; public/submit-only, invited/former excluded, retained-access leave included. Preserve prior agreements/invoices, no unapproved billing. Personal limits/terms undecided. Managed storage $10/TB/month owner-specified; proposed whole decimal TB, terms/traffic/backup/proration unresolved. Server pricing safe integer minor units; no double charge or storage charge for BYOS/data-only. Quota and committed/reserved bytes enforced across allocated groups, scope file permissions to group/case, no silent overage/upgrades/fallback or destructive cancellation. Provider economics/security/durability and legal requirements before paid launch; no provider selected.
 
+## Retention and database capacity
+
+Separate managed file TB ($10/TB/month) and attributable logical database GB meters with independently configurable entitlements/upgrade quotes. Actual provider disk, WAL/indexes, backups and compute are monitored separately by operator. Database add-on pricing/inclusion unresolved, no automatic charge. Default retention, independent group input/output/record policies, explicit dates and authorized disposal decisions; file-only disposal preserves case decision, full disposition requires separate approval. Hold/reference/share/publication checks, outbox worker, actual verified reclamation, backup recovery and critical capacity reserve. No destructive quota enforcement. See [retention and capacity](retention-capacity.md).
+
 ## Implementation sequence
 
 1. Preserve current foundation, inspect project/frontend and migration assumptions. Test SQL migrations for principals/auth identities, organizations/memberships, groups/grants and billing allocations.

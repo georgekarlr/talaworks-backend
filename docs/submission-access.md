@@ -45,6 +45,10 @@ Data-only group with no file output needs no file destination; input/output file
 
 Scoped storage destination ownership and allocation; shared managed capacity only among authorized allocated groups. Reserve committed+pending bytes transactionally, protect concurrent limits and replacement staging, release failed reservations, authorize short-lived uploads/downloads with group/case/slot/output scope and actual file validation before receipt. No generic document upload or arbitrary URL fetch, no silent overage/upgrade/fallback. At capacity preserve reads/export, block or queue writes, explicit expansion. No destructive cancellation; retention/hold and grace/export policy. Independent backup and restore. Cost validation includes wholesale/traffic/requests/backup/support/payment/operations; at all-in cost above $10/TB storage loses money. No actual provision/billing until verified.
 
+### 5.1 Retention, disposal and separate database capacity
+
+Add organization minimum/group retention policies, separate input/output/record eligibility, review and scheduled disposal date, retain-all default, authorized file-only vs full-record disposal. Protect holds, active cases, required records and shared references; review/revoke external visibility, grace/cancel/extend, idempotent verified cleanup and minimal audit. Keep retained case decision and unavailable file marker; full disposal requires separate review. Independent database logical GB entitlement/usage/reservation, separate from managed file TB and actual shared provider disk. Explicit upgrade, no surprise charge or auto-purge. See [retention and capacity](retention-capacity.md) for schema, API, state machine, metering, tests and pricing assumptions.
+
 ## 6. Proposed native and TalaBridge API
 
 Use /api/v1 with versioned contracts; exact names subject to implementation review.

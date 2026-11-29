@@ -26,6 +26,8 @@ One canonical TalaWorks principal can authenticate natively or via verified link
 
 A planned user-linked files API lets native users and authorized connected websites list and retrieve current submitted files and released approval files for the verified applicant, scoped to the integration's organization and allowed groups. No standalone user drive, global external lookup or permanent public storage URLs. Separately planned controlled file sharing supports verified recipients, scoped organization access, expiring share links and explicitly approved public publications; anonymous viewing does not permit guest submissions. See [user-linked files API](docs/user-files-api.md) and [controlled file sharing and public publications](docs/file-sharing-publication.md).
 
+Retention and capacity: planned organization/group retention schedules with approved file-only or complete record disposal, default retain, verified reclamation and separate database GB and file TB entitlements. See [retention and capacity plan](docs/retention-capacity.md).
+
 ## Deployment policy: cloud first, self-host ready
 
 Keep database migrations, authorization policies and portable application logic under version control. Configure Supabase endpoints and credentials through environment-specific settings rather than hardcoding a project reference. Permanent customer document files remain in explicitly selected TalaWorks-managed or customer-owned storage, independent of Supabase Cloud or self-hosting.

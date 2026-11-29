@@ -39,6 +39,8 @@ External API flow: website authenticates user -> trusted bridge token exchange/v
 
 Private access remains default. Add separate restricted-recipient, policy-scoped organization, revocable expiring link and explicit public publication modes. Unauthenticated viewing is allowed only via valid link or approved publication, not arbitrary user lookup or private case access. An optional organization-scoped public profile alias lists only expressly included publications; no global user directory or automatic profile. Authentication remains mandatory for all submissions. Public/link default eligible only reviewed released disclosure-safe outputs, no private applicant requirements or personal identifiers. Approval does not equal publication. No permanent public storage URLs. Separate sharing/publish grants and short-lived transfer authorization; revoke on policy/file state changes. See [controlled sharing and public publications](file-sharing-publication.md) for complete schema, routes, disclosure safeguards and tests.
 
+Retention disposal must be enforced in the shared resolver: approved file-only removal leaves authorized case history and unavailable marker, no file transfer; full disposed cases excluded from normal queries. No new authorization when irreversible cleanup starts. Reconcile actual bytes and preserve required audit; see [retention and capacity](retention-capacity.md).
+
 ## Implementation and tests
 
 1. Define composable FileAccessContext, canonical file metadata projection and shared eligibility resolver; extend schema and indexes/constraints using portable SQL and RLS after inspecting selected project. Reuse existing file references; no separate user-file binary store.
