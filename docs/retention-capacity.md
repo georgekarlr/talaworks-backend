@@ -49,6 +49,8 @@ Provider reference checked 2026-11-30: Supabase Free includes 500 MB database si
 - https://supabase.com/docs/guides/platform/database-size
 - https://supabase.com/docs/guides/platform/compute-and-disk
 
+Managed file provider now selected as Backblaze B2. Versioned B2 object deletion by name may leave retained versions; reconcile eligible version IDs, holds/refs and actual provider charges before crediting storage. See [Backblaze implementation](backblaze-hetzner.md). Hetzner self-host is a later operator decision, not customer DB entitlement.
+
 ## 5. Proposed schema, API and UI
 
 Portable schema review after inspecting selected project: retention_policies and snapshots; disposal_requests (org/group/case, scope, reason, dates, actor/approval/state); holds/exemptions; disposal_items/jobs/outbox/receipts; object references and actual reclaimed bytes; database_entitlements, capacity_allocations, usage_meter/reservations/reconciliation and alerts; billing events/rate configuration. Composite tenant FKs, RLS on exposed tables, least privilege, server-side commands, no generic destructive PATCH or anon mutation. No raw private data in logs; minimum retained evidence only.

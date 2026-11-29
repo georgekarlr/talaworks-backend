@@ -28,6 +28,8 @@ A planned user-linked files API lets native users and authorized connected websi
 
 Retention and capacity: planned organization/group retention schedules with approved file-only or complete record disposal, default retain, verified reclamation and separate database GB and file TB entitlements. See [retention and capacity plan](docs/retention-capacity.md).
 
+Managed file provider selected: Backblaze B2 private S3-compatible object storage; Cloudflare Workers API/TalaBridge and static hosting/CDN, optional Hyperdrive, Supabase Cloud first and later tested Docker self-host on Hetzner. See [Backblaze and Hetzner implementation plan](docs/backblaze-hetzner.md).
+
 ## Deployment policy: cloud first, self-host ready
 
 Keep database migrations, authorization policies and portable application logic under version control. Configure Supabase endpoints and credentials through environment-specific settings rather than hardcoding a project reference. Permanent customer document files remain in explicitly selected TalaWorks-managed or customer-owned storage, independent of Supabase Cloud or self-hosting.
