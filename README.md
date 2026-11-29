@@ -22,7 +22,7 @@ All other routes are unavailable. The internal pricing estimator uses integer mi
 
 ## Scope
 
-The planned modular API handles organizational operations, authentication, official transactions and licensing. Document editing remains client-side; permanent customer files belong in customer-owned storage. Supabase Cloud is the initial managed database and authentication platform. Self-hosted Supabase (on Hetzner or other approved infrastructure) and optional organization-owned deployments remain supported architectural targets. No live project is connected yet.
+The planned modular API handles organizational operations, authentication, official transactions and licensing. Document authoring is external to TalaWorks; supported previews, form processing and narrow exports remain client-side. Permanent customer files belong in customer-owned storage. Supabase Cloud is the initial managed database and authentication platform. Self-hosted Supabase (on Hetzner or other approved infrastructure) and optional organization-owned deployments remain supported architectural targets. No live project is connected yet.
 
 ## Deployment policy: cloud first, self-host ready
 
@@ -30,7 +30,7 @@ Keep database migrations, authorization policies and portable application logic 
 
 A future move to self-hosted Supabase requires a tested backup and restore, compatible database and service versions, authentication and secret reconfiguration, verification of policies and integrations, a controlled cutover, and a rollback plan. Existing sessions may require users to sign in again. This is a planned capability, not a completed migration.
 
-See [architecture and implementation plan](docs/architecture.md).
+See [architecture and implementation plan](docs/architecture.md) and [submission identity, authorization and lifecycle plan](docs/submission-access.md).
 
 ## Status and safety
 

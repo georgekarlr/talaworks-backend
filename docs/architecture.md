@@ -2,7 +2,7 @@
 
 ## Goals and decisions
 
-Start as a modular monolith. Keep client-side editing in the frontend. The backend becomes authoritative for membership, pricing, permissions, submissions and official document versions. Customer organizations own their permanent file storage. Optional organization nodes own their operational database and exchange only permitted events with the central control plane.
+Start as a modular monolith. TalaWorks focuses on submissions, tracking, workflow and final release; documents are prepared using external editors, with supported preview, form and narrow signature/export operations in the frontend. The backend becomes authoritative for membership, pricing, permissions, submissions and official document versions. Each submission has an immutable internal ID and separate public tracking reference; verified applicant ownership and scoped staff permissions govern view, process, deletion and restoration. See [submission identity, authorization and lifecycle](submission-access.md). Customer organizations own their permanent file storage. Optional organization nodes own their operational database and exchange only permitted events with the central control plane.
 
 ## Deployment decision: Supabase Cloud first
 
@@ -64,10 +64,10 @@ Organization API (shared or customer-owned)
 2. Identity and tenant isolation: integrate Supabase Cloud Auth and PostgreSQL through portable configuration, versioned schema migrations, membership lifecycle, role permissions, negative authorization tests.
 3. Subscription and licensing: versioned catalog, membership-derived estimates, immutable historical invoices, contract-based plans; payment provider only after configuration and review.
 4. Document metadata and storage adapters: signed short-lived upload authorizations, scoped keys, quarantine and scanning, integrity checks, version immutability, finalize transaction and audit.
-5. Forms, submissions, workflow transitions, task assignments, physical custody, public tracking with minimal disclosure, records retention and legal holds.
+5. Forms, submissions, exact case IDs and applicant/staff access, independent view/process/approve/release/delete grants, workflow transitions, task assignments, physical custody, public tracking with minimal disclosure, retention-aware removal/restore and records disposal. Follow [submission access plan](submission-access.md).
 6. Federation: node identity, policy-filtered outbox, idempotent delivery, conflict resolution, explicit recovery; no unrestricted replication.
 7. Deployment: initial Supabase Cloud integration and independent API hosting; rehearse self-host migration and rollback, health/readiness, backup tests, monitoring, security review.
-8. Frontend integration: replace mock services incrementally; preserve existing design, routes and client-side editing. Provide clear save, pending and failure states. Update user manuals only for changed behavior.
+8. Frontend integration: replace mock services incrementally; preserve existing design and supported read-only preview/form/export operations; integrate exact case routes and permission-aware controls. Provide clear save, pending and failure states. Update user manuals only for changed behavior.
 
 ## UI boundaries
 
