@@ -22,7 +22,7 @@ All other routes are unavailable. The internal pricing estimator uses integer mi
 
 ## Scope
 
-The planned modular API handles organizational operations, authentication, official transactions and licensing. Document authoring is external to TalaWorks; supported previews, form processing and narrow exports remain client-side. Permanent customer files belong in customer-owned storage. Supabase Cloud is the initial managed database and authentication platform. Self-hosted Supabase (on Hetzner or other approved infrastructure) and optional organization-owned deployments remain supported architectural targets. No live project is connected yet.
+The planned modular API handles organizational operations, authentication, official transactions and licensing. Document authoring is external to TalaWorks; supported previews, form processing and narrow exports remain client-side. Native and hosted forms plus external website/API bridge share one case engine. Storage is optional: data-only services need none; file-enabled services use approved customer storage or external connector. Requested replacement keeps the case ID; repeat submission is independent, not a version. Supabase Cloud is the initial managed database and authentication platform. Self-hosted Supabase (on Hetzner or other approved infrastructure) and optional organization-owned deployments remain supported architectural targets. No live project is connected yet.
 
 ## Deployment policy: cloud first, self-host ready
 
@@ -42,7 +42,7 @@ Before applying migrations:
 3. Develop and test versioned schema migrations and authorization policies against a local/test environment before applying reviewed migrations to the selected cloud project.
 4. Verify tenant isolation, applicant ownership, action permissions, backups and recovery before accepting real records.
 
-Access verification is currently blocked by the connected Supabase accounts returning permission errors. No database inspection, migration or live application connection has been completed.
+A subsequent read-only check verified project access, healthy status and an empty public table list and migration history. Reverify before migration. No database mutation, migration or live application connection has been completed.
 
 ## Status and safety
 

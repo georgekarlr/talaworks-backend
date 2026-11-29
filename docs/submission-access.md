@@ -1,128 +1,91 @@
 # Submission identity, authorization and lifecycle — backend implementation plan
 
-Updated: 2026-11-29. Status: planned, not implemented. Coordinate with the [frontend current implementation plan](https://github.com/georgekarlr/talaworks/blob/main/CURRENT_IMPLEMENTATION_PLAN.md).
+Updated: 2026-11-29. Planned, not deployed. Align with [Ultimate Plan](https://github.com/georgekarlr/talaworks/blob/main/ULTIMATE_PLAN.md) and [Current Implementation Plan](https://github.com/georgekarlr/talaworks/blob/main/CURRENT_IMPLEMENTATION_PLAN.md). This supersedes earlier application/file versioning design.
 
 ## 1. Goals and decisions
 
-TalaWorks is submission-first: external document preparation, configurable services, grouped submission queues, applicant communication, file review, workflows, tracking, final release and records. The backend must enforce all identity, access and lifecycle rules independently of frontend state. Use Supabase Cloud Auth and PostgreSQL initially; retain portable migrations and API contracts for future self-hosting. Customer-owned object storage or approved file gateways remain independent. Citizens/external applicants are not billable organization members.
+Native TalaWorks and TalaBridge are first-class clients of one canonical submission API. Support native citizen/internal employee intake, shareable hosted forms, authenticated external website launch and API integrations. Import external documents only; no office editor or active application/file versioning. Storage is optional per service. Supabase Cloud Auth/PostgreSQL initially, portable migration to self-hosted later. The owner-selected project is accessible per latest read-only check; public schema and registered migrations were empty at that check. Reverify before any changes. Exact reference remains in private configuration. No real data or production claims until assurance.
 
-## 2. Identifiers and relationships
+## 2. Identity and schema
 
-| Field | Contract |
-|---|---|
-| submission_id | Server-generated UUID, immutable globally unique primary key; use in protected exact case routes and related records |
-| tracking_number | Unique, randomly generated human-readable receipt reference, assigned at successful submission; public status lookup only |
-| organization_id | Immutable tenant ownership, verified on all queries |
-| applicant_user_id | Verified authenticated owner/principal, not a contact field or tracking reference |
-| submitted_by_user_id | Actual actor who created/submitted the case; may differ from applicant when authorized delegation exists |
-| service_id/service_version_id | Stable service and frozen version used for grouping and requirements |
-| workflow_instance_id | Stable process instance tied to the case |
-| revision/version | Optimistic concurrency and immutable review/file version references |
+Every independent application attempt has a unique immutable submission UUID, distinct unpredictable public receipt reference, tenant, service, applicant principal, actual submitter, optional trusted integration/external application ID, source, current form data, current requirement slots, workflow, tasks, decisions and events. Draft keeps ID; issue receipt on durable submit. Requested replacement keeps identity. Explicit repeat application receives new UUID and receipt, independent processing. Idempotency retries do not create new cases.
 
-Use database uniqueness constraints on IDs and public references; generate tracking references with a cryptographically secure random generator, handle collision with bounded retry and never encode PII. Index organization/status, organization/service, assignment, applicant owner, deadline and reference lookup as needed. Prefer composite tenant-aware foreign keys and constraints for child entities; a child cannot reference a different tenant's case or service. Never recycle IDs or create a new ID on revision, resubmission, transfer, release, archive or restoration. Distinguish submission ID from storage object key; neither is an access token.
+Proposed tables (finalize after source and database inspection):
+- profiles/identity mappings, organizations, memberships, roles, permissions, case/service/unit grants;
+- services, published form/service configuration snapshots, requirements, workflow definitions and instances;
+- submissions, current form data, requirement slots, current attachments, replacement requests, review decisions, messages/internal notes, tasks, tracking events, final decisions/outputs and acknowledgments;
+- integration registrations, verified external subject mappings, launch sessions, allowed scopes/return destinations, metadata maps, webhook subscriptions/outbox/delivery attempts;
+- optional storage descriptors/object references, removal requests, retention/holds, audit, idempotency.
 
-Use canonical application identity across frontend, backend and future node migration. Preserve legacy IDs and tracking references with explicit mappings and foreign-key migration if importing local demo records. Do not infer verified ownership solely from legacy name/email. Import demo records only through approved migration; never promote them into real official submissions by changing a flag.
+Do not implement attachment_versions, response revision history, submission version counters or version selectors. Configuration/API/schema releases may be versioned; official released documents remain read-only. Use transaction concurrency token or row locks for race safety, not product version history. One current attachment per slot; multi-file requirement uses independent slots. Audit minimal prior reference/checksum/actor/reason/time where required; prior bytes retained only under applicable policy as restricted records outside current attachment API. No automatic destruction or user-visible file history. Composite tenant-aware constraints/foreign keys and unique identity/reference/external idempotency scope. Preserve legacy IDs via explicit mapping if importing; never infer verified ownership from name/email or invent new cases from old version history.
 
-## 3. Proposed schema and authorization data
+## 3. Service policies and operations
 
-Design versioned SQL migrations for:
-- organizations, profiles/auth identity mappings, memberships, roles, permissions, role grants and service/unit/case assignments;
-- services and immutable published service versions, requirement definitions, workflow definitions and versions;
-- submissions, applicant ownership/delegation grants, form response revisions, case workflow instances, status transitions, task assignments;
-- requirement instances, attachments and immutable attachment versions, review decisions, revision requests, applicant-visible messages, internal notes, final output versions and release/acknowledgment events;
-- removal/withdrawal requests, tombstones/retention state, legal holds, disposal authorization, audit events and idempotency records.
+Service specifies published form/field validation, audience, permitted channels, optional storage mode, requirements, workflow, output and replacement/repeat rules. Snapshot applicable policy at submission; explicit controlled changes only.
 
-Define actual columns and constraints after inspecting the frontend contracts. Store minimal contact data and protect it separately from public projection. Keep private storage descriptors and credentials server-side. Audit and history records have restricted access and retention; do not put raw sensitive documents or unnecessary contact data into audit logs.
+- Draft edit/delete by authorized owner; validate actual required fields and files before submitting.
+- Replacement only when enabled, stage permits and scoped staff opens request for exact slot or field with reason/instructions/due date. Applicant can fulfill only permitted open request. Validate staged bytes and type, integrity, scan, ownership, reference and policy; atomically exchange current attachment pointer and reset affected review result; other accepted requirements unaffected. Same case/reference. Failures leave prior file intact. Prevent stale/double requests and shared reference cleanup. No file version record.
+- Repeat policy: no repeat, after eligible terminal case only (default), or allow concurrent active cases; optional eligibility window, count, verified applicant/service/subject key. Enforce eligibility transactionally under concurrency and idempotency. A repeat opens new independent case with new ID/reference; prior unchanged, no copied attachments, approvals, tasks or decisions. Optional authorized prior-case link only. Prefill permitted metadata with consent. No automatic repeat upon revision.
+- Review/assign/approve/release/complete via typed commands with stage/permission guards. Approval requires accepted required data/files and sign-offs. Import final artifact or decision-only outcome, acknowledgment if required. No editor or final output versioning; corrective decision/case under policy rather than overwrite.
+- Withdrawal/removal/restoration and disposition separated. Retained removal requires explicit grant/reason/actor/time and audit. No ordinary destructive delete of official, completed or held case. Eligible unreferenced draft/temporary blobs may be cleaned with reference and policy checks. Permanent disposition requires separate authority/retention/holds/dependencies/approvals and durable auditable cleanup.
 
-## 4. Access model
+## 4. Security and access
 
-Use deny-by-default action authorization, scoped to a verified principal, organization, membership/ownership, allowed service/unit/assignment, capability entitlement, current workflow stage and applicable retention restrictions. Resolve from authoritative database grants, not the client-selected role or user-editable profile metadata. Check revocation and membership freshness on protected operations. Staff administration does not automatically imply unlimited private case access. Platform administrators are not granted unrestricted access by default.
+Deny by default. Verify authenticated native or trusted mapped external principal, organization, active membership or applicant ownership/delegation, role/action grant, case/service/unit/assignment scope, current stage and retention restrictions. No authority from raw ID, email, names, selected role, integration metadata, public reference or user-editable claims. Staff/admin/platform roles not automatically unrestricted. Separate view, process, assign, approve, release, request replacement, fulfill replacement, repeat intake, delete draft, withdraw, remove, restore and dispose permissions. Apply at query/command boundary including list counts, search, nested attachments, files, contact, notes, messages, outputs, notifications, exports and webhook payloads.
 
-| Permission | Required scope and meaning |
-|---|---|
-| submissions.view | Read authorized cases only; include child records according to visibility |
-| submissions.process | Execute allowed review, revision and workflow commands for scoped cases |
-| submissions.assign | Assign/transfer authorized cases to eligible members |
-| submissions.approve | Authorize a permitted decision at the required stage |
-| submissions.release | Release a permitted approved output or decision |
-| submissions.delete | Delete eligible drafts or initiate permitted retained case removal/cancellation; never bypass retention |
-| submissions.restore | Restore eligible removed cases under policy and record history |
-| submissions.dispose | Separate controlled records disposition, subject to policy, hold checks and required approval |
+Supabase: validate identity issuer/audience/expiry and authoritative grants; RLS on every exposed table, appropriate grants, tenant ownership predicates, update USING/WITH CHECK, safe invoker views/functions; privileged keys server-only, no bypass as substitute for authorization. No anonymous table access. Public tracking endpoint rate-limited minimal allowlisted status/service/reference/timestamps/approved next step. No raw free text, PII, internal note, custody location, storage URL or private record. Use restricted identities for security tests. Case reference does not confer access.
 
-Applicant access is based on verified ownership or an explicitly authorized delegate; they can view their own case, submitted data, permitted messages/files and released outputs; edit drafts, respond to correction requests and acknowledge release. They can delete their own unsubmitted draft or request withdrawal where allowed. They cannot see staff-only notes, other applicants, unpublished decisions or unrelated case files.
+## 5. Optional storage
 
-Staff access requires a current membership plus explicit scope and permission (assignment, service, department or authorized organization-wide responsibility). A viewer cannot process; a processor cannot approve, release, delete or reassign unless separately granted. Check action permissions at the API and in the database where applicable. Field-level projections must omit unauthorized contact data, internal notes and private identifiers. Deny unauthorized access to list counts, search, detail, nested attachments/messages, downloads, exports, notifications and commands. No case existence disclosure via inconsistent unauthorized responses; return a neutral not-found/unavailable response for unauthorized object lookups, use appropriate authentication/permission errors for other operations.
+Data-only form requires no storage descriptor and may complete with decision-only output. File-required service requires eligible approved destination. Optional files obey configured constraints. Customer S3-compatible or authorized gateway, or verified external file connector. No arbitrary URL fetch, credentials in browser, implicit central fallback or automatic shared object deletion. Future managed storage separately configured/priced only. Authorize short-lived scoped upload/download; validate ownership, size, integrity, type and scanning before official receipt/replacement. Staged file commit and cleanup idempotent, no receipt on failed persistence. Preserve original signed artifacts and retention/hold rules. Backup independent from live storage/replication.
 
-## 5. PostgreSQL / Supabase Cloud security
+## 6. Native and TalaBridge API (proposed)
 
-- Use verified Supabase Auth identity (validate access token, issuer, audience and expiry according to the chosen deployment); map it to a stable application principal. Never trust caller-supplied user IDs, organization IDs or role strings as authority.
-- Version and test RLS on every exposed case/related table. Scope reads and writes by tenant and verified owner or authorized staff assignment/grant; validate both existing and proposed row values on updates. An authenticated role alone is not sufficient. Restrict API-exposed schemas/grants and use safe server-side projections. Review joins, views and functions for RLS bypass; prefer invoker rights and narrowly scoped database roles. Use privileged service credentials only on server and never as a substitute for authorization; avoid bypassing RLS for ordinary user requests.
-- Keep public tracking behind a narrow rate-limited endpoint/projection; do not grant anonymous access to case tables. Return only reference, service label if safe, coarse stage/status, appropriate timestamps and applicant-safe next step. No name/contact, internal notes, staff identities, raw attachment URLs, detailed case or final file. A reference or UUID alone is not authentication.
-- File upload/download authorization checks case, requirement/version, role, visibility and lifecycle. Issue short-lived scoped signed transfers to customer storage only after authorization. Verify upload integrity, size/type and scanning status before accepting official file or receipt. No public buckets for private files. Revoked access blocks new authorizations; account for signed URL expiry and provider behavior. Use separate approved endpoints and restricted network access for storage adapters.
+All protected routes use same permission resolver and canonical domain. Example versioned API paths under /api/v1:
+- GET /me/submissions and /me/submissions/:id — authorized applicant listing/detail across tenants.
+- GET /organizations/:orgId/submissions and /organizations/:orgId/submissions/:id — scoped grouped staff queue/detail.
+- GET /forms/:publishedFormId — safe published form schema/access policy; private form requires authorized session.
+- POST /organizations/:orgId/submissions — create permitted draft/independent application; explicit repeat eligibility.
+- POST /organizations/:orgId/submissions/:id/actions — typed allowlisted submit, assign, review, approve, release, acknowledge, withdraw, close commands; no arbitrary PATCH.
+- POST /organizations/:orgId/submissions/:id/replacement-requests — scoped request for slots/fields.
+- POST /organizations/:orgId/submissions/:id/replacement-requests/:requestId/fulfill — scoped current-file/metadata replacement.
+- POST /organizations/:orgId/submissions/:id/attachments/authorize and /attachments/:attachmentId/download-authorization — approved transfers.
+- POST /organizations/:orgId/submissions/:id/removal-requests and /restore — audited retained removal/restore.
+- GET /public/tracking/:reference — minimal public status.
+- POST /bridge/sessions — authenticated integration server requests scoped launch.
+- POST /bridge/exchange — exchange one-time opaque code for scoped session; approved redirect/return.
 
-## 6. Proposed API contract (not implemented)
+Applicant actions use equivalent owner-scoped routes or shared commands with strict owner checks. Validate payload and route IDs, tenant, eligibility, action, stage, idempotency and concurrency. Query authorized rows before counts/projections. Never expose secrets/contact in URLs.
 
-Versioned endpoints are illustrative; finalize names and response schemas with frontend. All protected endpoints authenticate and derive principal from verified identity, validate tenant and action scope, and return only authorized fields.
+## 7. Bridge design
 
-| Method and endpoint | Purpose |
-|---|---|
-| GET /api/v1/me/submissions | Applicant's own permitted case list |
-| GET /api/v1/me/submissions/:submissionId | Exact applicant case detail |
-| POST /api/v1/organizations/:orgId/submissions | Create permitted case/draft for configured service |
-| GET /api/v1/organizations/:orgId/submissions | Scoped staff queue with service/status/assignment/deadline filters, pagination and authorized group counts |
-| GET /api/v1/organizations/:orgId/submissions/:submissionId | Exact scoped staff case detail |
-| POST /api/v1/organizations/:orgId/submissions/:submissionId/actions | Typed allowlisted commands: submit, review, request revision, assign, approve, reject, release, acknowledge, close or withdraw, subject to role and state |
-| POST /api/v1/organizations/:orgId/submissions/:submissionId/attachments/authorize | Request scoped upload authorization |
-| POST /api/v1/organizations/:orgId/submissions/:submissionId/attachments/:attachmentId/download-authorization | Request authorized download/preview |
-| POST /api/v1/organizations/:orgId/submissions/:submissionId/removal-requests | Retention-aware removal/cancellation request with reason |
-| POST /api/v1/organizations/:orgId/submissions/:submissionId/restore | Restore eligible removed case |
-| GET /api/v1/public/tracking/:trackingNumber | Minimal public projection; no private record access |
-
-Applicant commands use the same validated domain operations via a separately scoped applicant route or shared route with strict owner permission checks. No unrestricted PATCH of arbitrary fields, tenant, owner, permissions or status. Define distinct request/response schemas, validate parameters and payloads, stable error codes, pagination, request IDs and idempotency keys. Authorization applies before data/count retrieval, not after sending results. Return only authorized group aggregates. Public tracking and authorized exact case lookup are distinct. Never place contact data or access secrets in URL query strings. Add secure notifications/deep links that still require authorization.
-
-## 7. Submission processing and deletion
-
-Implement explicit transition commands and stage guards, immutable active file revisions, per-requirement review, separate public messages/internal notes, and final decision/release gates. Submission and resubmission keep the same ID/reference. Use transaction plus optimistic revision check or row locks, unique idempotency constraints, audit event and task/outbox updates. Never issue successful official receipt before required verified storage references and committed case data exist. Concurrent review/delete must not race past policy.
-
-Deletion is not equivalent to destroying government or official records:
-- Owner of unsubmitted draft may delete eligible draft with confirmation; unreferenced blobs can be cleaned after reference and retention checks.
-- Applicant may request withdrawal of a submitted case where allowed; staff with explicit delete/cancel permission may perform policy-approved retained removal, recording reason, actor, time, prior status and audit. Removed cases leave active queues but are preserved according to retention; active tasks and pending actions must be resolved. Keep applicable tracking outcome/history without leaking confidential information.
-- Restore requires separate permission and policy review; record restoration, safely resolve workflow/assignment and preserve original IDs.
-- Block ordinary destructive deletion of completed, archived, signed, official or legally held records. Permanent disposal is distinct from routine removal: authorized records officer, verified retention eligibility, hold/dependency checks, any required approvals, auditable decision, and controlled deletion of eligible storage objects. Never remove shared/referenced objects. Design durable, idempotent cleanup with retry/error handling and applicable backup-retention treatment.
-- Use transactionally consistent state and history; do not rely on frontend hiding a delete button.
+Hosted form share links work without external website integration, with explicit audience controls; guest case access requires verified claim/authorized session rather than tracking reference. Existing website can render own form or open hosted form in ordinary tab/redirect. Register connector per tenant, allowed services/actions/audiences, verified identity issuer/subject mapping, allowlisted origins/exact callback destinations, typed metadata mapping, server-only credentials, status/revocation and safe logs. Prefer OIDC where suitable; custom server-to-server handoff with short-lived single-use opaque codes, replay protection, scoped session, redirect validation and validated prefill. Never trust external role/ownership assertions without verified configured trust/grants. No browser automation, privileged arbitrary plugin code or direct external database access. API and native clients share case engine. Signed webhooks with minimal permitted event payload, idempotent retries, timestamp/replay validation, callback network restrictions, revocation and audit. Verify current provider/security docs before implementation.
 
 ## 8. Architecture
 
 ```text
-Applicant / staff frontend (private exact submission ID routes)
-          | verified session
-          v
-Versioned API -> identity + tenant/case permission resolver
-          |                |
-          |                +--> membership/ownership/role + stage/policy
-          v
-Case commands and scoped queries -> PostgreSQL + RLS (Supabase Cloud)
-          |                |-- requirements/files/reviews/messages
-          |                |-- workflows/tasks/decisions/releases
-          |                |-- removal/restore/retention/audit
-          +--> approved storage authorization -> customer-owned storage
-Public receipt reference -> separate minimal tracking projection
-Future portable self-hosted Supabase / optional organization nodes
+Native citizen/staff  |  Hosted forms  |  External websites/API
+                      v
+              Unified authenticated API / bridge
+                      |
+              Identity + tenant + scoped actions
+                      |
+          Forms + submissions + current attachment slots
+          Replacement requests | independent repeat cases
+                      |
+             Supabase Cloud Auth/PostgreSQL/RLS
+                |                 |
+          Audit/workflow      Optional approved storage
+          tracking/outbox     S3/gateway/external connector
 ```
 
-## 9. Implementation sequence and tests
+## 9. Implementation and verification
 
-1. Establish portable Supabase Cloud identity/database integration and migrations; create separate test environment, never real citizen data for development.
-2. Implement stable ID/reference generation, unique constraints, case ownership and scoped grants. Verify tenant-aware relationships.
-3. Implement reusable authorization resolver, RLS policies, safe projections and exact case list/detail API; validate on two organizations and two distinct applicants.
-4. Implement typed intake, requirements/files and secure storage adapter flows, idempotent transactions and receipt creation.
-5. Implement review, processing, assignment, applicant correction, messages, final release and tracking; synchronize tasks/audit/outbox.
-6. Implement retention-aware removal/withdrawal, restore and separately controlled disposal; validate legal hold and object references.
-7. Integrate frontend routes and permission-aware controls; update user/admin manual for changed behavior, run integration and security tests before enabling real use.
-8. Verify migration portability and backup/restore, monitoring and incident recovery. Self-host only after rehearsal.
+1. Inspect selected project and migration history, current frontend types; create local/test schema migrations and verify before applying to cloud. Keep exact endpoint in private environment. No real records.
+2. Implement identities, service/form policy, case IDs, membership, RLS and action grants; scoped list/detail and data-only submission API first.
+3. Add optional storage, current attachment slots, requested replacement and separate repeat intake, transactional eligibility/idempotency, workflow/review/decision/communication/release.
+4. Implement hosted forms, native integration, trusted bridge session exchange, mapping and callbacks; then API/connector and signed webhooks.
+5. Test applicant A cannot view/process B; cross-tenant and nested attachment denial; view-only cannot mutate; scoped staff, role revocation, safe public projection, metadata-only with no storage, blocked required file without storage, request replacement same ID and no version history, failure leaves prior current file, new independent repeat ID only when policy permits, concurrent attempts/retries, no premature receipt, retained removal/hold/restore, legacy no destructive split/purge, bridge replay/redirect/spoofing/revocation/webhook tests. Test RLS with unprivileged identities and actual integration, not merely service-role clients.
+6. Integrate frontend, update manual only changed behavior, record test/build/backup/restore evidence, pilot and verify security; self-hosted migration rehearsed later.
 
-Acceptance tests: two applicants cannot read or change each other's cases by swapping IDs; staff in one tenant cannot read/process/delete another tenant's case or nested attachment; unauthorized ID and list/group count leakage denied; view-only cannot process; process-only cannot approve/release/delete; revoked memberships and delegates cannot obtain new downloads; invalid/duplicate transition and repeated submit are safe; stable ID/reference survive resubmit/restore; public reference never returns private data; draft delete and authorized retained removal behave differently; hold/retention and shared references prevent purge; restore retains audit/history; concurrency and failed upload/persistence do not issue receipt or silently delete data. Test real RLS with restricted identities, not only privileged clients. Record test results and blockers. No production claim until implemented and verified.
-
-## 10. Current implementation boundary
-
-Only backend foundation/health and pricing utilities exist. These contracts are a plan, not deployed endpoints, migrations, real permissions or a connected Supabase project. Frontend mock access is for demonstration only. Keep secrets and real applicant records out of source control and local demos.
+Foundation only at present. No deployed case APIs, schema/RLS, real bridge sessions or storage adapters. Documentation changes do not initialize Supabase.
