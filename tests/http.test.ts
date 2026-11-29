@@ -15,7 +15,7 @@ test('health, readiness, method handling and unknown routes', async () => {
     assert.equal((await health.json()).status, 'ok');
     assert.equal((await fetch(origin + '/ready')).status, 503);
     assert.equal((await fetch(origin + '/health', { method: 'POST' })).status, 405);
-    assert.equal((await fetch(origin + '/api/v1/organizations')).status, 404);
+    assert.equal((await fetch(origin + '/api/v1/organizations')).status, 503);
   } finally {
     await new Promise<void>((resolve, reject) => app.close(err => err ? reject(err) : resolve()));
   }

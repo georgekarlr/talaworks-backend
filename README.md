@@ -2,6 +2,10 @@
 
 Backend foundation for a focused, infrastructure-independent submission and application processing platform.
 
+## Online foundation (first vertical slice)
+
+Native verified password sign-in, organization creation, owner-only group creation, metadata-only intake, authenticated My Submissions/Received, status-only review/approve/reject/complete and event history. See [online pilot implementation](docs/online-pilot.md). No mock fallback. No production readiness claim. SQL candidate must be reviewed, generated into a migration and tested on isolated Supabase before use. Existing file/bridge/billing/retention and broader identity/member plans remain pending.
+
 ## Run locally
 
 Requires Node.js 22.18+ (or a supported newer release). No external dependencies are needed for this foundation.
