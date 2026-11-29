@@ -1,0 +1,46 @@
+# User-linked submission files API — backend plan
+
+Updated: 2026-11-30. Planned API, not implemented. Extends [submission access](submission-access.md) and [architecture](architecture.md).
+
+## Goals and decisions
+
+Allow an organization's own website to show a signed-in citizen's submitted files and released approval files (certificates, receipts, permits, any permitted file) in its own user portal. TalaWorks native My Submissions and external sites use the same file authorization and metadata projection. A file is linked to the verified canonical applicant through its submission, not a separate personal document library or a second uploaded copy. No arbitrary user drive/import endpoint, file versioning, new guest access, PDF editing or automatic document generation. File bytes remain in the selected authorized managed storage ($10/TB/month), BYOS or approved connector. Metadata-only cases can return an empty file list.
+
+## Ownership and scope
+
+Canonical principal ID is stable across independently verified Tala and external identities. Verify actual native session or trusted provider/bridge delegated user session; derive principal server-side. An external website must have an authorized integration registration and scoped delegation for its authenticated user. Never use email, public tracking reference, arbitrary user ID, ownership ID, browser-selected role, or application key alone as proof of the user's identity. No automatic same-email linkage. Native authenticated user can list own eligible files across organizations; a connected organization's site can list only that verified user's eligible files in the integration's organization and explicitly allowed groups, even if the citizen links many accounts. Access outside that organization is denied; no global cross-org user-files endpoint for external clients. Explicit purpose, consent/authorized delegation and allowed read/download scopes; unlink, revocation or expiry denies new authorization. No cross-organization account discovery.
+
+Authorized staff may access case files only via active organization membership AND explicit group/file/case view permissions. If a staff interface needs to filter by a particular applicant, filter only within already authorized group/case results using verified scoped identifier; never provide unrestricted user lookup or impersonation. Payer/owner/admin role alone does not grant file access. External service credentials alone do not grant all citizens' files. Separate applicant-owned file listing from staff processing.
+
+## Proposed API contracts
+
+All routes under /api/v1. Native token or integration-specific user-delegated token; audience, issuer, expiry, integration status, organization and allowed groups/action checked. Exact paths subject to implementation review.
+
+| Method and route | Purpose |
+|---|---|
+| GET /me/files | Paginated eligible current submitted and released approval files owned by caller; native global, external limited to granted org/groups |
+| GET /me/files/:fileId | Authorized safe metadata for one file |
+| POST /me/files/:fileId/download-authorization | Recheck access and issue short-lived download/preview authorization |
+| GET /me/submissions/:submissionId/files | List eligible files for one owned case |
+| GET /groups/:groupId/submissions/:submissionId/files | Staff list scoped to verified group/case grants |
+| POST /groups/:groupId/submissions/:submissionId/files/:fileId/download-authorization | Staff download authorization, role/state scoped |
+
+Optional filters organizationId, groupId, submissionId, kind (submitted or approval), cursor and bounded page size; filters narrow, never widen authorized scope. For external token reject or safely empty mismatched scope. Query authorized rows first then count/filter/paginate; stable cursor ordered by creation/release time and ID. Neutral unavailable on unknown/unauthorized file, no existence or count leaks. API returns only safe metadata: fileId, submissionId, trackingReference if permitted, organization/group IDs and approved display labels, descriptive file label, kind, MIME, size, submitted/released time and availability; no original filename in normal UI/API presentation, internal object key, storage credentials, raw owner identities, private review notes or cross-org identity details. No permanent URL in list, webhook or metadata. Technical original filename retained privately only if required.
+
+File eligibility: current attachment in an owned successfully submitted case, visible under restriction/retention/removal policy, or explicitly released approval file in own case. Exclude draft/staged uploads, historical/replaced bytes, quarantined/restricted files, unreleased/rejected outputs, deleted/disposed files and internal staff-only attachments from the external/user listing. Native draft owner can manage draft files through case-specific draft commands, not this submitted-files API. Released files read-only. Replacement changes current file identity/reference; previous file disappears from normal listing and no historical download URL; retained bytes only controlled records recovery. No copied files or new versions on repeat. Authorization resolved from persisted file->case->group->organization->applicant relation plus file state, not a client-provided user-file association. Keep separate output/upload file kinds; globally unique opaque file IDs or a stable registry mapping for existing separate tables. Tenant-aware FK/constraints, indexes on owner/group/state/file ID; no duplicate binary storage.
+
+## Transfer and security
+
+Download authorization checks current ownership, integration scope, file visibility/release, group/case policy and storage object integrity/availability at every request. For S3-compatible approved provider, issue a narrowly scoped short-lived signed GET URL; for private gateway/connector use authenticated streaming proxy or equivalent scoped token. Prefer short expiration (proposed 60–300 seconds), private/no-store metadata responses and safe Content-Disposition/content type; do not inline active untrusted content; prevent unauthorized embedding or token leakage, no arbitrary URL fetch. Existing signed URLs may remain valid until expiry unless proxy provides immediate revocation; disclose this limitation and use proxy where immediate revocation required. Do not persist download URLs in application logs or public tracking. TLS, exact origin policy/CORS where needed, rate limits, audit download grant and actual transfer when observable, scoped storage adapters and tenant isolation. No keys in browser. API read authorization and upload/quota accounting independent; download costs/egress accounted for in storage economics. On storage outage return safe availability/error, no fabricated URL or automatic fallback. Keep lawful retention and export access, no automatic deletion.
+
+External API flow: website authenticates user -> trusted bridge token exchange/verified delegated session bound to integration, canonical principal, org, group scopes -> GET /me/files -> render user's file cards using safe labels -> user clicks -> POST download-authorization -> short-lived authorized transfer. External site can also receive signed minimal file/submission events if explicitly subscribed; re-fetch using authorized API, never expose bytes or public links in webhook. Do not prefetch all linked organizations' records. Files stay tied to originating case; no generic upload to user account.
+
+## Implementation and tests
+
+1. Define composable FileAccessContext, canonical file metadata projection and shared eligibility resolver; extend schema and indexes/constraints using portable SQL and RLS after inspecting selected project. Reuse existing file references; no separate user-file binary store.
+2. Implement native /me/files and exact case file queries, scoped download authorization with approved adapters; test restricted identities/RLS.
+3. Implement external delegated token exchange/scopes and integration policy (read submitted files, read released files, download); no new external credentials until real auth verified. Ensure same authorization resolver as native.
+4. Test native own files across linked orgs; external organization A never lists/downloads B even same principal/email; wrong file ID, applicant A vs B, staff group scope, unverified email, invalid token, revoked/unlinked integration, stale membership, private/draft/unreleased/replaced/restricted file, no metadata leakage, cursor/filter bypass, missing blob, failed storage and signed URL expiry. Test zero output files, released generic files and replacement; repeat separate case. Audit and rate-limit tests; no file bytes copied, no live key or private data.
+5. Document API usage and update frontend user manual only when user-facing behavior changes. Frontend already has My Submissions; external website can implement its own file list. Run typecheck/tests/integration/security before deploying.
+
+This is a design extension only, no schema/API implementation or live storage provisioning.
