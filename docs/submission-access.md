@@ -4,7 +4,7 @@ Updated: 2026-11-29. Planned, not deployed. Align with [Ultimate Plan](https://g
 
 ## 1. Goals and decisions
 
-Native TalaWorks and TalaBridge are first-class clients of one canonical submission API. Support native citizen/internal employee intake, shareable hosted forms, authenticated external website launch and API integrations. Import external documents only; no office editor or active application/file versioning. Storage is optional per service. Supabase Cloud Auth/PostgreSQL initially, portable migration to self-hosted later. The owner-selected project is accessible per latest read-only check; public schema and registered migrations were empty at that check. Reverify before any changes. Exact reference remains in private configuration. No real data or production claims until assurance.
+Native TalaWorks and TalaBridge are first-class clients of one canonical submission API. Support native citizen/internal employee intake, shareable hosted forms, authenticated external website launch and API integrations. Import external documents only; no office editor or active application/file versioning. Storage is optional per service: data-only, optional paid TalaWorks Storage ($10/TB/month), BYOS or verified external connector. Supabase Cloud Auth/PostgreSQL initially, portable migration to self-hosted later. The owner-selected project is accessible per latest read-only check; public schema and registered migrations were empty at that check. Reverify before any changes. Exact reference remains in private configuration. No real data or production claims until assurance.
 
 ## 2. Identity and schema
 
@@ -15,7 +15,7 @@ Proposed tables (finalize after source and database inspection):
 - services, published form/service configuration snapshots, requirements, workflow definitions and instances;
 - submissions, current form data, requirement slots, current attachments, replacement requests, review decisions, messages/internal notes, tasks, tracking events, final decisions/outputs and acknowledgments;
 - integration registrations, verified external subject mappings, launch sessions, allowed scopes/return destinations, metadata maps, webhook subscriptions/outbox/delivery attempts;
-- optional storage descriptors/object references, removal requests, retention/holds, audit, idempotency.
+- optional storage descriptors/object references, managed-storage entitlements and capacity reservations, removal requests, retention/holds, audit, idempotency.
 
 Do not implement attachment_versions, response revision history, submission version counters or version selectors. Configuration/API/schema releases may be versioned; official released documents remain read-only. Use transaction concurrency token or row locks for race safety, not product version history. One current attachment per slot; multi-file requirement uses independent slots. Audit minimal prior reference/checksum/actor/reason/time where required; prior bytes retained only under applicable policy as restricted records outside current attachment API. No automatic destruction or user-visible file history. Composite tenant-aware constraints/foreign keys and unique identity/reference/external idempotency scope. Preserve legacy IDs via explicit mapping if importing; never infer verified ownership from name/email or invent new cases from old version history.
 
@@ -37,7 +37,7 @@ Supabase: validate identity issuer/audience/expiry and authoritative grants; RLS
 
 ## 5. Optional storage
 
-Data-only form requires no storage descriptor and may complete with decision-only output. File-required service requires eligible approved destination. Optional files obey configured constraints. Customer S3-compatible or authorized gateway, or verified external file connector. No arbitrary URL fetch, credentials in browser, implicit central fallback or automatic shared object deletion. Future managed storage separately configured/priced only. Authorize short-lived scoped upload/download; validate ownership, size, integrity, type and scanning before official receipt/replacement. Staged file commit and cleanup idempotent, no receipt on failed persistence. Preserve original signed artifacts and retention/hold rules. Backup independent from live storage/replication.
+Data-only form requires no storage descriptor and may complete with decision-only output. File-required service requires eligible approved destination. Optional files obey configured constraints. TalaWorks-managed storage, customer S3-compatible or authorized gateway, or verified external file connector. No arbitrary URL fetch, credentials in browser, implicit central fallback or automatic shared object deletion. TalaWorks Storage is a separate capacity add-on at $10/TB/month. Proposed purchased whole decimal TB, 1000 cents per TB monthly; billing terms, provider, backup and traffic coverage need approval. No charge for BYOS or data-only. Track committed/reserved bytes transactionally; enforce quota, concurrent reservations and staging during replacement. Release failed reservations; preserve authorized reads/export, legal holds and retention-safe cancellation. No silent overage charges or upgrades. No real provisioning/billing until verified. Authorize short-lived scoped upload/download; validate ownership, size, integrity, type and scanning before official receipt/replacement. Staged file commit and cleanup idempotent, no receipt on failed persistence. Preserve original signed artifacts and retention/hold rules. Backup independent from live storage/replication.
 
 ## 6. Native and TalaBridge API (proposed)
 
@@ -76,7 +76,7 @@ Native citizen/staff  |  Hosted forms  |  External websites/API
              Supabase Cloud Auth/PostgreSQL/RLS
                 |                 |
           Audit/workflow      Optional approved storage
-          tracking/outbox     S3/gateway/external connector
+          tracking/outbox     managed storage/S3/gateway/external connector
 ```
 
 ## 9. Implementation and verification
@@ -85,7 +85,7 @@ Native citizen/staff  |  Hosted forms  |  External websites/API
 2. Implement identities, service/form policy, case IDs, membership, RLS and action grants; scoped list/detail and data-only submission API first.
 3. Add optional storage, current attachment slots, requested replacement and separate repeat intake, transactional eligibility/idempotency, workflow/review/decision/communication/release.
 4. Implement hosted forms, native integration, trusted bridge session exchange, mapping and callbacks; then API/connector and signed webhooks.
-5. Test applicant A cannot view/process B; cross-tenant and nested attachment denial; view-only cannot mutate; scoped staff, role revocation, safe public projection, metadata-only with no storage, blocked required file without storage, request replacement same ID and no version history, failure leaves prior current file, new independent repeat ID only when policy permits, concurrent attempts/retries, no premature receipt, retained removal/hold/restore, legacy no destructive split/purge, bridge replay/redirect/spoofing/revocation/webhook tests. Test RLS with unprivileged identities and actual integration, not merely service-role clients.
+5. Test applicant A cannot view/process B; cross-tenant and nested attachment denial; view-only cannot mutate; scoped staff, role revocation, safe public projection, metadata-only with no storage, blocked required file without storage, correct optional capacity pricing, scoped quota and simultaneous reservation enforcement, request replacement same ID and no version history, failure leaves prior current file, new independent repeat ID only when policy permits, concurrent attempts/retries, no premature receipt, retained removal/hold/restore, legacy no destructive split/purge, bridge replay/redirect/spoofing/revocation/webhook tests. Test RLS with unprivileged identities and actual integration, not merely service-role clients.
 6. Integrate frontend, update manual only changed behavior, record test/build/backup/restore evidence, pilot and verify security; self-hosted migration rehearsed later.
 
 Foundation only at present. No deployed case APIs, schema/RLS, real bridge sessions or storage adapters. Documentation changes do not initialize Supabase.
