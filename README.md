@@ -1,6 +1,6 @@
 # TalaWorks Backend
 
-Backend foundation for an infrastructure-independent digital workplace.
+Backend foundation for a focused, infrastructure-independent submission and application processing platform.
 
 ## Run locally
 
@@ -22,7 +22,7 @@ All other routes are unavailable. The internal pricing estimator uses integer mi
 
 ## Scope
 
-The planned modular API handles organizational operations, authentication, official transactions and licensing. Document authoring is external to TalaWorks; supported previews, form processing and narrow exports remain client-side. Native and hosted forms plus external website/API bridge share one case engine. Storage is optional: data-only services need none; file-enabled services can use optional paid TalaWorks Storage ($10/TB/month), approved customer storage or external connector. No actual provisioning or billing is implemented. Requested replacement keeps the case ID; repeat submission is independent, not a version. Supabase Cloud is the initial managed database and authentication platform. Self-hosted Supabase (on Hetzner or other approved infrastructure) and optional organization-owned deployments remain supported architectural targets. No live project is connected yet.
+The planned modular API handles organizational operations, authentication, official transactions and licensing. No standalone document library, general import, editor, or signing workflow. Files are handled only within authorized application requirements, requested replacements and final release. Electronic Signatures is an optional local own-signature image download utility, not a backend signing service. Native and hosted forms plus external website/API bridge share one case engine. Storage is optional: data-only services need none; file-enabled services can use optional paid TalaWorks Storage ($10/TB/month), approved customer storage or external connector. No actual provisioning or billing is implemented. Requested replacement keeps the case ID; repeat submission is independent, not a version. Supabase Cloud is the initial managed database and authentication platform. Self-hosted Supabase (on Hetzner or other approved infrastructure) and optional organization-owned deployments remain supported architectural targets. No live project is connected yet.
 
 ## Deployment policy: cloud first, self-host ready
 
