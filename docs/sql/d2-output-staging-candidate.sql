@@ -28,7 +28,7 @@ create table tw_identity.approval_output_reservations(
  check((attempt_id is null and claim_revision is null and generation is null and committed_at is null and attachment_id is null)
  or (attempt_id is not null and claim_revision is not null and ((committed_at is null and attachment_id is null) or (committed_at is not null and attachment_id is not null and generation is not null)))),
  -- Only never-claimed reservations may be cancelled in this increment.
- check(released_at is null or attempt_id is null)
+ constraint output_unclaimed_release_only check(released_at is null or attempt_id is null)
 );
 create index output_reservations_destination on tw_identity.approval_output_reservations(destination_id) where released_at is null;
 alter table tw_identity.approval_output_drafts enable row level security;

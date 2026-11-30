@@ -70,4 +70,6 @@ run docs/sql/d2-approval-output-foundation-candidate.sql
 run tests/sql/approval-output-foundation-regression.sql
 run docs/sql/d2-output-staging-candidate.sql
 run tests/sql/output-staging-boundary-regression.sql
+run docs/sql/d2-output-release-candidate.sql
+run tests/sql/output-release-boundary-regression.sql
 echo "Disposable SQL sequence completed; provider and concurrency verification remain separate."

@@ -70,3 +70,5 @@ D2.13 approval policy foundation: run private rule/legacy approval boundary fixt
 D2.14: private output staging candidate and grant boundary fixture appended to disposable runner. Validate actual role/author/locked case revision, shared destination quota across both reservation tables, single claim, exact evidence commit, unclaimed cancellation, unknown write retention and no public output access. No output service grants or release; no SQL executed here.
 
 Run tests/output-transfer-repository.test.ts locally for scoped output claims/evidence/receipt; mock DB only. Synthetic accounting fixture directly inserts both reservation types and tests their combined charge and unclaimed cancellation; positive role/TLS/cleanup tests still needed.
+
+D2.15: output release candidate and synthetic pending-cleanup readiness fixture appended. Verify rejection, takeover after clearance, unknown generation retention, real restricted cleanup role and exact absence, rollback of failed approval, immutable released rows and no legacy approval bypass. No operational grants or SQL execution here.
