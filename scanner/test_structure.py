@@ -3,7 +3,10 @@ import io
 import unittest
 import zipfile
 from structure import classify, OFFICE
-from service import scan
+from service import scan, sandbox
+from unittest.mock import patch
+import subprocess
+import pathlib
 
 
 class StructureTests(unittest.TestCase):
@@ -69,6 +72,15 @@ class StructureTests(unittest.TestCase):
             result = scan(data, "text/plain", digest, runner)
             self.assertEqual(result["status"], "clean" if case == "clean" else "rejected" if case == "malware" else "unknown")
         self.assertEqual(scan(data, "text/plain", "a" * 64)["status"], "unknown")
+
+    def test_sandbox_diagnostics_fail_closed(self):
+        def run(_argv, **kwargs):
+            kwargs["stdout"].write(b"/work/input: OK")
+            kwargs["stderr"].write(b"fixture warning")
+            return subprocess.CompletedProcess([], 0)
+        with patch("service.subprocess.run", side_effect=run):
+            with self.assertRaises(ValueError):
+                sandbox(pathlib.Path("/tmp/fixture"), ["/usr/bin/clamscan"], 1, malware=True)
 
 
 if __name__ == "__main__":

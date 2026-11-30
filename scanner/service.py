@@ -35,20 +35,23 @@ def sandbox(input_path, command, timeout, malware=False):
     else:
         argv += ["--ro-bind", str(ROOT / "structure.py"), "/work/structure.py"]
     # Fixed commands, no shell; child stdout is bounded by service file limit.
-    with tempfile.TemporaryFile() as output:
+    with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors:
         result = subprocess.run(argv + ["--"] + command, stdin=subprocess.DEVNULL,
-                                stdout=output, stderr=subprocess.DEVNULL,
+                                stdout=output, stderr=errors,
                                 env={"PATH": "/usr/bin", "LANG": "C"}, timeout=timeout,
                                 check=False)
         output.seek(0)
         raw = output.read(16385)
         if len(raw) > 16384:
             raise ValueError("oversized scanner result")
+        errors.seek(0)
+        if errors.read(1):
+            raise ValueError("scanner emitted diagnostics")
         return result.returncode, raw.decode("utf-8", errors="strict")
 
 
 def scan(data, expected, digest, runner=sandbox):
-    base = {"sha256": digest, "bytes": len(data)}
+    base = {"sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)}
     try:
         if expected not in MIMES or not 1 <= len(data) <= MAX_BYTES or hashlib.sha256(data).hexdigest() != digest:
             return {**base, "status": "unknown"}
@@ -127,12 +130,15 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError()
                 data.extend(chunk)
             result = scan(bytes(data), mime, digest)
+            self.connection.settimeout(5)
             self.respond(200, result)
         except (OSError, ValueError):
             self.close_connection = True
 
 
 def main():
+    if os.geteuid() == 0:
+        raise SystemExit("scanner must not run as root")
     # Use systemd credential file; no secret in command-line args or child environment.
     directory = os.environ.get("CREDENTIALS_DIRECTORY")
     if not directory:
