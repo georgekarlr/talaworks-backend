@@ -45,7 +45,8 @@ begin
  matches:=exists(select 1 from tw_identity.attachment_rule_versions x where x.org_id=p_org and x.group_id=p_group and x.rule_version=v.version and x.destination_id=p.destination_id and x.mode=p.mode and x.slots=p.slots);
  ready:=coalesce(p.mode<>'none' and p.destination_id is not null and v.version is not null and v.instructions=s.instructions and v.metadata_fields=s.metadata_fields and
  exists(select 1 from tw_identity.attachment_destinations d where d.org_id=p_org and d.group_id=p_group and d.id=p.destination_id and d.mode=p.mode and d.enabled and d.verified_at is not null)
- and not exists(select 1 from tw_identity.attachment_rule_versions x where x.org_id=p_org and x.group_id=p_group and x.rule_version=v.version),false);
+ and not exists(select 1 from tw_identity.attachment_rule_versions x where x.org_id=p_org and x.group_id=p_group and x.rule_version=v.version)
+ and not exists(select 1 from tw_identity.data_submissions x where x.org_id=p_org and x.group_id=p_group and x.rule_version=v.version),false);
  return jsonb_build_object('organizationId',p_org,'groupId',p_group,'revision',(g->>'revision')::integer,
  'canEdit',g->>'myRole'='Owner' and g->>'status'='paused','mode',coalesce(p.mode,'none'),'destinationId',p.destination_id,
  'slots',coalesce(p.slots,'[]'::jsonb),'uploadsAvailable',false,'currentRuleVersion',v.version,'publishedAttachmentVersion',latest,'publicationMatchesPlan',matches,'canPublish',g->>'myRole'='Owner' and g->>'status'='paused' and ready,
@@ -69,6 +70,8 @@ begin
  perform 1 from tw_identity.attachment_destinations where org_id=p_org and group_id=p_group and id=p.destination_id and mode=p.mode and enabled and verified_at is not null for update;
  if not found then raise exception 'Destination unavailable' using errcode='42501';end if;
  v:=(d->>'currentRuleVersion')::integer;
+ -- Draft creation and publication share the org/group locks. Even discarded records pin their mode.
+ if exists(select 1 from tw_identity.data_submissions x where x.org_id=p_org and x.group_id=p_group and x.rule_version=v) then raise exception 'Publish a fresh metadata rule version' using errcode='40001';end if;
  insert into tw_identity.attachment_rule_versions(org_id,group_id,rule_version,mode,destination_id,slots,published_by)
  values(p_org,p_group,v,p.mode,p.destination_id,p.slots,a);
  update tw_identity.groups set revision=revision+1 where org_id=p_org and id=p_group;

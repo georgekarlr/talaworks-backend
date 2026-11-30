@@ -48,3 +48,5 @@ D2.8 runtime: execute d2-runtime-preflight-candidate.sql only after previous can
 D2.8 additionally checks private B2 destination at startup using only authorization and bucket metadata, no file operations. Test mock/actual provider refusal and credential rotation separately; do not use live case documents.
 
 D2.9: apply d2-file-service-candidate.sql after runtime preflight in disposable DB. File service grant boundary fixture runs last. Positive preflight/service route tests require a restricted TLS fixture login and actual provider/scanner dependencies. Check Owner-only open, current matching managed snapshot/destination, no direct authenticated service commands, ordinary D1 pause while runtime down, file draft ownership/repeat/save/submit/receipt replay, missing required/unconfirmed/removed file denial. No live activation.
+
+D2.9 follow-up: verify attachment publication denied for previously used metadata versions (including discarded draft), and file lifecycle disablement blocks new reservations/claims while allowing prior cleanup. Run tests/file-lifecycle-repository.test.ts manually; mock pool does not prove SQL/TLS.

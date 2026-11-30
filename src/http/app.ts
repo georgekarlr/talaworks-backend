@@ -174,6 +174,7 @@ export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch, 
         const submission=id(fileRoute[1]),verify=()=>gateway.verifiedTransferActor(token);
         if(fileRoute[2]==='attachments'&&!fileRoute[3]&&method==='GET')return json(res,200,await gateway.rpc('tw_d2_my_attachment_status',token,{p_submission:submission}));
         if(fileRoute[2]==='attachment-reservations'&&method==='POST'){
+          if(!attachmentService.fileLifecycle)throw new ApiError(503,'SERVICE_UNAVAILABLE');
           throttle('attachment:'+req.socket.remoteAddress);
           if(fileRoute[3])return json(res,200,await attachmentService.transfer(verify,submission,id(fileRoute[3]),req,res));
           return json(res,201,await attachmentService.reserve(verify,submission,reserveInput(await body(req))));

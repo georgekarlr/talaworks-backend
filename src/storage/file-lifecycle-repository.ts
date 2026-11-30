@@ -18,7 +18,7 @@ export function createFileLifecycle(pool:TransferPool,destinationIds:readonly st
   }
   const r=await c.query(sql,params);
   const v=r.rows[0]?.value as Record<string,unknown>|undefined;
-  if(r.rows.length!==1||!v||typeof v!=='object'||('submissionId' in call?v.submissionId!==call.submissionId:v.organizationId!==call.orgId||v.groupId!==call.groupId)||(call.kind==='create'&&(v.intakeMode!=='files'||v.ruleVersion!==call.version))||(call.kind==='command'&&v.intakeMode!=='files'))throw Error('FILE_LIFECYCLE_UNAVAILABLE');
+  if(r.rows.length!==1||!v||typeof v!=='object'||('submissionId' in call?v.submissionId!==call.submissionId:v.organizationId!==call.orgId||v.groupId!==call.groupId)||((call.kind==='control'||call.kind==='open')&&v.intakeMode!=='files')||(call.kind==='open'&&v.status!=='active')||(call.kind==='create'&&(v.intakeMode!=='files'||v.ruleVersion!==call.version))||(call.kind==='command'&&v.intakeMode!=='files'))throw Error('FILE_LIFECYCLE_UNAVAILABLE');
   return v;
  });
 }

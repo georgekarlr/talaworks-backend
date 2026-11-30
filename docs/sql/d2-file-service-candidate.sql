@@ -38,7 +38,7 @@ begin
  where x.org_id=p_org and x.group_id=p_group and x.rule_version=v.version and x.mode='talaworks_managed' and d.enabled and d.verified_at is not null and d.id=any(p_destinations)
  and d.quota_bytes>coalesce((select sum(y.expected_bytes) from tw_identity.attachment_reservations y where y.destination_id=d.id and y.released_at is null),0));
  return jsonb_build_object('organizationId',p_org,'groupId',p_group,'revision',(g->>'revision')::integer,'status',g->>'status','publishedVersion',v.version,
- 'repeatPolicy',v.repeat_policy,'canOpen',g->>'myRole'='Owner' and g->>'status'='paused' and ready,'canPause',false);
+ 'repeatPolicy',v.repeat_policy,'intakeMode','files','canOpen',g->>'myRole'='Owner' and g->>'status'='paused' and ready,'canPause',false);
 end $$;
 
 
@@ -104,5 +104,25 @@ language sql stable set search_path='' as $$
 $$;
 revoke all on function tw_identity.service_file_control(uuid,uuid,uuid[]),tw_identity.service_open_file_intake(uuid,uuid,integer,boolean,uuid[]),tw_identity.require_configured_file_rule(uuid,uuid,integer,uuid[]),tw_identity.service_file_form(uuid,uuid,uuid[]),tw_identity.service_file_create(uuid,uuid,integer,uuid,uuid[]),tw_identity.service_file_command(uuid,integer,text,jsonb,uuid[]) from public,anon,authenticated,tw_attachment_cleanup;
 grant execute on function tw_identity.service_file_control(uuid,uuid,uuid[]),tw_identity.service_open_file_intake(uuid,uuid,integer,boolean,uuid[]),tw_identity.service_file_form(uuid,uuid,uuid[]),tw_identity.service_file_create(uuid,uuid,integer,uuid,uuid[]),tw_identity.service_file_command(uuid,integer,text,jsonb,uuid[]) to tw_attachment_service;
+-- New transfers require file lifecycle to remain enabled. Existing cleanup/status/download are separate.
+create or replace function tw_identity.service_reserve_attachment(p_submission uuid,p_revision integer,p_slot uuid,p_key uuid,p_bytes bigint,p_mime text,p_sha256 text) returns jsonb
+language plpgsql security definer set search_path='' as $$
+declare r tw_identity.attachment_reservations%rowtype;
+begin
+ perform tw_identity.require_file_lifecycle();
+ r:=tw_identity.reserve_attachment(p_submission,p_revision,p_slot,p_key,p_bytes,p_mime,p_sha256);
+ if not exists(select 1 from tw_identity.attachment_destinations where id=r.destination_id and mode='talaworks_managed') then raise exception 'Managed transfer unavailable' using errcode='42501';end if;
+ if exists(select 1 from tw_identity.attachment_transfer_attempts where reservation_id=r.id) then raise exception 'Read status before retrying' using errcode='40001';end if;
+ return jsonb_build_object('reservationId',r.id,'submissionId',r.submission_id,'slotId',r.slot_id,'expiresAt',floor(extract(epoch from r.expires_at)*1000)::bigint,'bytes',r.expected_bytes,'mime',r.expected_mime);
+end $$;
+create or replace function tw_identity.service_claim_attachment(p_submission uuid,p_res uuid,p_revision integer) returns jsonb
+language plpgsql security definer set search_path='' as $$
+declare r tw_identity.attachment_reservations%rowtype;
+begin
+ perform tw_identity.require_file_lifecycle();
+ r:=tw_identity.attachment_transfer_context(p_res,p_revision);
+ if r.submission_id is distinct from p_submission or not exists(select 1 from tw_identity.attachment_destinations where id=r.destination_id and mode='talaworks_managed') then raise exception 'Access denied' using errcode='42501';end if;
+ return tw_identity.claim_attachment_transfer(p_res,p_revision);
+end $$;
 -- No public RPCs; file lifecycle cannot bypass backend. No gate update.
 commit;
