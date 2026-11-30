@@ -10,3 +10,5 @@ Run tests/sql/data-intake-regression.sql after D1 candidate on disposable fixtur
 
 D1 processing candidate: apply docs/sql/d1-data-processing-candidate.sql after D1 intake in a disposable database; both gates default false. Verify activation, pause, group grants, staff transitions, self-processing, history and repeat after closure with synthetic accounts before enabling. No CI.
 Run tests/sql/data-processing-regression.sql after D1 processing candidate in the disposable database; asserts disabled gate, publish/open/pause, explicit staff access, processor denial, decision-before-closure, applicant history, same receipt and after-closure repeat. Not executed yet.
+
+D2 planning: apply docs/sql/d2-attachment-planning-candidate.sql only after D1 processing in disposable DB. Gate false by default. Verify scoped destination, owner-only paused edit, stale revision, no data-only opening with file plan, and no direct table access. npm test manually includes isolated verifier/plan validators. Do not treat fake scanner fixtures as actual malware scanning.

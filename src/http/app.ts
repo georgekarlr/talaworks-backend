@@ -7,6 +7,7 @@ import { groupDirectoryInput } from './group-directory.ts';
 import { intakeInput } from './group-intake.ts';
 import { dataIntakeInput } from './data-intake.ts';
 import {dataProcessingInput} from './data-processing.ts';
+import {attachmentPlanInput} from './attachment-plan.ts';
 
 function json(res: ServerResponse, status: number, body: unknown) {
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
@@ -116,9 +117,17 @@ export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch) 
       }
       if(path==='/api/v1/auth/session' && method==='GET') return json(res,200,await gateway.rpc('tw_c2_session',token));
       if(path==='/api/v1/capabilities' && method==='GET') {
-        return json(res,200,{contractVersion:'2026-11-30.v1',capabilities:{acceptedInvitationFlow:true,groupDirectory:config?.groupDirectoryEnabled===true,groupIntakeSettings:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true,dataIntake:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true,dataProcessing:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true}});
+        return json(res,200,{contractVersion:'2026-11-30.v1',capabilities:{acceptedInvitationFlow:true,groupDirectory:config?.groupDirectoryEnabled===true,groupIntakeSettings:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true,dataIntake:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true,dataProcessing:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true,attachmentPlanning:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true&&config?.attachmentPlanningEnabled===true}});
       }
       const dataEnabled=config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true;
+      const attachmentPlan=path.match(/^\/api\/v1\/organizations\/([^/]+)\/group-directory\/([^/]+)\/attachment-plan$/);
+      if(attachmentPlan){
+        if(!dataEnabled||config?.dataProcessingEnabled!==true||config?.attachmentPlanningEnabled!==true)throw new ApiError(503,'SERVICE_UNAVAILABLE');
+        const scope={p_org:id(attachmentPlan[1]),p_group:id(attachmentPlan[2])};
+        if(method==='GET')return json(res,200,await gateway.rpc('tw_d2_attachment_plan',token,scope));
+        if(method==='POST')return json(res,200,await gateway.rpc('tw_d2_save_attachment_plan',token,{...scope,...attachmentPlanInput(await body(req))}));
+        throw new ApiError(405,'METHOD_NOT_ALLOWED');
+      }
       const control=path.match(/^\/api\/v1\/organizations\/([^/]+)\/group-directory\/([^/]+)\/intake-control$/);
       const received=path.match(/^\/api\/v1\/organizations\/([^/]+)\/data-received(?:\/([^/]+)\/([^/]+)(?:\/(commands))?)?$/);
       const myHistory=path.match(/^\/api\/v1\/data-submissions\/([^/]+)\/history$/);
