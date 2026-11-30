@@ -4,6 +4,7 @@ import { ApiError, createGateway } from './gateway.ts';
 import type { OnlineConfig } from './gateway.ts';
 import { createCredentialService, type CredentialPurpose } from './credentials.ts';
 import { groupDirectoryInput } from './group-directory.ts';
+import { intakeInput } from './group-intake.ts';
 
 function json(res: ServerResponse, status: number, body: unknown) {
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
@@ -113,7 +114,15 @@ export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch) 
       }
       if(path==='/api/v1/auth/session' && method==='GET') return json(res,200,await gateway.rpc('tw_c2_session',token));
       if(path==='/api/v1/capabilities' && method==='GET') {
-        return json(res,200,{contractVersion:'2026-11-30.v1',capabilities:{acceptedInvitationFlow:true,groupDirectory:config?.groupDirectoryEnabled===true}});
+        return json(res,200,{contractVersion:'2026-11-30.v1',capabilities:{acceptedInvitationFlow:true,groupDirectory:config?.groupDirectoryEnabled===true,groupIntakeSettings:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true}});
+      }
+      const intakeSettings=path.match(/^\/api\/v1\/organizations\/([^/]+)\/group-directory\/([^/]+)\/intake-settings$/);
+      if(intakeSettings){
+        if(config?.groupDirectoryEnabled!==true||config?.groupIntakeSettingsEnabled!==true)throw new ApiError(503,'SERVICE_UNAVAILABLE');
+        const scope={p_org:id(intakeSettings[1]),p_group:id(intakeSettings[2])};
+        if(method==='GET')return json(res,200,await gateway.rpc('tw_c3_group_intake_detail',token,scope));
+        if(method==='POST')return json(res,200,await gateway.rpc('tw_c3_group_intake_command',token,{...scope,...intakeInput(await body(req))}));
+        throw new ApiError(405,'METHOD_NOT_ALLOWED');
       }
       const directory=path.match(/^\/api\/v1\/organizations\/([^/]+)\/group-directory(?:\/([^/]+)(?:\/(commands))?)?$/);
       if(directory){

@@ -5,7 +5,7 @@ export class ApiError extends Error {
     super(code); this.status = status; this.code = code;
   }
 }
-export interface OnlineConfig { url: string; publishableKey: string; allowedOrigin?: string; credentialConfig?: import('./credentials.ts').CredentialConfig; registrationEnabled?: boolean; renewalEnabled?: boolean; recoveryEnabled?: boolean; groupDirectoryEnabled?: boolean }
+export interface OnlineConfig { url: string; publishableKey: string; allowedOrigin?: string; credentialConfig?: import('./credentials.ts').CredentialConfig; registrationEnabled?: boolean; renewalEnabled?: boolean; recoveryEnabled?: boolean; groupDirectoryEnabled?: boolean; groupIntakeSettingsEnabled?: boolean }
 export interface SessionUser { id: string; email: string }
 type Fetch = typeof fetch;
 const validRefreshToken = (token: unknown): token is string =>
