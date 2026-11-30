@@ -16,3 +16,5 @@ Run tests/sql/attachment-plan-regression.sql after D2 planning candidate; includ
 
 D2.2: apply docs/sql/d2-attachment-publication-candidate.sql after D2 planning in disposable DB. Verify owner-only immutable version publication, destination readiness, stale revision, no opening, internal reserve privilege denial, gate, current version, slot/destination quota and concurrent serialization. Reservation function has no public HTTP/RPC, no release/commit. No synthetic scanner results count as real format validation.
 Run tests/sql/attachment-publication-regression.sql after D2.2; includes owner/manager boundary, immutable publication, legacy-route bypass denial, private reserve gate, scoped replay, destination quota and slot count. Not executed yet.
+
+D2.3: apply docs/sql/d2-attachment-transfer-candidate.sql only in disposable DB after D2.2. Verify gate/privileges, one claim across concurrent workers, generation binding, revision, eligibility and quota recheck, atomic commit and fail-closed lost responses. Provider key, bucket, scanner, real repository and route remain unconfigured. No CI.
