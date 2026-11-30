@@ -27,3 +27,6 @@ D2.4 service: apply docs/sql/d2-attachment-service-candidate.sql after D2.3 only
 Run tests/sql/attachment-service-regression.sql after the service candidate: owned status, opaque projection, role grants, discard protection and unresolved reservation readiness. Repository transaction tests use a mock driver. No CI; SQL remains unexecuted until a disposable PostgreSQL environment is available.
 
 D2.5: apply docs/sql/d2-attachment-cleanup-candidate.sql after D2.4 only in disposable DB. Check claim/cancel race, released replay denial, known generation removal pending, expiry without release, exact absence proof, quota/slot accounting, draft discard and cross-account denial. Worker functions ungranted. Mock cleanup tests do not verify real provider deletion.
+
+Private file lifecycle candidate follows D2.5 cleanup. Verify disabled gate and no app/service grants, current managed snapshot, draft creation replay, save, stale rules, required committed slot gate, unresolved removal denial, repeat and atomic receipt. No activation or public endpoints. Do not force groups active outside disposable fixtures.
+Run tests/sql/attachment-cleanup-regression.sql after cleanup. Synthetic proof only; never a provider test. Not executed yet.
