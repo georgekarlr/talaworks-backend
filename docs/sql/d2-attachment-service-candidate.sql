@@ -44,7 +44,7 @@ end $$;
 -- File-enabled submission readiness predicate for future atomic submit; not a submit route.
 create function tw_identity.require_committed_file_slots(p_submission uuid) returns void
 language plpgsql security definer set search_path='' as $$
-declare a uuid:=tw_identity.actor(); r tw_identity.data_submissions%rowtype; v tw_identity.attachment_rule_versions%rowtype; f jsonb; n bigint;
+declare a uuid:=tw_identity.actor(); r tw_identity.data_submissions%rowtype; v tw_identity.attachment_rule_versions%rowtype; f jsonb; n bigint; total numeric; allocation bigint;
 begin
  perform tw_identity.require_attachment_planning();
  if not exists(select 1 from tw_identity.data_intake_gate where singleton and attachment_reservations_enabled and attachment_transfers_enabled) then raise exception 'Transfers unavailable' using errcode='42501';end if;
@@ -60,10 +60,12 @@ begin
  if r.rule_version<>(select max(version) from tw_identity.intake_rule_versions where org_id=r.org_id and group_id=r.group_id) then raise exception 'Rules changed' using errcode='40001';end if;
  select * into v from tw_identity.attachment_rule_versions where org_id=r.org_id and group_id=r.group_id and rule_version=r.rule_version;
  if not found or not exists(select 1 from tw_identity.group_attachment_plans p where p.org_id=r.org_id and p.group_id=r.group_id and p.mode=v.mode and p.destination_id=v.destination_id and p.slots=v.slots) then raise exception 'File rules unavailable' using errcode='42501';end if;
- perform 1 from tw_identity.attachment_destinations where id=v.destination_id and enabled and verified_at is not null and mode=v.mode for update;
+ select quota_bytes into allocation from tw_identity.attachment_destinations where id=v.destination_id and org_id=r.org_id and group_id=r.group_id and enabled and verified_at is not null and mode=v.mode for update;
  if not found then raise exception 'Destination unavailable' using errcode='42501';end if;
+ select coalesce(sum(expected_bytes),0) into total from tw_identity.attachment_reservations where destination_id=v.destination_id;
+ if total>allocation then raise exception 'Destination quota exceeded' using errcode='40001';end if;
  if exists(select 1 from tw_identity.attachment_reservations x left join tw_identity.attachment_transfer_attempts t on t.reservation_id=x.id left join tw_identity.committed_attachments c on c.reservation_id=x.id
- where x.submission_id=r.id and (t.state is distinct from 'committed' or c.id is null or x.rule_version<>v.rule_version or x.destination_id<>v.destination_id)) then raise exception 'Unconfirmed attachments require reconciliation' using errcode='40001';end if;
+ where x.submission_id=r.id and (t.state is distinct from 'committed' or c.id is null or x.rule_version<>v.rule_version or x.destination_id<>v.destination_id or x.applicant_id<>a or not exists(select 1 from jsonb_array_elements(v.slots) slot where (slot->>'slotId')::uuid=x.slot_id and x.expected_bytes<=(slot->>'maxBytes')::bigint and slot->'allowedMimeTypes' ? x.expected_mime))) then raise exception 'Unconfirmed attachments require reconciliation' using errcode='40001';end if;
  for f in select value from jsonb_array_elements(v.slots) loop
   select count(*) into n from tw_identity.attachment_reservations x join tw_identity.committed_attachments c on c.reservation_id=x.id join tw_identity.attachment_transfer_attempts t on t.reservation_id=x.id and t.state='committed'
   where x.submission_id=r.id and x.applicant_id=a and x.rule_version=v.rule_version and x.destination_id=v.destination_id and x.slot_id=(f->>'slotId')::uuid and x.expected_bytes<=(f->>'maxBytes')::bigint and f->'allowedMimeTypes' ? x.expected_mime;
@@ -76,5 +78,45 @@ grant execute on function tw_identity.my_attachment_status(uuid) to authenticate
 create function public.tw_d2_my_attachment_status(p_submission uuid) returns jsonb language sql security invoker set search_path='' as $$select tw_identity.my_attachment_status(p_submission)$$;
 revoke all on function public.tw_d2_my_attachment_status(uuid) from public,anon,authenticated;
 grant execute on function public.tw_d2_my_attachment_status(uuid) to authenticated;
+-- Disallow a legacy discard while any attachment capacity remains charged.
+create or replace function tw_identity.data_draft_command(p_id uuid,p_revision integer,p_command text,p_values jsonb) returns jsonb
+language plpgsql security definer set search_path='' as $
+declare a uuid:=tw_identity.actor(); r tw_identity.data_submissions%rowtype; v tw_identity.intake_rule_versions%rowtype; org uuid; grp uuid;
+begin
+ perform tw_identity.require_data_intake();
+ if p_command is null or p_command not in ('save','submit','discard') or p_revision is null or p_revision<1 then raise exception 'Invalid command' using errcode='22023';end if;
+ if p_command in ('submit','discard') and p_values is not null then raise exception 'Submit saved values only' using errcode='22023';end if;
+ select org_id,group_id into org,grp from tw_identity.data_submissions where id=p_id and applicant_id=a;
+ if not found then raise exception 'Access denied' using errcode='42501';end if;
+ perform 1 from tw_identity.organizations where id=org for update;
+ perform 1 from tw_identity.groups where org_id=org and id=grp for update;
+ select * into r from tw_identity.data_submissions where id=p_id and applicant_id=a for update;
+ if not found then raise exception 'Access denied' using errcode='42501';end if;
+ -- Same draft, same submitted result after a lost response. No second receipt.
+ if r.status='submitted' and p_command='submit' and p_revision=r.revision-1 then return tw_identity.data_submission_projection(r);end if;
+ if r.status='discarded' and p_command='discard' and p_revision=r.revision-1 then return tw_identity.data_submission_projection(r);end if;
+ if r.status<>'draft' or p_revision<>r.revision then raise exception 'Revision conflict' using errcode='40001';end if;
+ -- A draft owner can discard obsolete or no-longer-eligible drafts; preserve the retry key.
+ if p_command='discard' then
+  if exists(select 1 from tw_identity.attachment_reservations where submission_id=r.id) then raise exception 'Attachments require verified cleanup before discard' using errcode='40001';end if;
+  update tw_identity.data_submissions set status='discarded',metadata_values='{}'::jsonb,revision=revision+1,updated_at=now() where id=r.id returning * into r;
+  insert into tw_identity.audit(actor_id,org_id,event,target_id) values(a,org,'data_draft_discarded',r.id);
+  return tw_identity.data_submission_projection(r);
+ end if;
+ v:=tw_identity.data_rule_for_applicant(org,grp);
+ if r.rule_version<>v.version then raise exception 'Rules changed; draft cannot be submitted under old rules' using errcode='40001';end if;
+ if p_command='save' then
+  perform tw_identity.validate_data_values(v.metadata_fields,p_values,false);
+  update tw_identity.data_submissions set metadata_values=p_values,revision=revision+1,updated_at=now() where id=r.id returning * into r;
+ else
+  perform tw_identity.validate_data_values(v.metadata_fields,r.metadata_values,true);
+  perform tw_identity.data_repeat_check(org,grp,a,v.repeat_policy);
+  update tw_identity.data_submissions set status='submitted',receipt_id=gen_random_uuid(),submitted_at=now(),updated_at=now(),revision=revision+1 where id=r.id returning * into r;
+  insert into tw_identity.audit(actor_id,org_id,event,target_id) values(a,org,'data_submission_received',r.id);
+ end if;
+ return tw_identity.data_submission_projection(r);
+end $;
+
+
 -- No activation or file-enabled create/save/submit function. No raw read or cleanup grants.
 commit;

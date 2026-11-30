@@ -23,7 +23,10 @@ export function createAttachmentService(pool:TransferPool,stores:ReadonlyMap<str
  for(const [id,store] of configured)if(store.destinationId!==id)throw new Error('ATTACHMENT_SERVICE_UNAVAILABLE');
  let active=0;const principals=new Set<string>();
  return {
-  async reserve(verify,submissionId,b){return createTransferRepository(pool,verify,submissionId).reserve(b);},
+  async reserve(verify,submissionId,b){
+   try{return await createTransferRepository(pool,verify,submissionId).reserve(b);}
+   catch(e){if(e instanceof ApiError)throw e;throw new ApiError(409,'ATTACHMENT_RESERVATION_UNCONFIRMED');}
+  },
   async transfer(verify,submissionId,reservationId,req,res){
    const length=req.headers['content-length'],rev=req.headers['x-talaworks-draft-revision'];
    if(req.headers['content-type']!=='application/octet-stream'||req.headers['transfer-encoding']||req.headers['content-encoding']||typeof length!=='string'||!/^\d{1,8}$/.test(length)||!integer(Number(length),1,MAX_STAGED_BYTES)||typeof rev!=='string'||!/^\d{1,10}$/.test(rev)||!integer(Number(rev),1,2147483646))throw new ApiError(400,'INVALID_REQUEST');
