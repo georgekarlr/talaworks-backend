@@ -1,3 +1,4 @@
+import {claimProjection,receipt} from './transfer-projections.ts';
 import type {RuntimeDestination} from './destination-manifest.ts';
 import {transferTransaction} from './transfer-transaction.ts';
 import {parseDownloadTarget,type DownloadTarget} from './attachment-download.ts';
@@ -22,16 +23,6 @@ function reservation(x:unknown,submissionId:string):ReservationProjection{
  const p=obj(x);
  if(!id(p.reservationId)||p.submissionId!==submissionId||!id(p.slotId)||!integer(p.expiresAt,1,Number.MAX_SAFE_INTEGER)||!integer(p.bytes,1,MAX_STAGED_BYTES)||!isAttachmentMime(p.mime))return fail();
  return {reservationId:p.reservationId,submissionId,slotId:p.slotId,expiresAt:p.expiresAt,bytes:p.bytes,mime:p.mime};
-}
-function claimProjection(x:unknown,reservationId:string,revision:number):TransferClaim{
- const p=obj(x);
- if(p.reservationId!==reservationId||p.draftRevision!==revision||!id(p.destinationId)||!id(p.objectId)||!id(p.attemptId)||!integer(p.expectedBytes,1,MAX_STAGED_BYTES)||typeof p.expectedSha256!=='string'||!/^[0-9a-f]{64}$/.test(p.expectedSha256)||!isAttachmentMime(p.expectedMime)||!Array.isArray(p.allowedMimeTypes)||p.allowedMimeTypes.length!==1||p.allowedMimeTypes[0]!==p.expectedMime||!integer(p.expiresAt,1,Number.MAX_SAFE_INTEGER))return fail();
- return {reservationId,draftRevision:revision,destinationId:p.destinationId,objectId:p.objectId,attemptId:p.attemptId,expectedBytes:p.expectedBytes,expectedSha256:p.expectedSha256,expectedMime:p.expectedMime,allowedMimeTypes:[p.expectedMime],expiresAt:p.expiresAt};
-}
-function receipt(x:unknown,submissionId:string,revision:number):AttachmentReceipt{
- const p=obj(x);
- if(p.submissionId!==submissionId||p.revision!==revision+1||!id(p.attachmentId)||!id(p.slotId)||!integer(p.bytes,1,MAX_STAGED_BYTES)||!isAttachmentMime(p.mime))return fail();
- return {attachmentId:p.attachmentId,submissionId,slotId:p.slotId,revision:revision+1,bytes:p.bytes,mime:p.mime};
 }
 // A real pool must use a dedicated login whose only inherited operational role is
 // tw_attachment_service. TLS verification and connection/statement deadlines are required.

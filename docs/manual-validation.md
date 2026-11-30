@@ -68,3 +68,5 @@ D2.13: append managed binding candidate and boundary fixture after D2.12. Valida
 D2.13 approval policy foundation: run private rule/legacy approval boundary fixture after managed binding. Synthetic required-file policy denies old approval command and snapshot rewriting; missing required slots fail, rejection still possible. No public output publishing/commands. Full SQL unexecuted. Manifest validator source repaired; actual PostgreSQL verification pending.
 
 D2.14: private output staging candidate and grant boundary fixture appended to disposable runner. Validate actual role/author/locked case revision, shared destination quota across both reservation tables, single claim, exact evidence commit, unclaimed cancellation, unknown write retention and no public output access. No output service grants or release; no SQL executed here.
+
+Run tests/output-transfer-repository.test.ts locally for scoped output claims/evidence/receipt; mock DB only. Synthetic accounting fixture directly inserts both reservation types and tests their combined charge and unclaimed cancellation; positive role/TLS/cleanup tests still needed.

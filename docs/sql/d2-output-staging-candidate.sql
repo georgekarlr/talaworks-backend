@@ -203,7 +203,7 @@ begin
  r:=tw_identity.output_transfer_context(p_draft,p_res,p_revision);
  update tw_identity.approval_output_reservations set attempt_id=gen_random_uuid(),claim_revision=p_revision where id=r.id and attempt_id is null returning * into r;
  if not found then raise exception 'Output transfer already claimed' using errcode='40001';end if;
- return jsonb_build_object('reservationId',r.id,'destinationId',r.destination_id,'draftRevision',p_revision,'attemptId',r.attempt_id,'objectId',r.object_id,'expectedBytes',r.expected_bytes,'expectedSha256',r.expected_sha256,'expectedMime',r.expected_mime,'allowedMimeTypes',jsonb_build_array(r.expected_mime),'expiresAt',floor(extract(epoch from r.expires_at)*1000)::bigint);
+ return jsonb_build_object('reservationId',r.id,'draftId',r.draft_id,'slotId',r.slot_id,'destinationId',r.destination_id,'draftRevision',p_revision,'attemptId',r.attempt_id,'objectId',r.object_id,'expectedBytes',r.expected_bytes,'expectedSha256',r.expected_sha256,'expectedMime',r.expected_mime,'allowedMimeTypes',jsonb_build_array(r.expected_mime),'expiresAt',floor(extract(epoch from r.expires_at)*1000)::bigint);
 end $$;
 create function tw_identity.record_output_stored(p_res uuid,p_attempt uuid,p_object uuid,p_generation text) returns void
 language plpgsql security definer set search_path='' as $$

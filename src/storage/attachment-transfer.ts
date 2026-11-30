@@ -3,19 +3,19 @@ import {verifyStagedObject,MAX_STAGED_BYTES,type StagedReservation,type ContentS
 import type {PrivateObjectStore,ObjectGeneration} from './private-object-store.ts';
 export type TransferClaim=StagedReservation&{reservationId:string;destinationId:string;draftRevision:number;attemptId:string};
 export type AttachmentReceipt={attachmentId:string;submissionId:string;slotId:string;revision:number;bytes:number;mime:string};
-export interface TransferRepository {
+export interface TransferRepository<R extends AttachmentReceipt=AttachmentReceipt> {
  // Each method is a separate committed transaction in verified actor context.
  // Claim must be single-use across processes. Never accept actor context from HTTP body.
  claim(reservationId:string,expectedRevision:number):Promise<TransferClaim>;
  recordStored(claim:TransferClaim,ref:ObjectGeneration):Promise<void>;
- commitVerified(claim:TransferClaim,ref:ObjectGeneration,evidence:{objectId:string;bytes:number;sha256:string;mime:string}):Promise<AttachmentReceipt>;
+ commitVerified(claim:TransferClaim,ref:ObjectGeneration,evidence:{objectId:string;bytes:number;sha256:string;mime:string}):Promise<R>;
 }
 export class TransferUnavailable extends Error{
  constructor(){super('ATTACHMENT_TRANSFER_UNCONFIRMED');}
 }
 // Internal orchestration only. No route, real repository implementation or scanner provisioned.
 // Unknown write/commit outcomes keep capacity charged; no automatic retry or deletion.
-export async function transferAttachment(input:{reservationId:string;expectedRevision:number;bytes:Uint8Array},repo:TransferRepository,storage:PrivateObjectStore|((destinationId:string)=>PrivateObjectStore|undefined),scanner:ContentScanner,signal=AbortSignal.timeout(45000)){
+export async function transferAttachment<R extends AttachmentReceipt>(input:{reservationId:string;expectedRevision:number;bytes:Uint8Array},repo:TransferRepository<R>,storage:PrivateObjectStore|((destinationId:string)=>PrivateObjectStore|undefined),scanner:ContentScanner,signal=AbortSignal.timeout(45000)){
  try{
   if(signal.aborted||!Number.isInteger(input.expectedRevision)||input.expectedRevision<1||input.bytes.byteLength<1||input.bytes.byteLength>MAX_STAGED_BYTES)throw new TransferUnavailable();
   const bytes=Buffer.from(input.bytes);
