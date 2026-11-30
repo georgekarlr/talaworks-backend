@@ -2,7 +2,8 @@ import {createHash} from 'node:crypto';
 import {MAX_STAGED_BYTES,type StagedReservation} from './staged-object-verifier.ts';
 import {isAttachmentMime} from './attachment-formats.ts';
 import {StorageUnavailable,type ObjectGeneration,type PrivateObjectStore} from './private-object-store.ts';
-type Config={destinationId:string;bucketId:string;keyId:string;applicationKey:string;prefix:string};
+import type {VerifiedRemovalStore,CleanupTarget} from './attachment-cleanup.ts';
+export type B2Config={destinationId:string;bucketId:string;keyId:string;applicationKey:string;prefix:string};
 type Fetch=typeof fetch;
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const opaque=/^[A-Za-z0-9._-]{1,512}$/;
@@ -34,7 +35,7 @@ async function boundedJson(r:Response){
   return JSON.parse(Buffer.concat(parts).toString('utf8'));
  }finally{await reader.cancel().catch(()=>{});reader.releaseLock();}
 }
-export function createB2PrivateStore(config:Config,http:Fetch=fetch):PrivateObjectStore{
+function createB2Access(config:B2Config,http:Fetch,cleanup:boolean){
  const {destinationId,bucketId,keyId,applicationKey,prefix}=config;
  if(!uuid.test(destinationId)||!opaque.test(bucketId)||!opaque.test(keyId)||!token(applicationKey)||!/^[a-z0-9-]{1,40}\/$/.test(prefix))fail();
  const objectName=(id:string)=>{if(!uuid.test(id))return fail();return prefix+destinationId+'/'+id;};
@@ -47,14 +48,18 @@ export function createB2PrivateStore(config:Config,http:Fetch=fetch):PrivateObje
   const a=data?.apiInfo?.storageApi,allowed=a?.allowed;
   if(!token(data?.authorizationToken)||!opaque.test(data?.accountId??'')||!Array.isArray(allowed?.buckets)||allowed.buckets.length!==1||allowed.buckets[0]?.id!==bucketId||
    allowed.namePrefix!==prefix+destinationId+'/'||!Array.isArray(allowed.capabilities)||
-   !['readFiles','writeFiles','listBuckets'].every(x=>allowed.capabilities.includes(x))||
-   allowed.capabilities.some((x:unknown)=>!['readFiles','writeFiles','listBuckets','listFiles','listAllBucketNames'].includes(String(x))))return fail();
+   !(cleanup?['listFiles','deleteFiles','listBuckets']:['readFiles','writeFiles','listBuckets']).every(x=>allowed.capabilities.includes(x))||
+   allowed.capabilities.some((x:unknown)=>!(cleanup?['listFiles','deleteFiles','listBuckets']:['readFiles','writeFiles','listBuckets','listFiles','listAllBucketNames']).includes(String(x))))return fail();
   const api=origin(a.apiUrl,'api'),download=origin(a.downloadUrl,'download'),auth=data.authorizationToken;
   // Read actual bucket privacy, do not infer it from app-key scope.
   const buckets=await boundedJson(await request(api+'/b2api/v4/b2_list_buckets',{method:'POST',headers:{Authorization:auth,'Content-Type':'application/json'},body:JSON.stringify({accountId:data.accountId,bucketId})},signal));
   if(!Array.isArray(buckets?.buckets)||buckets.buckets.length!==1||buckets.buckets[0]?.bucketId!==bucketId||buckets.buckets[0]?.bucketType!=='allPrivate')return fail();
   return {api,download,auth};
  }
+ return {destinationId,bucketId,objectName,request,authorize};
+}
+export function createB2PrivateStore(config:B2Config,http:Fetch=fetch):PrivateObjectStore{
+ const {destinationId,bucketId,objectName,request,authorize}=createB2Access(config,http,false);
  return {
   destinationId,
   async put(reservation,input,signal){
@@ -92,4 +97,34 @@ export function createB2PrivateStore(config:Config,http:Fetch=fetch):PrivateObje
    }};
   },
  };
+}
+
+/** Known generation only. Unexpected versions or unfinished uploads require operator reconciliation.
+ * Separate key has list/delete capability, never write or retention bypass. */
+export function createB2RemovalStore(config:B2Config,http:Fetch=fetch):VerifiedRemovalStore{
+ const {destinationId,bucketId,objectName,request,authorize}=createB2Access(config,http,true);
+ return {destinationId,async removeAndVerifyAbsent(target:CleanupTarget,signal:AbortSignal){
+  try{
+   if(target.destinationId!==destinationId||!opaque.test(target.generation)||signal.aborted)return 'unknown';
+   const name=objectName(target.objectId);
+   const a=await authorize(signal);
+   const post=async(method:string,body:Record<string,unknown>)=>boundedJson(await request(a.api+'/b2api/v4/'+method,{method:'POST',headers:{Authorization:a.auth,'Content-Type':'application/json'},body:JSON.stringify(body)},signal));
+   async function list(){
+    const data=await post('b2_list_file_versions',{bucketId,prefix:name,maxFileCount:10});
+    // Prefix is deliberately exact opaque key. Any pagination, unexpected suffix,
+    // start/hide marker or extra generation fails closed, never bulk deletes.
+    if(!Array.isArray(data?.files)||data.nextFileName!==null||data.nextFileId!==null||data.files.length>1)return fail();
+    if(data.files.some((f:Record<string,unknown>)=>f.bucketId!==bucketId||f.fileName!==name||f.fileId!==target.generation||f.action!=='upload'))return fail();
+    const unfinished=await post('b2_list_unfinished_large_files',{bucketId,namePrefix:name,maxFileCount:10});
+    if(!Array.isArray(unfinished?.files)||unfinished.files.length!==0||unfinished.nextFileId!==null)return fail();
+    return data.files.length;
+   }
+   if(await list()===1){
+    const result=await post('b2_delete_file_version',{fileName:name,fileId:target.generation});
+    if(result?.fileId!==target.generation||result?.fileName!==name)return 'unknown';
+   }
+   if(signal.aborted||await list()!==0||signal.aborted)return 'unknown';
+   return 'verified_absent';
+  }catch{return 'unknown';}
+ }};
 }

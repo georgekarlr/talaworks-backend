@@ -30,3 +30,5 @@ D2.5: apply docs/sql/d2-attachment-cleanup-candidate.sql after D2.4 only in disp
 
 Private file lifecycle candidate follows D2.5 cleanup. Verify disabled gate and no app/service grants, current managed snapshot, draft creation replay, save, stale rules, required committed slot gate, unresolved removal denial, repeat and atomic receipt. No activation or public endpoints. Do not force groups active outside disposable fixtures.
 Run tests/sql/attachment-cleanup-regression.sql after cleanup. Synthetic proof only; never a provider test. Not executed yet.
+
+D2.6 cleanup worker: after D2.5 apply docs/sql/d2-cleanup-worker-candidate.sql in disposable database only. Verify role cannot access tables, transfer or impersonate applicants, can only read requested cleanup target and finalize exact evidence. Test actual provider lists/deletion/retention and uncertain outcomes separately using synthetic files.
