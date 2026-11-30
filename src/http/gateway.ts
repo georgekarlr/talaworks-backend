@@ -5,9 +5,12 @@ export class ApiError extends Error {
     super(code); this.status = status; this.code = code;
   }
 }
-export interface OnlineConfig { url: string; publishableKey: string; allowedOrigin?: string; credentialConfig?: import('./credentials.ts').CredentialConfig; registrationEnabled?: boolean }
+export interface OnlineConfig { url: string; publishableKey: string; allowedOrigin?: string; credentialConfig?: import('./credentials.ts').CredentialConfig; registrationEnabled?: boolean; renewalEnabled?: boolean }
 export interface SessionUser { id: string; email: string }
 type Fetch = typeof fetch;
+const validRefreshToken = (token: unknown): token is string =>
+  typeof token === 'string' && /^[!-~]{1,2048}$/.test(token);
+type CanonicalBinding = { principalId: string; sessionId: string };
 export function createGateway(config: OnlineConfig, fetcher: Fetch = fetch) {
   const url = new URL(config.url);
   if (url.protocol !== 'https:' && !(url.protocol === 'http:' && ['127.0.0.1','localhost'].includes(url.hostname))) throw new Error('Invalid auth service URL');
@@ -48,29 +51,73 @@ export function createGateway(config: OnlineConfig, fetcher: Fetch = fetch) {
     if (!u?.id || u.is_anonymous || !u.email || !u.email_confirmed_at) throw new ApiError(403, 'VERIFIED_ACCOUNT_REQUIRED');
     return { id: u.id, email: u.email };
   }
+  async function canonical(accessToken: string) {
+    const user = await verify(accessToken);
+    const details = await request('/rest/v1/rpc/tw_c2_session', accessToken, {});
+    if (!details || details.principal?.principalId !== user.id ||
+        details.session?.principalId !== user.id || !Array.isArray(details.identities) || !details.identities.length) {
+      throw new ApiError(503,'SERVICE_UNAVAILABLE');
+    }
+    return {user, principal:details.principal, session:details.session, identities:details.identities};
+  }
+  function binding(details: Awaited<ReturnType<typeof canonical>>): CanonicalBinding {
+    if (typeof details.session?.sessionId !== 'string' || !details.session.sessionId ||
+        details.session.authMethod !== 'native_tala') throw new ApiError(503,'SERVICE_UNAVAILABLE');
+    return {principalId:details.user.id,sessionId:details.session.sessionId};
+  }
+  async function finishSession(value: any, renewal: boolean, expected?: CanonicalBinding, oldRefresh?: string) {
+    const accessToken = value?.access_token;
+    if (typeof accessToken !== 'string' || !accessToken) throw new ApiError(503,'SERVICE_UNAVAILABLE');
+    try {
+      const details = await canonical(accessToken);
+      if (!Number.isFinite(value.expires_in) || value.expires_in <= 0) throw new ApiError(503,'SERVICE_UNAVAILABLE');
+      if (renewal) {
+        const next = binding(details);
+        if (expected && (next.principalId !== expected.principalId || next.sessionId !== expected.sessionId)) {
+          throw new ApiError(401,'SIGN_IN_REQUIRED');
+        }
+        if (!validRefreshToken(value.refresh_token) || value.refresh_token === oldRefresh) {
+          throw new ApiError(401,'SIGN_IN_REQUIRED');
+        }
+      }
+      return {accessToken,expiresIn:value.expires_in as number,...details,
+        ...(renewal ? {refreshToken:value.refresh_token as string,renewalVersion:1 as const} : {})};
+    } catch (error) {
+      await request('/auth/v1/logout?scope=local', accessToken, {}).catch(() => {});
+      throw error;
+    }
+  }
+  // Local concurrency protection only; provider rotation and future distributed controls
+  // remain necessary. Never store refresh tokens in this set.
+  const renewing = new Set<string>();
   return {
     verify,
-    async signIn(email: string, password: string) {
+    async signIn(email: string, password: string, requestRenewal = false) {
       let value: any;
       try { value = await request('/auth/v1/token?grant_type=password', undefined, { email, password }); }
       catch (e) { if (e instanceof ApiError && e.status < 500 && e.status !== 429) throw new ApiError(401, 'SIGN_IN_FAILED'); throw e; }
       if (!value?.access_token) throw new ApiError(401, 'SIGN_IN_FAILED');
-      // Never return a provider session unless the canonical TalaWorks bootstrap succeeds.
-      const accessToken = value.access_token;
-      if (typeof accessToken !== 'string' || !accessToken) throw new ApiError(503,'SERVICE_UNAVAILABLE');
+      return finishSession(value, config.renewalEnabled === true && requestRenewal);
+    },
+    async refresh(accessToken: string, refreshToken: unknown) {
+      if (config.renewalEnabled !== true) throw new ApiError(503,'SERVICE_UNAVAILABLE');
+      if (!validRefreshToken(refreshToken)) throw new ApiError(400,'INVALID_REQUEST');
+      // Derive binding from the still-valid old access token and authoritative database
+      // session, not from client-supplied principal/session IDs or unverified JWT claims.
+      const expected = binding(await canonical(accessToken));
+      if (renewing.has(expected.sessionId)) throw new ApiError(409,'CONFLICT_REFRESH_AND_RETRY');
+      if (renewing.size >= 1024) throw new ApiError(429,'TRY_AGAIN_LATER');
+      renewing.add(expected.sessionId);
       try {
-        const user = await verify(accessToken);
-        const details = await request('/rest/v1/rpc/tw_c2_session', accessToken, {});
-        if (!details || details.principal?.principalId !== user.id ||
-            details.session?.principalId !== user.id || !Array.isArray(details.identities) || !details.identities.length ||
-            !Number.isFinite(value.expires_in) || value.expires_in <= 0) throw new ApiError(503,'SERVICE_UNAVAILABLE');
-        // No refresh token, no persistence in browser, no private provider metadata.
-        return { accessToken, expiresIn: value.expires_in as number, user, principal: details.principal, session: details.session, identities: details.identities };
-      } catch (error) {
-        // Best-effort provider cleanup must not mask the original failure or expose tokens.
-        await request('/auth/v1/logout?scope=local', accessToken, {}).catch(() => {});
-        throw error;
-      }
+        let value: any;
+        try {
+          value = await request('/auth/v1/token?grant_type=refresh_token', undefined, {refresh_token:refreshToken});
+        } catch (e) {
+          if (e instanceof ApiError && e.status < 500 && e.status !== 429) throw new ApiError(401,'SIGN_IN_REQUIRED');
+          throw e;
+        }
+        return await finishSession(value,true,expected,refreshToken);
+      } finally { renewing.delete(expected.sessionId); }
     },
     async register(email: string, password: string) {
       if (!config.registrationEnabled) throw new ApiError(503,'SERVICE_UNAVAILABLE');
