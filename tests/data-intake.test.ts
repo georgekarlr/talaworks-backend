@@ -13,3 +13,8 @@ test('save scalar metadata; submit only saved data and expected revision',()=>{
  assert.deepEqual(dataIntakeInput('command',{command:'submit',expectedRevision:2}),{p_command:'submit',p_revision:2,p_values:null});
  for(const b of [{command:'save',expectedRevision:1,values:{[id]:{a:1}}},{command:'save',expectedRevision:1,values:{[id]:Infinity}},{command:'save',expectedRevision:1,values:{unknown:'x'}},{command:'submit',expectedRevision:2,values:{}},{command:'submit',expectedRevision:0}])assert.throws(()=>dataIntakeInput('command',b));
 });
+
+test('discard command carries no metadata or owner override',()=>{
+ assert.deepEqual(dataIntakeInput('command',{command:'discard',expectedRevision:2}),{p_command:'discard',p_revision:2,p_values:null});
+ assert.throws(()=>dataIntakeInput('command',{command:'discard',expectedRevision:2,values:{}}));
+});

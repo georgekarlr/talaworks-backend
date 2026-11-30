@@ -15,14 +15,15 @@ create table tw_identity.data_submissions(
  id uuid primary key default gen_random_uuid(),org_id uuid not null,group_id uuid not null,
  applicant_id uuid not null references tw_identity.principals(id),rule_version integer not null,
  creation_key uuid not null,revision integer not null default 1 check(revision>0),
- status text not null default 'draft' check(status in ('draft','submitted')),
+ status text not null default 'draft' check(status in ('draft','submitted','discarded')),
  metadata_values jsonb not null default '{}'::jsonb check(jsonb_typeof(metadata_values)='object'),
  created_at timestamptz not null default now(),updated_at timestamptz not null default now(),
  submitted_at timestamptz,receipt_id uuid unique,
  unique(org_id,group_id,applicant_id,creation_key),
  foreign key(org_id,group_id,rule_version) references tw_identity.intake_rule_versions(org_id,group_id,version),
  check((status='draft' and submitted_at is null and receipt_id is null) or
- (status='submitted' and submitted_at is not null and receipt_id is not null))
+ (status='submitted' and submitted_at is not null and receipt_id is not null) or
+ (status='discarded' and submitted_at is null and receipt_id is null and metadata_values='{}'::jsonb))
 );
 create unique index data_one_draft on tw_identity.data_submissions(group_id,applicant_id) where status='draft';
 create index data_applicant_history on tw_identity.data_submissions(applicant_id,created_at desc);
@@ -101,7 +102,7 @@ begin
   if kind in ('short_text','long_text') then
    if jsonb_typeof(x)<>'string' then raise exception 'Invalid text' using errcode='22023';end if;
    txt:=x#>>'{}';
-   if length(txt)>case when kind='short_text' then 200 else 2000 end then raise exception 'Text too long' using errcode='22023';end if;
+   if length(txt)>(case when kind='short_text' then 200 else 2000 end) then raise exception 'Text too long' using errcode='22023';end if;
    if length(btrim(txt))=0 then
     if p_complete and (f->>'required')::boolean then raise exception 'Required field missing' using errcode='22023';end if;
    else meaningful:=true;end if;
@@ -113,7 +114,7 @@ begin
    if jsonb_typeof(x)<>'string' or (x#>>'{}') !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' then raise exception 'Invalid date' using errcode='22023';end if;
    begin
     d:=(x#>>'{}')::date;
-    if to_char(d,'YYYY-MM-DD')<>x#>>'{}' then raise exception 'Invalid date' using errcode='22023';end if;
+    if to_char(d,'YYYY-MM-DD')<>(x#>>'{}') then raise exception 'Invalid date' using errcode='22023';end if;
    exception when invalid_datetime_format or datetime_field_overflow then raise exception 'Invalid date' using errcode='22023';end;
    meaningful:=true;
   else raise exception 'Unsupported field' using errcode='22023';end if;
@@ -173,15 +174,15 @@ declare a uuid:=tw_identity.actor();
 begin
  perform tw_identity.require_data_intake();
  return jsonb_build_object('items',coalesce((select jsonb_agg(tw_identity.data_submission_projection(q) order by q.created_at desc,q.id) from
- (select * from tw_identity.data_submissions where applicant_id=a order by created_at desc,id limit 100) q),'[]'::jsonb));
+ (select * from tw_identity.data_submissions where applicant_id=a and status<>'discarded' order by created_at desc,id limit 100) q),'[]'::jsonb));
 end $$;
 create function tw_identity.data_draft_command(p_id uuid,p_revision integer,p_command text,p_values jsonb) returns jsonb
 language plpgsql security definer set search_path='' as $$
 declare a uuid:=tw_identity.actor(); r tw_identity.data_submissions%rowtype; v tw_identity.intake_rule_versions%rowtype; org uuid; grp uuid;
 begin
  perform tw_identity.require_data_intake();
- if p_command is null or p_command not in ('save','submit') or p_revision is null or p_revision<1 then raise exception 'Invalid command' using errcode='22023';end if;
- if p_command='submit' and p_values is not null then raise exception 'Submit saved values only' using errcode='22023';end if;
+ if p_command is null or p_command not in ('save','submit','discard') or p_revision is null or p_revision<1 then raise exception 'Invalid command' using errcode='22023';end if;
+ if p_command in ('submit','discard') and p_values is not null then raise exception 'Submit saved values only' using errcode='22023';end if;
  select org_id,group_id into org,grp from tw_identity.data_submissions where id=p_id and applicant_id=a;
  if not found then raise exception 'Access denied' using errcode='42501';end if;
  perform 1 from tw_identity.organizations where id=org for update;
@@ -190,7 +191,14 @@ begin
  if not found then raise exception 'Access denied' using errcode='42501';end if;
  -- Same draft, same submitted result after a lost response. No second receipt.
  if r.status='submitted' and p_command='submit' and p_revision=r.revision-1 then return tw_identity.data_submission_projection(r);end if;
+ if r.status='discarded' and p_command='discard' and p_revision=r.revision-1 then return tw_identity.data_submission_projection(r);end if;
  if r.status<>'draft' or p_revision<>r.revision then raise exception 'Revision conflict' using errcode='40001';end if;
+ -- A draft owner can discard obsolete or no-longer-eligible drafts; preserve the retry key.
+ if p_command='discard' then
+  update tw_identity.data_submissions set status='discarded',metadata_values='{}'::jsonb,revision=revision+1,updated_at=now() where id=r.id returning * into r;
+  insert into tw_identity.audit(actor_id,org_id,event,target_id) values(a,org,'data_draft_discarded',r.id);
+  return tw_identity.data_submission_projection(r);
+ end if;
  v:=tw_identity.data_rule_for_applicant(org,grp);
  if r.rule_version<>v.version then raise exception 'Rules changed; draft cannot be submitted under old rules' using errcode='40001';end if;
  if p_command='save' then
