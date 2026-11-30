@@ -66,3 +66,5 @@ D2.12 local Node v22.16.0 strip-types bound cleanup repository tests 2/2 passed,
 D2.13: append managed binding candidate and boundary fixture after D2.12. Validate no historical-reservation rebinding, immutable mode/account scope, rejection of legacy null manifest and wrong fingerprint, separate cleanup gates, both worker wrappers, and real restricted TLS/provider tests. No live operations.
 
 D2.13 approval policy foundation: run private rule/legacy approval boundary fixture after managed binding. Synthetic required-file policy denies old approval command and snapshot rewriting; missing required slots fail, rejection still possible. No public output publishing/commands. Full SQL unexecuted. Manifest validator source repaired; actual PostgreSQL verification pending.
+
+D2.14: private output staging candidate and grant boundary fixture appended to disposable runner. Validate actual role/author/locked case revision, shared destination quota across both reservation tables, single claim, exact evidence commit, unclaimed cancellation, unknown write retention and no public output access. No output service grants or release; no SQL executed here.
