@@ -2,7 +2,7 @@ import { createServer } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { ApiError, createGateway } from './gateway.ts';
 import type { OnlineConfig } from './gateway.ts';
-import { createCredentialService } from './credentials.ts';
+import { createCredentialService, type CredentialPurpose } from './credentials.ts';
 
 function json(res: ServerResponse, status: number, body: unknown) {
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
@@ -73,7 +73,9 @@ export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch) 
       }
       if(!path.startsWith('/api/v1/')) throw new ApiError(404,'NOT_FOUND');
       if(!gateway) throw new ApiError(503,'SERVICE_UNAVAILABLE');
-      if(path==='/api/v1/auth/encryption-key'||path==='/api/v1/auth/sign-in') {
+      if(path==='/api/v1/auth/options' && method==='GET') return json(res,200,{registrationAvailable:Boolean(credentials && config?.registrationEnabled)});
+      const purpose = ({'/api/v1/auth/sign-in':'sign-in','/api/v1/auth/register':'register','/api/v1/auth/verify-email':'verify-email','/api/v1/auth/resend-confirmation':'resend-confirmation'} as Record<string,CredentialPurpose>)[path];
+      if(path==='/api/v1/auth/encryption-key'||purpose) {
         if(!credentials) throw new ApiError(503,'SERVICE_UNAVAILABLE');
         throttle(req.socket.remoteAddress ?? 'unknown');
         if(path.endsWith('/encryption-key')) {
@@ -81,19 +83,23 @@ export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch) 
           return json(res,200,await credentials.issue());
         }
         if(method!=='POST') throw new ApiError(405,'METHOD_NOT_ALLOWED');
-        const b=await credentials.decrypt(await body(req),'sign-in');
-        return json(res,200,await gateway.signIn(b.email,b.password));
+        if(!purpose) throw new ApiError(404,'NOT_FOUND');
+        if(purpose!=='sign-in' && !config?.registrationEnabled) throw new ApiError(503,'SERVICE_UNAVAILABLE');
+        const b=await credentials.decrypt(await body(req),purpose);
+        if(purpose==='register') return json(res,202,await gateway.register(b.email,b.password!));
+        if(purpose==='verify-email') return json(res,200,await gateway.verifyEmail(b.email,b.code!));
+        if(purpose==='resend-confirmation') return json(res,202,await gateway.resendConfirmation(b.email));
+        return json(res,200,await gateway.signIn(b.email,b.password!));
       }
-      // Registration is deliberately unavailable until provider email confirmation, delivery,
-      // CAPTCHA/abuse controls and the frontend verification flow are configured and tested.
-      if(path==='/api/v1/auth/register'||path==='/api/v1/auth/identities/disconnect') throw new ApiError(503,'SERVICE_UNAVAILABLE');
+      // External identity reauthentication is not yet implemented.
+      if(path==='/api/v1/auth/identities/disconnect') throw new ApiError(503,'SERVICE_UNAVAILABLE');
       const token=bearer(req); await gateway.verify(token);
       if(path==='/api/v1/auth/sign-out' && method==='POST') {
         await gateway.signOut(token);return json(res,200,{status:'signed_out'});
       }
       if(path==='/api/v1/auth/session' && method==='GET') return json(res,200,await gateway.rpc('tw_c2_session',token));
       if(path==='/api/v1/capabilities' && method==='GET') {
-        return json(res,200,{contractVersion:'2026-11-30.v1',capabilities:{acceptedInvitationFlow:false}});
+        return json(res,200,{contractVersion:'2026-11-30.v1',capabilities:{acceptedInvitationFlow:true}});
       }
       if(path==='/api/v1/organizations') {
         if(method==='GET') return json(res,200,await gateway.rpc('tw_c2_orgs',token));
@@ -109,6 +115,7 @@ export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch) 
         if(!org[2] && method==='GET') return json(res,200,await gateway.rpc('tw_c2_org_detail',token,{p_org:oid}));
         if(org[2]==='invitations' && !org[3] && method==='POST') {
           const b=await body(req);
+          if(Object.keys(b).some(k=>!['email','createGroups'].includes(k)) || (b.createGroups!==undefined && typeof b.createGroups!=='boolean')) throw new ApiError(400,'INVALID_REQUEST');
           return json(res,201,await gateway.rpc('tw_c2_invite',token,{p_org:oid,p_email:str(b.email,254),p_create:b.createGroups===true}));
         }
         if(org[2]==='members' && org[3] && method==='DELETE') return json(res,200,await gateway.rpc('tw_c2_revoke_member',token,{p_org:oid,p_target:id(org[3])}));

@@ -12,6 +12,8 @@ const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const algorithm = 'RSA-OAEP-256';
 const encryption = 'A256GCM';
 export const CREDENTIAL_AUDIENCE = 'talaworks:auth:v1';
+export type CredentialPurpose = 'sign-in' | 'register' | 'verify-email' | 'resend-confirmation';
+export interface CredentialPayload { email: string; password?: string; code?: string }
 
 export function createCredentialService(config: CredentialConfig, gateway: OnlineGateway) {
   if (!/^[A-Za-z0-9_-]{1,80}$/.test(config.keyId) || !/^[0-9a-f]{64}$/.test(config.challengeSecret)) {
@@ -31,7 +33,7 @@ export function createCredentialService(config: CredentialConfig, gateway: Onlin
     }
     return { version: 1, publicKey, challenge: c.challenge, expiresAt: c.expiresAt, audience: CREDENTIAL_AUDIENCE };
   }
-  async function decrypt(body: Record<string, unknown>, purpose: 'sign-in' | 'register') {
+  async function decrypt(body: Record<string, unknown>, purpose: CredentialPurpose): Promise<CredentialPayload> {
     if (Object.keys(body).sort().join(',') !== 'encryptedPayload,version' || body.version !== 1 ||
       typeof body.encryptedPayload !== 'string' || body.encryptedPayload.length > 12000 ||
       !/^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+){4}$/.test(body.encryptedPayload)) {
@@ -46,17 +48,20 @@ export function createCredentialService(config: CredentialConfig, gateway: Onlin
         keyManagementAlgorithms: [algorithm], contentEncryptionAlgorithms: [encryption],
       });
       payload = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(result.plaintext));
-      if (!payload || Object.keys(payload).sort().join(',') !== 'audience,challenge,email,password,purpose' ||
+      const secretField = purpose === 'verify-email' ? 'code' : purpose === 'resend-confirmation' ? null : 'password';
+      const expected = ['audience', 'challenge', 'email', 'purpose', ...(secretField ? [secretField] : [])].sort().join(',');
+      if (!payload || Object.keys(payload).sort().join(',') !== expected ||
           payload.audience !== CREDENTIAL_AUDIENCE || payload.purpose !== purpose ||
           typeof payload.challenge !== 'string' || !uuid.test(payload.challenge) ||
           typeof payload.email !== 'string' || payload.email.length > 254 || !/^[^\s@]+@[^\s@]+$/.test(payload.email) ||
-          typeof payload.password !== 'string' || payload.password.length < 1 || payload.password.length > 1024) throw new Error();
+          (secretField === 'password' && (typeof payload.password !== 'string' || payload.password.length < 1 || payload.password.length > 1024)) ||
+          (secretField === 'code' && (typeof payload.code !== 'string' || !/^\d{6}$/.test(payload.code)))) throw new Error();
     } catch { throw new ApiError(400, 'INVALID_CREDENTIAL_ENVELOPE'); }
     const consumed = await gateway.publicRpc('tw_c2_consume_challenge', {
       p_proof: config.challengeSecret, p_id: payload.challenge, p_kid: config.keyId,
     });
     if (consumed !== true) throw new ApiError(400, 'INVALID_CREDENTIAL_ENVELOPE');
-    return { email: payload.email as string, password: payload.password as string };
+    return { email: payload.email as string, ...(typeof payload.password === 'string' ? {password: payload.password} : {}), ...(typeof payload.code === 'string' ? {code: payload.code} : {}) };
   }
   return { issue, decrypt };
 }

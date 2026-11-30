@@ -5,7 +5,7 @@ export class ApiError extends Error {
     super(code); this.status = status; this.code = code;
   }
 }
-export interface OnlineConfig { url: string; publishableKey: string; allowedOrigin?: string; credentialConfig?: import('./credentials.ts').CredentialConfig }
+export interface OnlineConfig { url: string; publishableKey: string; allowedOrigin?: string; credentialConfig?: import('./credentials.ts').CredentialConfig; registrationEnabled?: boolean }
 export interface SessionUser { id: string; email: string }
 type Fetch = typeof fetch;
 export function createGateway(config: OnlineConfig, fetcher: Fetch = fetch) {
@@ -33,6 +33,7 @@ export function createGateway(config: OnlineConfig, fetcher: Fetch = fetch) {
     } catch { throw new ApiError(503, 'SERVICE_UNAVAILABLE'); }
     const value = await response.json().catch(() => null);
     if (!response.ok) {
+      if ((path === '/auth/v1/signup' || path === '/auth/v1/resend') && ['user_already_exists','email_exists'].includes(value?.error_code ?? value?.code)) return { duplicate: true };
       if (response.status === 429) throw new ApiError(429, 'TRY_AGAIN_LATER');
       if (response.status === 401) throw new ApiError(401, 'SIGN_IN_REQUIRED');
       if (response.status === 403 || value?.code === '42501') throw new ApiError(403, 'ACCESS_DENIED');
@@ -61,6 +62,39 @@ export function createGateway(config: OnlineConfig, fetcher: Fetch = fetch) {
           details.session?.principalId !== user.id || !Array.isArray(details.identities) || !details.identities.length ||
           typeof value.expires_in !== 'number' || value.expires_in <= 0) throw new ApiError(503,'SERVICE_UNAVAILABLE');
       return { accessToken: value.access_token as string, expiresIn: value.expires_in as number, user, principal: details.principal, session: details.session, identities: details.identities };
+    },
+    async register(email: string, password: string) {
+      if (!config.registrationEnabled) throw new ApiError(503,'SERVICE_UNAVAILABLE');
+      if (password.length < 12 || Buffer.byteLength(password,'utf8') > 72) throw new ApiError(400,'PASSWORD_POLICY');
+      const result = await request('/auth/v1/signup', undefined, { email, password });
+      // Auto-confirm must be disabled: never expose a signup session or claim verification.
+      if (result?.access_token || result?.session?.access_token) {
+        const token = result?.access_token ?? result?.session?.access_token;
+        await request('/auth/v1/logout?scope=local', token, {}).catch(() => {});
+        throw new ApiError(503,'SERVICE_UNAVAILABLE');
+      }
+      if (!result || (!result.id && !result.user?.id && !result.duplicate)) throw new ApiError(503,'SERVICE_UNAVAILABLE');
+      return { status:'verification_required' as const };
+    },
+    async resendConfirmation(email: string) {
+      if (!config.registrationEnabled) throw new ApiError(503,'SERVICE_UNAVAILABLE');
+      try { await request('/auth/v1/resend', undefined, { type:'signup', email }); }
+      catch(e) {
+        // Do not reveal account existence; provider rate limits and transport failures remain visible.
+        if (!(e instanceof ApiError) || e.status !== 400) throw e;
+      }
+      return { status:'verification_required' as const };
+    },
+    async verifyEmail(email: string, code: string) {
+      if (!config.registrationEnabled) throw new ApiError(503,'SERVICE_UNAVAILABLE');
+      let result: any;
+      try { result = await request('/auth/v1/verify', undefined, { type:'email', email, token:code }); }
+      catch(e) { if (e instanceof ApiError && e.status < 500 && e.status !== 429) throw new ApiError(400,'VERIFICATION_FAILED'); throw e; }
+      if (!result?.access_token) throw new ApiError(400,'VERIFICATION_FAILED');
+      try { await verify(result.access_token); }
+      finally { await request('/auth/v1/logout?scope=local',result.access_token,{}).catch(()=>{}); }
+      // Verification is not a TalaWorks sign-in. Require fresh encrypted password sign-in.
+      return { status:'verified' as const };
     },
     async signOut(token: string) { await request('/auth/v1/logout?scope=local', token, {}); },
     async ready() { return await request('/rest/v1/rpc/tw_c2_version', undefined, {}) === 'c2.1'; },
