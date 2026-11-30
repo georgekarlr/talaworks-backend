@@ -60,4 +60,6 @@ run docs/sql/d2-file-service-candidate.sql
 run tests/sql/file-service-boundary-regression.sql
 run docs/sql/d2-byos-binding-candidate.sql
 run tests/sql/byos-binding-boundary-regression.sql
+run docs/sql/d2-mixed-runtime-candidate.sql
+run tests/sql/mixed-runtime-boundary-regression.sql
 echo "Disposable SQL sequence completed; provider and concurrency verification remain separate."

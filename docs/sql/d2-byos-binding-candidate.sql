@@ -33,11 +33,11 @@ create trigger byos_destination_scope_immutable before update on tw_identity.att
 revoke all on function tw_identity.guard_byos_binding(),tw_identity.guard_byos_destination() from public,anon,authenticated,tw_attachment_service,tw_attachment_cleanup;
 -- Newly registered BYOS destinations must begin disabled. Existing managed registration is unchanged.
 create function tw_identity.guard_byos_registration() returns trigger
-language plpgsql set search_path='' as $
+language plpgsql set search_path='' as $$
 begin
  if new.mode='byos' and (new.enabled or new.verified_at is not null) then raise exception 'Register BYOS disabled and unverified' using errcode='42501';end if;
  return new;
-end $;
+end $$;
 create trigger byos_registration_disabled before insert on tw_identity.attachment_destinations for each row execute function tw_identity.guard_byos_registration();
 revoke all on function tw_identity.guard_byos_registration() from public,anon,authenticated,tw_attachment_service,tw_attachment_cleanup;
 -- No registry RPC, credential columns, enable command or grant. Existing managed-only

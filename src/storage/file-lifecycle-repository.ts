@@ -1,3 +1,4 @@
+import type {RuntimeDestination} from './destination-manifest.ts';
 import {transferTransaction} from './transfer-transaction.ts';
 import type {TransferPool,VerifiedActor} from './transfer-repository.ts';
 export type FileLifecycleCall=
@@ -6,7 +7,7 @@ export type FileLifecycleCall=
  |{kind:'form';orgId:string;groupId:string}
  |{kind:'create';orgId:string;groupId:string;version:number;key:string}
  |{kind:'command';submissionId:string;revision:number;command:'save'|'submit';values:Record<string,unknown>|null};
-export function createFileLifecycle(pool:TransferPool,destinationIds:readonly string[]){
+export function createFileLifecycle(pool:TransferPool,destinationIds:readonly string[],manifest?:readonly RuntimeDestination[]){
  const destinations=[...destinationIds];
  return async(verify:()=>Promise<VerifiedActor>,call:FileLifecycleCall)=>transferTransaction(pool,verify,true,async c=>{
   let sql:string,params:unknown[];
@@ -21,5 +22,5 @@ export function createFileLifecycle(pool:TransferPool,destinationIds:readonly st
   const v=r.rows[0]?.value as Record<string,unknown>|undefined;
   if(r.rows.length!==1||!v||typeof v!=='object'||('submissionId' in call?v.submissionId!==call.submissionId:v.organizationId!==call.orgId||v.groupId!==call.groupId)||((call.kind==='control'||call.kind==='open')&&v.intakeMode!=='files')||(call.kind==='open'&&v.status!=='active')||(call.kind==='create'&&(v.intakeMode!=='files'||v.ruleVersion!==call.version))||(call.kind==='command'&&v.intakeMode!=='files'))throw Error('FILE_LIFECYCLE_UNAVAILABLE');
   return v;
- });
+ },manifest);
 }

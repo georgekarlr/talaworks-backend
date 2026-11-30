@@ -1,3 +1,4 @@
+import {buildDestinationManifest,byosTransferAdapterConfig,type RuntimeDestination} from './destination-manifest.ts';
 import {createRequire} from 'node:module';
 import {createAttachmentService} from '../http/attachment-service.ts';
 import {createB2PrivateStore,verifyManagedDestination} from './b2-private-store.ts';
@@ -17,13 +18,13 @@ export function createRestrictedPool(config:RuntimeConfig):Pool{
  pool.on('error',()=>{ /* Never log provider credentials or SQL details. Next request must recheck. */ });
  return {async connect():Promise<TransactionConnection>{const c=await pool.connect();return {query:(sql,parameters)=>c.query(sql,parameters?[...parameters]:undefined),release:destroy=>c.release(destroy)};},end:()=>pool.end()};
 }
-export async function preflightAttachmentDatabase(pool:TransferPool,destinations:string[]){
+export async function preflightAttachmentDatabase(pool:TransferPool,manifest:RuntimeDestination[]){
  const c=await pool.connect();let destroy=true;
  try{
   await c.query('BEGIN');
   await c.query('SET LOCAL ROLE tw_attachment_service');
   await c.query("SET LOCAL statement_timeout = '10s'");
-  const r=await c.query('SELECT tw_identity.attachment_runtime_preflight($1::uuid[]) AS ready',[destinations]);
+  const r=await c.query('SELECT tw_identity.attachment_bind_runtime($1::jsonb) AS ready',[JSON.stringify(manifest)]);
   if(r.rows.length!==1||r.rows[0].ready!==true)return fail();
   await c.query('ROLLBACK');destroy=false;
  }catch{try{await c.query('ROLLBACK');}catch{}return fail();}
@@ -34,14 +35,16 @@ export async function prepareAttachmentRuntime(env:Record<string,string|undefine
  try{
   const config=attachmentRuntimeConfig(env);if(!config)return null;
   pool=poolFactory(config);
-  await preflightAttachmentDatabase(pool,config.stores.map(x=>x.destinationId));
+  const manifest=buildDestinationManifest(config.stores,config.byosStores);
+  await preflightAttachmentDatabase(pool,manifest);
   const scanner=createLocalContentScanner(config.scanner,http);
   // A harmless health sample, not evidence of full-format or malware detection coverage.
   const result=await scanner.scan(Buffer.from('TalaWorks scanner readiness check'),'text/plain',AbortSignal.timeout(30000));
   if(result.status!=='clean'||result.mime!=='text/plain')return fail();
   const deadline=AbortSignal.timeout(60000);
-  for(const store of config.stores)await verifyManagedDestination(store,deadline,http);
-  const stores=new Map(config.stores.map(x=>[x.destinationId,createB2PrivateStore(x,http)]));
-  return {service:createAttachmentService(pool,stores,scanner,env.TALAWORKS_FILE_LIFECYCLE_ENABLED==='true'),close:()=>pool!.end()};
+  const adapterConfigs=[...config.stores,...config.byosStores.map(byosTransferAdapterConfig)];
+  for(const store of adapterConfigs)await verifyManagedDestination(store,deadline,http);
+  const stores=new Map(adapterConfigs.map(x=>[x.destinationId,createB2PrivateStore(x,http)]));
+  return {service:createAttachmentService(pool,stores,scanner,env.TALAWORKS_FILE_LIFECYCLE_ENABLED==='true',manifest),close:()=>pool!.end()};
  }catch{if(pool)await pool.end().catch(()=>{});return fail();}
 }

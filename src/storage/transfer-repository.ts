@@ -1,3 +1,4 @@
+import type {RuntimeDestination} from './destination-manifest.ts';
 import {transferTransaction} from './transfer-transaction.ts';
 import {parseDownloadTarget,type DownloadTarget} from './attachment-download.ts';
 import type {TransferClaim,TransferRepository,AttachmentReceipt} from './attachment-transfer.ts';
@@ -34,9 +35,9 @@ function receipt(x:unknown,submissionId:string,revision:number):AttachmentReceip
 }
 // A real pool must use a dedicated login whose only inherited operational role is
 // tw_attachment_service. TLS verification and connection/statement deadlines are required.
-export function createTransferRepository(pool:TransferPool,verifyActor:()=>Promise<VerifiedActor>,submissionId:string){
+export function createTransferRepository(pool:TransferPool,verifyActor:()=>Promise<VerifiedActor>,submissionId:string,manifest?:readonly RuntimeDestination[]){
  if(!id(submissionId))return fail();
- const transaction=<T>(actorRequired:boolean,work:(c:TransactionConnection)=>Promise<T>)=>transferTransaction(pool,verifyActor,actorRequired,work);
+ const transaction=<T>(actorRequired:boolean,work:(c:TransactionConnection)=>Promise<T>)=>transferTransaction(pool,verifyActor,actorRequired,work,manifest);
  async function result(c:TransactionConnection,sql:string,parameters:readonly unknown[]){
   const r=await c.query(sql,parameters);if(r.rows.length!==1)return fail();return r.rows[0].value;
  }

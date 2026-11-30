@@ -1,3 +1,4 @@
+import type {RuntimeDestination} from '../storage/destination-manifest.ts';
 import {createFileLifecycle,type FileLifecycleCall} from '../storage/file-lifecycle-repository.ts';
 import {readCommittedAttachment} from '../storage/attachment-download.ts';
 import type {IncomingMessage,ServerResponse} from 'node:http';
@@ -21,12 +22,14 @@ export interface AttachmentService {
  transfer(verify:()=>Promise<VerifiedActor>,submissionId:string,reservationId:string,req:IncomingMessage,res:ServerResponse):Promise<unknown>;
 }
 // Deliberate dependency injection; no default store, scanner, DB pool or production construction.
-export function createAttachmentService(pool:TransferPool,stores:ReadonlyMap<string,PrivateObjectStore>,scanner:ContentScanner,enableFileLifecycle=false):AttachmentService{
+export function createAttachmentService(pool:TransferPool,stores:ReadonlyMap<string,PrivateObjectStore>,scanner:ContentScanner,enableFileLifecycle=false,manifest?:readonly RuntimeDestination[]):AttachmentService{
  if(!stores.size)throw new Error('ATTACHMENT_SERVICE_UNAVAILABLE');
  const configured=new Map(stores);
+ if(manifest&&(manifest.length!==configured.size||new Set(manifest.map(x=>x.destinationId)).size!==manifest.length||manifest.some(x=>!configured.has(x.destinationId))))throw Error('ATTACHMENT_SERVICE_UNAVAILABLE');
+ const pinnedManifest=manifest?.map(x=>({...x}));
  for(const [id,store] of configured)if(store.destinationId!==id)throw new Error('ATTACHMENT_SERVICE_UNAVAILABLE');
  let active=0;const principals=new Set<string>();
- const lifecycle=enableFileLifecycle?createFileLifecycle(pool,[...configured.keys()]):undefined;
+ const lifecycle=enableFileLifecycle?createFileLifecycle(pool,[...configured.keys()],pinnedManifest):undefined;
  return {
   ...(lifecycle?{fileLifecycle:async(verify:()=>Promise<VerifiedActor>,call:FileLifecycleCall)=>{
    try{return await lifecycle(verify,call);}catch(e){if(e instanceof ApiError)throw e;const code=(e as {code?:string})?.code;throw new ApiError(code==='42501'?403:code==='22023'?400:code==='40001'||code==='23505'?409:503,code==='42501'?'ACCESS_DENIED':code==='22023'?'INVALID_REQUEST':code==='40001'||code==='23505'?'REVISION_CONFLICT':'SERVICE_UNAVAILABLE');}
@@ -39,7 +42,7 @@ export function createAttachmentService(pool:TransferPool,stores:ReadonlyMap<str
    res.once('close',onClose);
    try{
     const bound=async()=>{const current=await verify();if(current.principalId!==actor.principalId||current.sessionId!==actor.sessionId)throw Error();return current;};
-    const repo=createTransferRepository(pool,bound,submissionId);
+    const repo=createTransferRepository(pool,bound,submissionId,pinnedManifest);
     const result=await readCommittedAttachment(()=>repo.downloadTarget(attachmentId),id=>configured.get(id),c.signal);
     if(c.signal.aborted)throw Error();
     res.writeHead(200,{'Content-Type':'application/octet-stream','Content-Length':String(result.bytes.length),'Content-Disposition':'attachment','Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'; sandbox"});
@@ -48,7 +51,7 @@ export function createAttachmentService(pool:TransferPool,stores:ReadonlyMap<str
    finally{clearTimeout(timer);res.off('close',onClose);active--;principals.delete(actor.principalId);}
   },
   async reserve(verify,submissionId,b){
-   try{return await createTransferRepository(pool,verify,submissionId).reserve(b);}
+   try{return await createTransferRepository(pool,verify,submissionId,pinnedManifest).reserve(b);}
    catch(e){if(e instanceof ApiError)throw e;throw new ApiError(409,'ATTACHMENT_RESERVATION_UNCONFIRMED');}
   },
   async transfer(verify,submissionId,reservationId,req,res){
@@ -70,7 +73,7 @@ export function createAttachmentService(pool:TransferPool,stores:ReadonlyMap<str
     }
     if(read!==bytes.length||controller.signal.aborted)throw new ApiError(400,'INVALID_REQUEST');
     const bound=async()=>{const current=await verify();if(current.principalId!==actor.principalId||current.sessionId!==actor.sessionId)throw new ApiError(401,'SIGN_IN_REQUIRED');return current;};
-    return await transferAttachment({reservationId,expectedRevision:Number(rev),bytes},createTransferRepository(pool,bound,submissionId),id=>configured.get(id),scanner,controller.signal);
+    return await transferAttachment({reservationId,expectedRevision:Number(rev),bytes},createTransferRepository(pool,bound,submissionId,pinnedManifest),id=>configured.get(id),scanner,controller.signal);
    }catch(e){if(e instanceof ApiError)throw e;throw new ApiError(409,'ATTACHMENT_TRANSFER_UNCONFIRMED');}
    finally{clearTimeout(timer);res.off('close',onClose);principals.delete(actor.principalId);active--;}
   }
