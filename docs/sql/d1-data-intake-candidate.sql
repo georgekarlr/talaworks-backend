@@ -50,7 +50,7 @@ begin
  perform tw_identity.require_data_intake();
  perform tw_identity.group_directory_lock(p_org,a);
  select * into g from tw_identity.groups where org_id=p_org and id=p_group for update;
- if not found or g.status='archived' then raise exception 'Access denied' using errcode='42501';end if;
+ if not found or g.status<>'paused' then raise exception 'Pause intake before publishing' using errcode='42501';end if;
  summary:=tw_identity.group_directory_summary(p_org,p_group,a);
  if summary->>'myRole' not in ('Owner','Manager') then raise exception 'Access denied' using errcode='42501';end if;
  if p_revision is null or p_revision<>g.revision then raise exception 'Revision conflict' using errcode='40001';end if;

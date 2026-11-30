@@ -6,6 +6,7 @@ import { createCredentialService, type CredentialPurpose } from './credentials.t
 import { groupDirectoryInput } from './group-directory.ts';
 import { intakeInput } from './group-intake.ts';
 import { dataIntakeInput } from './data-intake.ts';
+import {dataProcessingInput} from './data-processing.ts';
 
 function json(res: ServerResponse, status: number, body: unknown) {
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
@@ -115,9 +116,31 @@ export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch) 
       }
       if(path==='/api/v1/auth/session' && method==='GET') return json(res,200,await gateway.rpc('tw_c2_session',token));
       if(path==='/api/v1/capabilities' && method==='GET') {
-        return json(res,200,{contractVersion:'2026-11-30.v1',capabilities:{acceptedInvitationFlow:true,groupDirectory:config?.groupDirectoryEnabled===true,groupIntakeSettings:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true,dataIntake:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true}});
+        return json(res,200,{contractVersion:'2026-11-30.v1',capabilities:{acceptedInvitationFlow:true,groupDirectory:config?.groupDirectoryEnabled===true,groupIntakeSettings:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true,dataIntake:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true,dataProcessing:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true}});
       }
       const dataEnabled=config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true;
+      const control=path.match(/^\/api\/v1\/organizations\/([^/]+)\/group-directory\/([^/]+)\/intake-control$/);
+      const received=path.match(/^\/api\/v1\/organizations\/([^/]+)\/data-received(?:\/([^/]+)\/([^/]+)(?:\/(commands))?)?$/);
+      const myHistory=path.match(/^\/api\/v1\/data-submissions\/([^/]+)\/history$/);
+      if(control||received||myHistory){
+        if(!dataEnabled||config?.dataProcessingEnabled!==true)throw new ApiError(503,'SERVICE_UNAVAILABLE');
+        if(control){
+          const scope={p_org:id(control[1]),p_group:id(control[2])};
+          if(method==='GET')return json(res,200,await gateway.rpc('tw_d1_intake_control',token,scope));
+          if(method==='POST')return json(res,200,await gateway.rpc('tw_d1_set_intake',token,{...scope,...dataProcessingInput('control',await body(req))}));
+        }
+        if(received){
+          const org={p_org:id(received[1])};
+          if(!received[2]&&method==='GET')return json(res,200,await gateway.rpc('tw_d1_received',token,org));
+          if(received[2]){
+            const scope={...org,p_group:id(received[2]),p_id:id(received[3])};
+            if(!received[4]&&method==='GET')return json(res,200,await gateway.rpc('tw_d1_staff_detail',token,scope));
+            if(received[4]&&method==='POST')return json(res,200,await gateway.rpc('tw_d1_staff_command',token,{...scope,...dataProcessingInput('staff',await body(req))}));
+          }
+        }
+        if(myHistory&&method==='GET')return json(res,200,await gateway.rpc('tw_d1_my_history',token,{p_id:id(myHistory[1])}));
+        throw new ApiError(405,'METHOD_NOT_ALLOWED');
+      }
       const publish=path.match(/^\/api\/v1\/organizations\/([^/]+)\/group-directory\/([^/]+)\/publish-rules$/);
       const dataGroup=path.match(/^\/api\/v1\/data-intake\/([^/]+)\/([^/]+)\/(form|drafts)$/);
       const mine=path.match(/^\/api\/v1\/data-submissions(?:\/([^/]+)(?:\/(commands))?)?$/);

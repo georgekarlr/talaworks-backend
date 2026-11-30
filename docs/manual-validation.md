@@ -7,3 +7,5 @@ Run tests/sql/group-intake-regression.sql against that isolated fixture database
 D1: after C3 settings, apply docs/sql/d1-data-intake-candidate.sql in a disposable DB. Gate defaults false. Only in isolated fixtures temporarily enable the singleton and mark the test group active; never do so on the connected project. Test snapshot immutability, stale rules, applicant isolation, required values, replay, repeat, revocation, and disabled direct RPC. No automated CI.
 
 Run tests/sql/data-intake-regression.sql after D1 candidate on disposable fixture database. Checks gate, nonactivating publication, eligible draft, required values, zero as meaningful, replay, revision, repeat, submitted-record protection and applicant isolation. Not executed yet.
+
+D1 processing candidate: apply docs/sql/d1-data-processing-candidate.sql after D1 intake in a disposable database; both gates default false. Verify activation, pause, group grants, staff transitions, self-processing, history and repeat after closure with synthetic accounts before enabling. No CI.
