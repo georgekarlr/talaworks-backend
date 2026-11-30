@@ -9,3 +9,4 @@ D1: after C3 settings, apply docs/sql/d1-data-intake-candidate.sql in a disposab
 Run tests/sql/data-intake-regression.sql after D1 candidate on disposable fixture database. Checks gate, nonactivating publication, eligible draft, required values, zero as meaningful, replay, revision, repeat, submitted-record protection and applicant isolation. Not executed yet.
 
 D1 processing candidate: apply docs/sql/d1-data-processing-candidate.sql after D1 intake in a disposable database; both gates default false. Verify activation, pause, group grants, staff transitions, self-processing, history and repeat after closure with synthetic accounts before enabling. No CI.
+Run tests/sql/data-processing-regression.sql after D1 processing candidate in the disposable database; asserts disabled gate, publish/open/pause, explicit staff access, processor denial, decision-before-closure, applicant history, same receipt and after-closure repeat. Not executed yet.
