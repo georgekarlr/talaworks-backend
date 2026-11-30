@@ -1,4 +1,5 @@
-import {transferTransaction,type TransferPool,type VerifiedActor} from './transfer-repository.ts';
+import {transferTransaction} from './transfer-transaction.ts';
+import type {TransferPool,VerifiedActor} from './transfer-repository.ts';
 export type FileLifecycleCall=
  |{kind:'control';orgId:string;groupId:string}
  |{kind:'open';orgId:string;groupId:string;revision:number}
