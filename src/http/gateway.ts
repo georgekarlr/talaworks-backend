@@ -55,13 +55,22 @@ export function createGateway(config: OnlineConfig, fetcher: Fetch = fetch) {
       try { value = await request('/auth/v1/token?grant_type=password', undefined, { email, password }); }
       catch (e) { if (e instanceof ApiError && e.status < 500 && e.status !== 429) throw new ApiError(401, 'SIGN_IN_FAILED'); throw e; }
       if (!value?.access_token) throw new ApiError(401, 'SIGN_IN_FAILED');
-      const user = await verify(value.access_token);
-      // No refresh token, no persistence in browser, no private provider metadata.
-      const details = await request('/rest/v1/rpc/tw_c2_session', value.access_token, {});
-      if (!details || details.principal?.principalId !== user.id ||
-          details.session?.principalId !== user.id || !Array.isArray(details.identities) || !details.identities.length ||
-          typeof value.expires_in !== 'number' || value.expires_in <= 0) throw new ApiError(503,'SERVICE_UNAVAILABLE');
-      return { accessToken: value.access_token as string, expiresIn: value.expires_in as number, user, principal: details.principal, session: details.session, identities: details.identities };
+      // Never return a provider session unless the canonical TalaWorks bootstrap succeeds.
+      const accessToken = value.access_token;
+      if (typeof accessToken !== 'string' || !accessToken) throw new ApiError(503,'SERVICE_UNAVAILABLE');
+      try {
+        const user = await verify(accessToken);
+        const details = await request('/rest/v1/rpc/tw_c2_session', accessToken, {});
+        if (!details || details.principal?.principalId !== user.id ||
+            details.session?.principalId !== user.id || !Array.isArray(details.identities) || !details.identities.length ||
+            !Number.isFinite(value.expires_in) || value.expires_in <= 0) throw new ApiError(503,'SERVICE_UNAVAILABLE');
+        // No refresh token, no persistence in browser, no private provider metadata.
+        return { accessToken, expiresIn: value.expires_in as number, user, principal: details.principal, session: details.session, identities: details.identities };
+      } catch (error) {
+        // Best-effort provider cleanup must not mask the original failure or expose tokens.
+        await request('/auth/v1/logout?scope=local', accessToken, {}).catch(() => {});
+        throw error;
+      }
     },
     async register(email: string, password: string) {
       if (!config.registrationEnabled) throw new ApiError(503,'SERVICE_UNAVAILABLE');
