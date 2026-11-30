@@ -14,7 +14,10 @@ chmod 700 "$work"
 mkdir "$work/socket"
 pg() { env -i PATH="$PATH" HOME="$work" LANG=C "$@"; }
 cleanup() {
-  pg pg_ctl -D "$work/data" -m immediate -w stop >/dev/null 2>&1 || true
+  if [[ -f "$work/data/postmaster.pid" ]] && ! pg pg_ctl -D "$work/data" -m immediate -w stop >/dev/null 2>&1; then
+    echo "Unable to stop disposable cluster; retained $work for manual review." >&2
+    return 1
+  fi
   rm -rf -- "$work"
 }
 trap cleanup EXIT
@@ -50,4 +53,5 @@ run tests/sql/attachment-cleanup-regression.sql
 run docs/sql/d2-file-lifecycle-candidate.sql
 run docs/sql/d2-cleanup-worker-candidate.sql
 run docs/sql/d2-attachment-download-candidate.sql
+run tests/sql/attachment-final-boundary-regression.sql
 echo "Disposable SQL sequence completed; provider and concurrency verification remain separate."

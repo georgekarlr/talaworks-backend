@@ -137,7 +137,7 @@ def office(data):
                         check(node.tag == REL + "Relationship" and node.get("TargetMode", "Internal") == "Internal")
                         target = node.get("Target", "")
                         check(target and not re.search(r"[:\\%?#]", target))
-                        check(not re.search(r"vba|activex|oleobject|external|package|attachedtemplate|customui|webextension", node.get("Type", ""), re.I))
+                        check(not re.search(r"vba|activex|oleobject|external|/package$|attachedtemplate|customui|webextension", node.get("Type", ""), re.I))
                     if local in {"Override", "Default"}:
                         check(not re.search(r"macroenabled|vba|activex|oleobject|binary", node.get("ContentType", ""), re.I))
             elif name.lower().endswith((".png", ".jpg", ".jpeg", ".webp")):
