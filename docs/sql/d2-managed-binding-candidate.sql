@@ -59,17 +59,7 @@ begin
   if (select array_agg(k order by k) from jsonb_object_keys(item) k) is distinct from array['destinationId','fingerprint','mode'] or
    jsonb_typeof(item->'destinationId') is distinct from 'string' or (item->>'destinationId') !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' or
    (item->>'mode' not in ('talaworks_managed','byos')) is not false or
-   (jsonb_typeof(item->'fingerprint') is distinct from 'string' or (item->>'fingerprint') !~ '^[a-f0-9]{64} then return false;end if;
- end loop;
- select array_agg((m->>'destinationId')::uuid) into ids from jsonb_array_elements(p_manifest) m;
- if cardinality(ids)<>(select count(distinct x) from unnest(ids) x) then return false;end if;
- perform set_config('tw.runtime_destinations',p_manifest::text,true);
- if not tw_identity.attachment_runtime_preflight(ids) then
-  perform set_config('tw.runtime_destinations','[]',true);
-  return false;
- end if;
- return true;
-end $$;) then return false;end if;
+   (jsonb_typeof(item->'fingerprint') is distinct from 'string' or (item->>'fingerprint') !~ '^[a-f0-9]{64}$') then return false;end if;
  end loop;
  select array_agg((m->>'destinationId')::uuid) into ids from jsonb_array_elements(p_manifest) m;
  if cardinality(ids)<>(select count(distinct x) from unnest(ids) x) then return false;end if;
