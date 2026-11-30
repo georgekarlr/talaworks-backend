@@ -62,4 +62,6 @@ run docs/sql/d2-byos-binding-candidate.sql
 run tests/sql/byos-binding-boundary-regression.sql
 run docs/sql/d2-mixed-runtime-candidate.sql
 run tests/sql/mixed-runtime-boundary-regression.sql
+run docs/sql/d2-bound-byos-cleanup-candidate.sql
+run tests/sql/bound-byos-cleanup-boundary-regression.sql
 echo "Disposable SQL sequence completed; provider and concurrency verification remain separate."

@@ -1,23 +1,12 @@
 import {buildDestinationManifest,byosTransferAdapterConfig,type RuntimeDestination} from './destination-manifest.ts';
-import {createRequire} from 'node:module';
 import {createAttachmentService} from '../http/attachment-service.ts';
 import {createB2PrivateStore,verifyManagedDestination} from './b2-private-store.ts';
 import {createLocalContentScanner} from './content-scanner-client.ts';
-import {attachmentRuntimeConfig,type RuntimeConfig} from './attachment-runtime-config.ts';
-import type {TransferPool,TransactionConnection} from './transfer-repository.ts';
-type Pool=TransferPool&{end():Promise<void>};
-type DriverPool={connect():Promise<{query(sql:string,params?:unknown[]):Promise<{rows:Record<string,unknown>[]}>;release(destroy?:boolean):void}>;end():Promise<void>;on(event:string,handler:()=>void):void};
+import {attachmentRuntimeConfig} from './attachment-runtime-config.ts';
+import type {TransferPool} from './transfer-repository.ts';
+import {createRestrictedPool,type RestrictedPool} from './restricted-pool.ts';
+export {createRestrictedPool} from './restricted-pool.ts';
 const fail=():never=>{throw Error('ATTACHMENT_RUNTIME_NOT_READY');};
-// Fixed optional module, never load an operator-supplied module path. Install a reviewed
-// pg version in the isolated backend deployment before requesting enablement.
-export function createRestrictedPool(config:RuntimeConfig):Pool{
- const {Pool:PgPool}=createRequire(import.meta.url)('pg') as {Pool:new(options:Record<string,unknown>)=>DriverPool};
- const pool=new PgPool({host:config.host,port:config.port,database:config.database,user:config.user,password:config.password,
-  ssl:{ca:config.ca,rejectUnauthorized:true,servername:config.host},max:2,connectionTimeoutMillis:5000,idleTimeoutMillis:10000,
-  statement_timeout:10000,query_timeout:12000,application_name:'talaworks_attachment_api'});
- pool.on('error',()=>{ /* Never log provider credentials or SQL details. Next request must recheck. */ });
- return {async connect():Promise<TransactionConnection>{const c=await pool.connect();return {query:(sql,parameters)=>c.query(sql,parameters?[...parameters]:undefined),release:destroy=>c.release(destroy)};},end:()=>pool.end()};
-}
 export async function preflightAttachmentDatabase(pool:TransferPool,manifest:RuntimeDestination[]){
  const c=await pool.connect();let destroy=true;
  try{
@@ -31,7 +20,7 @@ export async function preflightAttachmentDatabase(pool:TransferPool,manifest:Run
  finally{c.release(destroy);}
 }
 export async function prepareAttachmentRuntime(env:Record<string,string|undefined>,poolFactory=createRestrictedPool,http:typeof fetch=fetch){
- let pool:Pool|undefined;
+ let pool:RestrictedPool|undefined;
  try{
   const config=attachmentRuntimeConfig(env);if(!config)return null;
   pool=poolFactory(config);
