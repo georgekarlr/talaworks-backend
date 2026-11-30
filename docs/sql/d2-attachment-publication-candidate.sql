@@ -120,4 +120,36 @@ grant execute on function tw_identity.publish_attachment_rules(uuid,uuid,integer
 create function public.tw_d2_publish_attachment_rules(p_org uuid,p_group uuid,p_revision integer,p_confirm boolean) returns jsonb language sql security invoker set search_path='' as $$select tw_identity.publish_attachment_rules(p_org,p_group,p_revision,p_confirm)$$;
 revoke all on function public.tw_d2_publish_attachment_rules(uuid,uuid,integer,boolean) from public,anon,authenticated;
 grant execute on function public.tw_d2_publish_attachment_rules(uuid,uuid,integer,boolean) to authenticated;
+-- Prevent legacy data-only activation/submit even if a published file plan is later cleared.
+create or replace function tw_identity.data_intake_control(p_org uuid,p_group uuid) returns jsonb
+language plpgsql stable security definer set search_path='' as $
+declare a uuid:=tw_identity.actor(); g jsonb; s tw_identity.group_intake_settings%rowtype; v tw_identity.intake_rule_versions%rowtype; ready boolean;
+begin
+ perform tw_identity.require_data_processing();
+ g:=tw_identity.group_directory_summary(p_org,p_group,a);
+ if g->>'myRole' not in ('Owner','Manager') then raise exception 'Access denied' using errcode='42501';end if;
+ select * into s from tw_identity.group_intake_settings where org_id=p_org and group_id=p_group;
+ select * into v from tw_identity.intake_rule_versions where org_id=p_org and group_id=p_group order by version desc limit 1;
+ ready:=coalesce(v.version is not null and v.instructions=s.instructions and v.metadata_fields=s.metadata_fields and jsonb_array_length(s.metadata_fields)>0 and
+ (s.eligibility_mode='open_authenticated' or exists(select 1 from tw_identity.group_applicants x join tw_identity.principals p on p.id=x.principal_id join auth.users u on u.id=p.id join tw_identity.identities i on i.principal_id=p.id
+ where x.org_id=p_org and x.group_id=p_group and p.state='active' and u.email_confirmed_at is not null and not u.is_anonymous and u.email is not null and (u.banned_until is null or u.banned_until<now()) and i.kind='native_tala' and i.issuer='talaworks://auth' and i.subject=p.id::text and i.status='active')),false);
+ ready:=ready and not exists(select 1 from tw_identity.group_attachment_plans where org_id=p_org and group_id=p_group and mode<>'none');
+ ready:=ready and not exists(select 1 from tw_identity.attachment_rule_versions x where x.org_id=p_org and x.group_id=p_group and x.rule_version=v.version);
+ return jsonb_build_object('organizationId',p_org,'groupId',p_group,'revision',(g->>'revision')::integer,'status',g->>'status','publishedVersion',v.version,
+ 'repeatPolicy',v.repeat_policy,'canOpen',g->>'status'='paused' and ready,'canPause',g->>'status'='active');
+end $;
+
+
+create or replace function tw_identity.data_rule_for_applicant(p_org uuid,p_group uuid) returns tw_identity.intake_rule_versions
+language plpgsql stable security definer set search_path='' as $
+declare v tw_identity.intake_rule_versions%rowtype;
+begin
+ perform tw_identity.require_data_intake();
+ if not tw_identity.native_applicant_eligible(p_org,p_group) then raise exception 'Access denied' using errcode='42501';end if;
+ select * into v from tw_identity.intake_rule_versions where org_id=p_org and group_id=p_group order by version desc limit 1;
+ if not found then raise exception 'Intake unavailable' using errcode='42501';end if;
+ if exists(select 1 from tw_identity.group_attachment_plans p where p.org_id=p_org and p.group_id=p_group and p.mode<>'none') or exists(select 1 from tw_identity.attachment_rule_versions x where x.org_id=p_org and x.group_id=p_group and x.rule_version=v.version) then raise exception 'File intake unavailable' using errcode='42501';end if;
+ return v;
+end $;
+
 commit;
