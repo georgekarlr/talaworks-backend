@@ -7,7 +7,7 @@ import { groupDirectoryInput } from './group-directory.ts';
 import { intakeInput } from './group-intake.ts';
 import { dataIntakeInput } from './data-intake.ts';
 import {dataProcessingInput} from './data-processing.ts';
-import {attachmentPlanInput} from './attachment-plan.ts';
+import {attachmentPlanInput,attachmentPublicationInput} from './attachment-plan.ts';
 
 function json(res: ServerResponse, status: number, body: unknown) {
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
@@ -120,6 +120,12 @@ export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch) 
         return json(res,200,{contractVersion:'2026-11-30.v1',capabilities:{acceptedInvitationFlow:true,groupDirectory:config?.groupDirectoryEnabled===true,groupIntakeSettings:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true,dataIntake:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true,dataProcessing:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true,attachmentPlanning:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true&&config?.attachmentPlanningEnabled===true}});
       }
       const dataEnabled=config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true;
+      const attachmentPublication=path.match(/^\/api\/v1\/organizations\/([^/]+)\/group-directory\/([^/]+)\/publish-attachment-rules$/);
+      if(attachmentPublication){
+        if(!dataEnabled||config?.dataProcessingEnabled!==true||config?.attachmentPlanningEnabled!==true)throw new ApiError(503,'SERVICE_UNAVAILABLE');
+        if(method==='POST')return json(res,200,await gateway.rpc('tw_d2_publish_attachment_rules',token,{p_org:id(attachmentPublication[1]),p_group:id(attachmentPublication[2]),...attachmentPublicationInput(await body(req))}));
+        throw new ApiError(405,'METHOD_NOT_ALLOWED');
+      }
       const attachmentPlan=path.match(/^\/api\/v1\/organizations\/([^/]+)\/group-directory\/([^/]+)\/attachment-plan$/);
       if(attachmentPlan){
         if(!dataEnabled||config?.dataProcessingEnabled!==true||config?.attachmentPlanningEnabled!==true)throw new ApiError(503,'SERVICE_UNAVAILABLE');

@@ -1,6 +1,6 @@
 import {ApiError} from './gateway.ts';
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const mimes=['application/pdf','image/png','image/jpeg'];
+import {ATTACHMENT_MIMES,isAttachmentMime} from '../storage/attachment-formats.ts';
 const invalid=()=>{throw new ApiError(400,'INVALID_REQUEST');};
 const object=(x:unknown):x is Record<string,unknown>=>!!x&&typeof x==='object'&&!Array.isArray(x);
 const integer=(x:unknown,min:number,max:number):x is number=>typeof x==='number'&&Number.isInteger(x)&&x>=min&&x<=max;
@@ -13,10 +13,15 @@ export function attachmentPlanInput(b:Record<string,unknown>){
  const slots=b.slots.map(f=>{
   if(!object(f)||Object.keys(f).sort().join(',')!=='allowedMimeTypes,label,maxBytes,maxFiles,minFiles,slotId'||!id(f.slotId)||seen.has(f.slotId.toLowerCase())||
   typeof f.label!=='string'||!f.label.trim()||f.label.length>80||!integer(f.maxBytes,1,10485760)||!integer(f.minFiles,0,3)||!integer(f.maxFiles,1,3)||f.minFiles>f.maxFiles||
-  !Array.isArray(f.allowedMimeTypes)||f.allowedMimeTypes.length<1||f.allowedMimeTypes.length>3||new Set(f.allowedMimeTypes).size!==f.allowedMimeTypes.length||
-  f.allowedMimeTypes.some(x=>typeof x!=='string'||!mimes.includes(x)))return invalid();
+  !Array.isArray(f.allowedMimeTypes)||f.allowedMimeTypes.length<1||f.allowedMimeTypes.length>ATTACHMENT_MIMES.length||new Set(f.allowedMimeTypes).size!==f.allowedMimeTypes.length||
+  f.allowedMimeTypes.some(x=>!isAttachmentMime(x)))return invalid();
   seen.add(f.slotId.toLowerCase());
   return {...f,slotId:f.slotId.toLowerCase(),label:f.label.trim()};
  });
  return {p_revision:b.expectedRevision,p_payload:{confirm:true,mode:b.mode,destinationId:b.destinationId,slots}};
+}
+
+export function attachmentPublicationInput(b:Record<string,unknown>){
+ if(Object.keys(b).sort().join(',')!=='confirm,expectedRevision'||b.confirm!==true||!integer(b.expectedRevision,1,2147483646))return invalid();
+ return {p_revision:b.expectedRevision,p_confirm:true};
 }

@@ -13,3 +13,5 @@ Run tests/sql/data-processing-regression.sql after D1 processing candidate in th
 
 D2 planning: apply docs/sql/d2-attachment-planning-candidate.sql only after D1 processing in disposable DB. Gate false by default. Verify scoped destination, owner-only paused edit, stale revision, no data-only opening with file plan, and no direct table access. npm test manually includes isolated verifier/plan validators. Do not treat fake scanner fixtures as actual malware scanning.
 Run tests/sql/attachment-plan-regression.sql after D2 planning candidate; includes default gate, scoped destination, owner-only paused edit, revision, opening block and explicit data-only reset. Not executed yet.
+
+D2.2: apply docs/sql/d2-attachment-publication-candidate.sql after D2 planning in disposable DB. Verify owner-only immutable version publication, destination readiness, stale revision, no opening, internal reserve privilege denial, gate, current version, slot/destination quota and concurrent serialization. Reservation function has no public HTTP/RPC, no release/commit. No synthetic scanner results count as real format validation.

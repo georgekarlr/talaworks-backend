@@ -79,10 +79,10 @@ begin
   if n<>trunc(n) or n not between 0 and 3 then raise exception 'Invalid minimum' using errcode='22023';end if;lo:=n::integer;
   n:=(f->>'maxFiles')::numeric;
   if n<>trunc(n) or n not between 1 and 3 then raise exception 'Invalid maximum' using errcode='22023';end if;hi:=n::integer;
-  if lo>hi or jsonb_array_length(f->'allowedMimeTypes') not between 1 and 3 then raise exception 'Invalid slot limits' using errcode='22023';end if;
+  if lo>hi or jsonb_array_length(f->'allowedMimeTypes') not between 1 and 9 then raise exception 'Invalid slot limits' using errcode='22023';end if;
   types:='{}';
   for mt in select value from jsonb_array_elements(f->'allowedMimeTypes') loop
-   if jsonb_typeof(mt)<>'string' or (mt#>>'{}') not in ('application/pdf','image/png','image/jpeg') or (mt#>>'{}')=any(types) then raise exception 'Invalid file type' using errcode='22023';end if;
+   if jsonb_typeof(mt)<>'string' or (mt#>>'{}') not in ('application/pdf','image/png','image/jpeg','image/webp','application/vnd.openxmlformats-officedocument.wordprocessingml.document','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','application/vnd.openxmlformats-officedocument.presentationml.presentation','text/csv','text/plain') or (mt#>>'{}')=any(types) then raise exception 'Invalid file type' using errcode='22023';end if;
    types:=array_append(types,mt#>>'{}');
   end loop;
  end loop;
