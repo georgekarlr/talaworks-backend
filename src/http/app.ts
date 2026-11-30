@@ -8,6 +8,7 @@ import { intakeInput } from './group-intake.ts';
 import { dataIntakeInput } from './data-intake.ts';
 import {dataProcessingInput} from './data-processing.ts';
 import {attachmentPlanInput,attachmentPublicationInput} from './attachment-plan.ts';
+import {reserveInput,type AttachmentService} from './attachment-service.ts';
 
 function json(res: ServerResponse, status: number, body: unknown) {
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
@@ -52,7 +53,7 @@ function authThrottle() {
     buckets.set(key,old?{...old,count:old.count+1}:{count:1,until:now+60000});
   };
 }
-export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch) {
+export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch, attachmentService?: AttachmentService) {
   const gateway = config ? createGateway(config, fetcher) : null;
   const credentials = gateway && config?.credentialConfig ? createCredentialService(config.credentialConfig,gateway) : null;
   const throttle=authThrottle();
@@ -63,7 +64,7 @@ export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch) 
       if(origin && config?.allowedOrigin===origin) {
         res.setHeader('access-control-allow-origin',origin);
         res.setHeader('vary','Origin');
-        res.setHeader('access-control-allow-headers','authorization, content-type, x-talaworks-contract, x-talaworks-session-renewal');
+        res.setHeader('access-control-allow-headers','authorization, content-type, x-talaworks-contract, x-talaworks-session-renewal, x-talaworks-draft-revision');
         res.setHeader('access-control-allow-methods','GET, POST, DELETE, OPTIONS');
       }
       if(origin && origin!==config?.allowedOrigin) throw new ApiError(403,'ACCESS_DENIED');
@@ -117,9 +118,21 @@ export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch) 
       }
       if(path==='/api/v1/auth/session' && method==='GET') return json(res,200,await gateway.rpc('tw_c2_session',token));
       if(path==='/api/v1/capabilities' && method==='GET') {
-        return json(res,200,{contractVersion:'2026-11-30.v1',capabilities:{acceptedInvitationFlow:true,groupDirectory:config?.groupDirectoryEnabled===true,groupIntakeSettings:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true,dataIntake:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true,dataProcessing:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true,attachmentPlanning:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true&&config?.attachmentPlanningEnabled===true}});
+        return json(res,200,{contractVersion:'2026-11-30.v1',capabilities:{acceptedInvitationFlow:true,groupDirectory:config?.groupDirectoryEnabled===true,groupIntakeSettings:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true,dataIntake:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true,dataProcessing:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true,attachmentPlanning:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true&&config?.attachmentPlanningEnabled===true,attachmentTransfer:Boolean(attachmentService&&config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true&&config?.attachmentPlanningEnabled===true)}});
       }
       const dataEnabled=config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true;
+      const fileRoute=path.match(/^\/api\/v1\/data-submissions\/([^/]+)\/(attachments|attachment-reservations)(?:\/([^/]+)\/transfer)?$/);
+      if(fileRoute){
+        if(!dataEnabled||config?.dataProcessingEnabled!==true||config?.attachmentPlanningEnabled!==true||!attachmentService)throw new ApiError(503,'SERVICE_UNAVAILABLE');
+        const submission=id(fileRoute[1]),verify=()=>gateway.verifiedTransferActor(token);
+        if(fileRoute[2]==='attachments'&&!fileRoute[3]&&method==='GET')return json(res,200,await gateway.rpc('tw_d2_my_attachment_status',token,{p_submission:submission}));
+        if(fileRoute[2]==='attachment-reservations'&&method==='POST'){
+          throttle('attachment:'+req.socket.remoteAddress);
+          if(fileRoute[3])return json(res,200,await attachmentService.transfer(verify,submission,id(fileRoute[3]),req,res));
+          return json(res,201,await attachmentService.reserve(verify,submission,reserveInput(await body(req))));
+        }
+        throw new ApiError(405,'METHOD_NOT_ALLOWED');
+      }
       const attachmentPublication=path.match(/^\/api\/v1\/organizations\/([^/]+)\/group-directory\/([^/]+)\/publish-attachment-rules$/);
       if(attachmentPublication){
         if(!dataEnabled||config?.dataProcessingEnabled!==true||config?.attachmentPlanningEnabled!==true)throw new ApiError(503,'SERVICE_UNAVAILABLE');

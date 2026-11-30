@@ -1,0 +1,51 @@
+import type {IncomingMessage,ServerResponse} from 'node:http';
+import {ApiError} from './gateway.ts';
+import {isAttachmentMime} from '../storage/attachment-formats.ts';
+import {MAX_STAGED_BYTES,type ContentScanner} from '../storage/staged-object-verifier.ts';
+import {transferAttachment} from '../storage/attachment-transfer.ts';
+import {createTransferRepository,type TransferPool,type VerifiedActor,type ReserveInput} from '../storage/transfer-repository.ts';
+import type {PrivateObjectStore} from '../storage/private-object-store.ts';
+const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const id=(x:unknown):x is string=>typeof x==='string'&&uuid.test(x);
+const integer=(x:unknown,min:number,max:number):x is number=>typeof x==='number'&&Number.isInteger(x)&&x>=min&&x<=max;
+export function reserveInput(b:Record<string,unknown>):ReserveInput{
+ if(Object.keys(b).sort().join(',')!=='bytes,expectedRevision,idempotencyKey,mime,sha256,slotId'||!integer(b.expectedRevision,1,2147483646)||!id(b.slotId)||!id(b.idempotencyKey)||!integer(b.bytes,1,MAX_STAGED_BYTES)||!isAttachmentMime(b.mime)||typeof b.sha256!=='string'||!/^[0-9a-f]{64}$/.test(b.sha256))throw new ApiError(400,'INVALID_REQUEST');
+ return {expectedRevision:b.expectedRevision,slotId:b.slotId,idempotencyKey:b.idempotencyKey,bytes:b.bytes,mime:b.mime,sha256:b.sha256};
+}
+export interface AttachmentService {
+ reserve(verify:()=>Promise<VerifiedActor>,submissionId:string,b:ReserveInput):Promise<unknown>;
+ transfer(verify:()=>Promise<VerifiedActor>,submissionId:string,reservationId:string,req:IncomingMessage,res:ServerResponse):Promise<unknown>;
+}
+// Deliberate dependency injection; no default store, scanner, DB pool or production construction.
+export function createAttachmentService(pool:TransferPool,stores:ReadonlyMap<string,PrivateObjectStore>,scanner:ContentScanner):AttachmentService{
+ if(!stores.size)throw new Error('ATTACHMENT_SERVICE_UNAVAILABLE');
+ const configured=new Map(stores);
+ for(const [id,store] of configured)if(store.destinationId!==id)throw new Error('ATTACHMENT_SERVICE_UNAVAILABLE');
+ let active=0;const principals=new Set<string>();
+ return {
+  async reserve(verify,submissionId,b){return createTransferRepository(pool,verify,submissionId).reserve(b);},
+  async transfer(verify,submissionId,reservationId,req,res){
+   const length=req.headers['content-length'],rev=req.headers['x-talaworks-draft-revision'];
+   if(req.headers['content-type']!=='application/octet-stream'||req.headers['transfer-encoding']||req.headers['content-encoding']||typeof length!=='string'||!/^\d{1,8}$/.test(length)||!integer(Number(length),1,MAX_STAGED_BYTES)||typeof rev!=='string'||!/^\d{1,10}$/.test(rev)||!integer(Number(rev),1,2147483646))throw new ApiError(400,'INVALID_REQUEST');
+   const actor=await verify();
+   if(active>=2||principals.has(actor.principalId))throw new ApiError(429,'TRY_AGAIN_LATER');
+   active++;principals.add(actor.principalId);
+   const controller=new AbortController();
+   const timer=setTimeout(()=>{controller.abort();req.destroy();},45000);
+   const onClose=()=>{if(!res.writableEnded)controller.abort();};
+   res.once('close',onClose);
+   try{
+    const bytes=Buffer.alloc(Number(length));let read=0;
+    for await(const chunk of req){
+     const b=Buffer.isBuffer(chunk)?chunk:Buffer.from(chunk);
+     if(controller.signal.aborted||b.length>bytes.length-read){req.destroy();throw new ApiError(413,'REQUEST_TOO_LARGE');}
+     bytes.set(b,read);read+=b.length;
+    }
+    if(read!==bytes.length||controller.signal.aborted)throw new ApiError(400,'INVALID_REQUEST');
+    const bound=async()=>{const current=await verify();if(current.principalId!==actor.principalId||current.sessionId!==actor.sessionId)throw new ApiError(401,'SIGN_IN_REQUIRED');return current;};
+    return await transferAttachment({reservationId,expectedRevision:Number(rev),bytes},createTransferRepository(pool,bound,submissionId),id=>configured.get(id),scanner,controller.signal);
+   }catch(e){if(e instanceof ApiError)throw e;throw new ApiError(409,'ATTACHMENT_TRANSFER_UNCONFIRMED');}
+   finally{clearTimeout(timer);res.off('close',onClose);principals.delete(actor.principalId);active--;}
+  }
+ };
+}

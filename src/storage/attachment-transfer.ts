@@ -15,11 +15,13 @@ export class TransferUnavailable extends Error{
 }
 // Internal orchestration only. No route, real repository implementation or scanner provisioned.
 // Unknown write/commit outcomes keep capacity charged; no automatic retry or deletion.
-export async function transferAttachment(input:{reservationId:string;expectedRevision:number;bytes:Uint8Array},repo:TransferRepository,store:PrivateObjectStore,scanner:ContentScanner,signal=AbortSignal.timeout(45000)){
+export async function transferAttachment(input:{reservationId:string;expectedRevision:number;bytes:Uint8Array},repo:TransferRepository,storage:PrivateObjectStore|((destinationId:string)=>PrivateObjectStore|undefined),scanner:ContentScanner,signal=AbortSignal.timeout(45000)){
  try{
   if(signal.aborted||!Number.isInteger(input.expectedRevision)||input.expectedRevision<1||input.bytes.byteLength<1||input.bytes.byteLength>MAX_STAGED_BYTES)throw new TransferUnavailable();
   const bytes=Buffer.from(input.bytes);
   const claim=await repo.claim(input.reservationId,input.expectedRevision);
+  const store=typeof storage==='function'?storage(claim.destinationId):storage;
+  if(!store)throw new TransferUnavailable();
   if(claim.reservationId!==input.reservationId||claim.draftRevision!==input.expectedRevision||claim.destinationId!==store.destinationId||claim.expectedBytes!==bytes.length||
    createHash('sha256').update(bytes).digest('hex')!==claim.expectedSha256||Date.now()>=claim.expiresAt||signal.aborted)throw new TransferUnavailable();
   const ref=await store.put(claim,bytes,signal);

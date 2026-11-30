@@ -22,3 +22,5 @@ D2.3: apply docs/sql/d2-attachment-transfer-candidate.sql only in disposable DB 
 Manual Node tests: tests/private-transfer.test.ts uses synthetic HTTP, store, repository and scanner responses only. Must test actual provider configuration and actual sandboxed scanner before enabling. Never send real case documents to a fixture scanner.
 
 Run tests/sql/attachment-transfer-regression.sql after D2.3 in a disposable fixture database. Includes transfer gate and execution privileges, one claim, stored generation immutability, evidence mismatch, atomic receipt/revision/accounting, duplicate denial and eligibility revoked before commit. Synthetic fixture only; concurrency and actual provider tests remain required. Not executed yet.
+
+D2.4 service: apply docs/sql/d2-attachment-service-candidate.sql after D2.3 only in a disposable database with role creation permission. Verify effective service-role grants, transaction-local claim isolation, direct RPC denial, route injection disabled by default, bounded request admission, status ownership, required committed slot counts and unknown-result readback. No live service login, pool or scanner configured.

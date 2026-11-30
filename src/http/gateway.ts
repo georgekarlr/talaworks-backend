@@ -97,6 +97,7 @@ export function createGateway(config: OnlineConfig, fetcher: Fetch = fetch) {
   const renewing = new Set<string>();
   return {
     verify,
+    async verifiedTransferActor(token:string){return binding(await canonical(token));},
     async signIn(email: string, password: string, requestRenewal = false) {
       let value: any;
       try { value = await request('/auth/v1/token?grant_type=password', undefined, { email, password }); }
