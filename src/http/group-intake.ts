@@ -11,14 +11,14 @@ export function intakeInput(b:Record<string,unknown>){
   const ids=new Set<string>();
   for(const f of b.metadataFields){
    if(!record(f)||!keys(f,'id,label,required,type')||typeof f.id!=='string'||!uuid.test(f.id)||ids.has(f.id.toLowerCase())||
-      typeof f.label!=='string'||!f.label.trim()||f.label.length>80||!['short_text','long_text','number','date'].includes(String(f.type))||typeof f.required!=='boolean')return invalid();
+      typeof f.label!=='string'||!f.label.trim()||f.label.length>80||(typeof f.type!=='string'||!['short_text','long_text','number','date'].includes(f.type))||typeof f.required!=='boolean')return invalid();
    ids.add(f.id.toLowerCase());
   }
   return {...common,p_payload:{instructions:b.instructions.trim(),metadataFields:b.metadataFields.map(f=>({...f,id:f.id.toLowerCase(),label:f.label.trim()}))}};
  }
  if(b.command==='update_eligibility'){
   if(!keys(b,'applicantPrincipalIds,command,confirmScopeChange,expectedRevision,mode')||b.confirmScopeChange!==true||
-    !['allowlist','open_authenticated'].includes(String(b.mode))||!Array.isArray(b.applicantPrincipalIds)||b.applicantPrincipalIds.length>100||
+    (typeof b.mode!=='string'||!['allowlist','open_authenticated'].includes(b.mode))||!Array.isArray(b.applicantPrincipalIds)||b.applicantPrincipalIds.length>100||
     b.applicantPrincipalIds.some(x=>typeof x!=='string'||!uuid.test(x))||
     new Set(b.applicantPrincipalIds.map(x=>x.toLowerCase())).size!==b.applicantPrincipalIds.length||
     (b.mode==='open_authenticated'&&b.applicantPrincipalIds.length!==0))return invalid();
