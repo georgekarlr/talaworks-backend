@@ -5,3 +5,5 @@ For C3 intake settings, apply docs/sql/c3-group-intake-candidate.sql after the d
 Run tests/sql/group-intake-regression.sql against that isolated fixture database after the intake candidate. The test creates synthetic accounts and rolls back. Do not execute on the linked live project.
 
 D1: after C3 settings, apply docs/sql/d1-data-intake-candidate.sql in a disposable DB. Gate defaults false. Only in isolated fixtures temporarily enable the singleton and mark the test group active; never do so on the connected project. Test snapshot immutability, stale rules, applicant isolation, required values, replay, repeat, revocation, and disabled direct RPC. No automated CI.
+
+Run tests/sql/data-intake-regression.sql after D1 candidate on disposable fixture database. Checks gate, nonactivating publication, eligible draft, required values, zero as meaningful, replay, revision, repeat, submitted-record protection and applicant isolation. Not executed yet.

@@ -103,7 +103,7 @@ begin
    if jsonb_typeof(x)<>'string' then raise exception 'Invalid text' using errcode='22023';end if;
    txt:=x#>>'{}';
    if length(txt)>(case when kind='short_text' then 200 else 2000 end) then raise exception 'Text too long' using errcode='22023';end if;
-   if length(btrim(txt))=0 then
+   if txt !~ '[^[:space:]]' then
     if p_complete and (f->>'required')::boolean then raise exception 'Required field missing' using errcode='22023';end if;
    else meaningful:=true;end if;
   elsif kind='number' then
