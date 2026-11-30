@@ -12,7 +12,7 @@ const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const algorithm = 'RSA-OAEP-256';
 const encryption = 'A256GCM';
 export const CREDENTIAL_AUDIENCE = 'talaworks:auth:v1';
-export type CredentialPurpose = 'sign-in' | 'register' | 'verify-email' | 'resend-confirmation';
+export type CredentialPurpose = 'sign-in' | 'register' | 'verify-email' | 'resend-confirmation' | 'request-recovery' | 'reset-password';
 export interface CredentialPayload { email: string; password?: string; code?: string }
 
 export function createCredentialService(config: CredentialConfig, gateway: OnlineGateway) {
@@ -48,14 +48,15 @@ export function createCredentialService(config: CredentialConfig, gateway: Onlin
         keyManagementAlgorithms: [algorithm], contentEncryptionAlgorithms: [encryption],
       });
       payload = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(result.plaintext));
-      const secretField = purpose === 'verify-email' ? 'code' : purpose === 'resend-confirmation' ? null : 'password';
-      const expected = ['audience', 'challenge', 'email', 'purpose', ...(secretField ? [secretField] : [])].sort().join(',');
+      const needsCode = purpose === 'verify-email' || purpose === 'reset-password';
+      const needsPassword = purpose === 'sign-in' || purpose === 'register' || purpose === 'reset-password';
+      const expected = ['audience', 'challenge', 'email', 'purpose', ...(needsCode ? ['code'] : []), ...(needsPassword ? ['password'] : [])].sort().join(',');
       if (!payload || Object.keys(payload).sort().join(',') !== expected ||
           payload.audience !== CREDENTIAL_AUDIENCE || payload.purpose !== purpose ||
           typeof payload.challenge !== 'string' || !uuid.test(payload.challenge) ||
           typeof payload.email !== 'string' || payload.email.length > 254 || !/^[^\s@]+@[^\s@]+$/.test(payload.email) ||
-          (secretField === 'password' && (typeof payload.password !== 'string' || payload.password.length < 1 || payload.password.length > 1024)) ||
-          (secretField === 'code' && (typeof payload.code !== 'string' || !/^\d{6}$/.test(payload.code)))) throw new Error();
+          (needsPassword && (typeof payload.password !== 'string' || payload.password.length < 1 || payload.password.length > 1024)) ||
+          (needsCode && (typeof payload.code !== 'string' || !/^\d{6}$/.test(payload.code)))) throw new Error();
     } catch { throw new ApiError(400, 'INVALID_CREDENTIAL_ENVELOPE'); }
     const consumed = await gateway.publicRpc('tw_c2_consume_challenge', {
       p_proof: config.challengeSecret, p_id: payload.challenge, p_kid: config.keyId,

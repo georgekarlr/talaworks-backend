@@ -11,7 +11,7 @@ const privateKeyPem=process.env.TALAWORKS_AUTH_PRIVATE_KEY_PEM;
 const keyId=process.env.TALAWORKS_AUTH_KEY_ID;
 const challengeSecret=process.env.TALAWORKS_AUTH_CHALLENGE_SECRET;
 const credentialConfig=privateKeyPem && keyId && challengeSecret ? {privateKeyPem,keyId,challengeSecret} : undefined;
-const server = createApp(url && publishableKey ? {url,publishableKey,allowedOrigin:process.env.FRONTEND_ORIGIN,credentialConfig,registrationEnabled:process.env.TALAWORKS_REGISTRATION_ENABLED==='true',renewalEnabled:process.env.TALAWORKS_SESSION_RENEWAL_ENABLED==='true'} : undefined);
+const server = createApp(url && publishableKey ? {url,publishableKey,allowedOrigin:process.env.FRONTEND_ORIGIN,credentialConfig,registrationEnabled:process.env.TALAWORKS_REGISTRATION_ENABLED==='true',renewalEnabled:process.env.TALAWORKS_SESSION_RENEWAL_ENABLED==='true',recoveryEnabled:process.env.TALAWORKS_PASSWORD_RECOVERY_ENABLED==='true'} : undefined);
 server.requestTimeout = 15_000;
 server.headersTimeout = 10_000;
 server.listen(port, host, () => {

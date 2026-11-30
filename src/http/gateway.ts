@@ -5,7 +5,7 @@ export class ApiError extends Error {
     super(code); this.status = status; this.code = code;
   }
 }
-export interface OnlineConfig { url: string; publishableKey: string; allowedOrigin?: string; credentialConfig?: import('./credentials.ts').CredentialConfig; registrationEnabled?: boolean; renewalEnabled?: boolean }
+export interface OnlineConfig { url: string; publishableKey: string; allowedOrigin?: string; credentialConfig?: import('./credentials.ts').CredentialConfig; registrationEnabled?: boolean; renewalEnabled?: boolean; recoveryEnabled?: boolean }
 export interface SessionUser { id: string; email: string }
 type Fetch = typeof fetch;
 const validRefreshToken = (token: unknown): token is string =>
@@ -24,11 +24,11 @@ export function createGateway(config: OnlineConfig, fetcher: Fetch = fetch) {
       if (claims.role !== 'anon') throw new Error();
     } catch { throw new Error('Use an anonymous legacy key'); }
   }
-  async function request(path: string, token: string | undefined, body?: unknown) {
+  async function request(path: string, token: string | undefined, body?: unknown, method: 'GET' | 'POST' | 'PUT' = body === undefined ? 'GET' : 'POST') {
     let response: Response;
     try {
       response = await fetcher(base + path, {
-        method: body === undefined ? 'GET' : 'POST',
+        method,
         headers: { apikey: config.publishableKey, ...(token ? { authorization: 'Bearer ' + token } : {}), 'content-type': 'application/json' },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
         signal: AbortSignal.timeout(10000), redirect: 'error',
@@ -37,6 +37,7 @@ export function createGateway(config: OnlineConfig, fetcher: Fetch = fetch) {
     const value = await response.json().catch(() => null);
     if (!response.ok) {
       if ((path === '/auth/v1/signup' || path === '/auth/v1/resend') && ['user_already_exists','email_exists'].includes(value?.error_code ?? value?.code)) return { duplicate: true };
+      if (path === '/auth/v1/recover' && ['user_not_found','email_not_confirmed'].includes(value?.error_code ?? value?.code)) return {};
       if (response.status === 429) throw new ApiError(429, 'TRY_AGAIN_LATER');
       if (response.status === 401) throw new ApiError(401, 'SIGN_IN_REQUIRED');
       if (response.status === 403 || value?.code === '42501') throw new ApiError(403, 'ACCESS_DENIED');
@@ -46,9 +47,13 @@ export function createGateway(config: OnlineConfig, fetcher: Fetch = fetch) {
     }
     return value;
   }
-  async function verify(token: string): Promise<SessionUser> {
+  async function verifiedProviderUser(token: string) {
     const u = await request('/auth/v1/user', token);
     if (!u?.id || u.is_anonymous || !u.email || !u.email_confirmed_at) throw new ApiError(403, 'VERIFIED_ACCOUNT_REQUIRED');
+    return u;
+  }
+  async function verify(token: string): Promise<SessionUser> {
+    const u = await verifiedProviderUser(token);
     return { id: u.id, email: u.email };
   }
   async function canonical(accessToken: string) {
@@ -118,6 +123,53 @@ export function createGateway(config: OnlineConfig, fetcher: Fetch = fetch) {
         }
         return await finishSession(value,true,expected,refreshToken);
       } finally { renewing.delete(expected.sessionId); }
+    },
+    async requestRecovery(email: string) {
+      if (config.recoveryEnabled !== true) throw new ApiError(503,'SERVICE_UNAVAILABLE');
+      await request('/auth/v1/recover', undefined, {email});
+      // No account-existence or provider metadata in the response.
+      return {status:'recovery_requested' as const};
+    },
+    async resetPassword(email: string, code: string, password: string) {
+      if (config.recoveryEnabled !== true) throw new ApiError(503,'SERVICE_UNAVAILABLE');
+      if (password.length < 12 || Buffer.byteLength(password,'utf8') > 72) throw new ApiError(400,'PASSWORD_POLICY');
+      if (!/^\d{6}$/.test(code)) throw new ApiError(400,'RECOVERY_FAILED');
+      let result: any;
+      try { result = await request('/auth/v1/verify', undefined, {type:'recovery',email,token:code}); }
+      catch(e) {
+        if (e instanceof ApiError && e.status < 500 && e.status !== 429) throw new ApiError(400,'RECOVERY_FAILED');
+        throw e;
+      }
+      const token=result?.access_token;
+      if(typeof token!=='string'||!token)throw new ApiError(400,'RECOVERY_FAILED');
+      try {
+        const u=await verifiedProviderUser(token);
+        // MFA recovery and external identity account recovery are separate, unsupported flows.
+        if(typeof u.email!=='string'||u.email.toLowerCase()!==email.toLowerCase()||
+           (u.factors!==undefined&&(!Array.isArray(u.factors)||u.factors.length>0)))throw new ApiError(400,'RECOVERY_FAILED');
+        const details=await canonical(token);
+        if(details.user.id!==u.id||details.session.authMethod!=='native_tala')throw new ApiError(400,'RECOVERY_FAILED');
+        let updated:any;
+        try { updated=await request('/auth/v1/user',token,{password},'PUT'); }
+        catch(e) {
+          // An interrupted update may have committed. Do not repeat the consumed OTP.
+          if(e instanceof ApiError&&e.status>=500){
+            await request('/auth/v1/logout?scope=global',token,{}).catch(()=>{});
+            throw new ApiError(503,'RECOVERY_OUTCOME_UNKNOWN');
+          }
+          throw e;
+        }
+        if(updated?.id!==u.id){
+          await request('/auth/v1/logout?scope=global',token,{}).catch(()=>{});
+          throw new ApiError(503,'RECOVERY_OUTCOME_UNKNOWN');
+        }
+        const globalSignOutConfirmed=await request('/auth/v1/logout?scope=global',token,{}).then(()=>true,()=>false);
+        // Password change may succeed even if global logout cannot be confirmed.
+        return {status:'password_updated' as const,globalSignOutConfirmed};
+      }finally{
+        // Recovery sessions must never be delivered to the browser; local cleanup is best effort.
+        await request('/auth/v1/logout?scope=local',token,{}).catch(()=>{});
+      }
     },
     async register(email: string, password: string) {
       if (!config.registrationEnabled) throw new ApiError(503,'SERVICE_UNAVAILABLE');

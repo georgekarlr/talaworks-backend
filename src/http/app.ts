@@ -73,7 +73,7 @@ export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch) 
       }
       if(!path.startsWith('/api/v1/')) throw new ApiError(404,'NOT_FOUND');
       if(!gateway) throw new ApiError(503,'SERVICE_UNAVAILABLE');
-      if(path==='/api/v1/auth/options' && method==='GET') return json(res,200,{registrationAvailable:Boolean(credentials && config?.registrationEnabled)});
+      if(path==='/api/v1/auth/options' && method==='GET') return json(res,200,{registrationAvailable:Boolean(credentials && config?.registrationEnabled),...(credentials&&config?.recoveryEnabled===true?{recoveryAvailable:true}:{})});
       if(path==='/api/v1/auth/refresh') {
         if(method!=='POST') throw new ApiError(405,'METHOD_NOT_ALLOWED');
         if(!credentials || config?.renewalEnabled!==true) throw new ApiError(503,'SERVICE_UNAVAILABLE');
@@ -84,7 +84,7 @@ export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch) 
         if(Object.keys(b).join(',')!=='refreshToken') throw new ApiError(400,'INVALID_REQUEST');
         return json(res,200,await gateway.refresh(token,b.refreshToken));
       }
-      const purpose = ({'/api/v1/auth/sign-in':'sign-in','/api/v1/auth/register':'register','/api/v1/auth/verify-email':'verify-email','/api/v1/auth/resend-confirmation':'resend-confirmation'} as Record<string,CredentialPurpose>)[path];
+      const purpose = ({'/api/v1/auth/sign-in':'sign-in','/api/v1/auth/register':'register','/api/v1/auth/verify-email':'verify-email','/api/v1/auth/resend-confirmation':'resend-confirmation','/api/v1/auth/request-recovery':'request-recovery','/api/v1/auth/reset-password':'reset-password'} as Record<string,CredentialPurpose>)[path];
       if(path==='/api/v1/auth/encryption-key'||purpose) {
         if(!credentials) throw new ApiError(503,'SERVICE_UNAVAILABLE');
         throttle(req.socket.remoteAddress ?? 'unknown');
@@ -94,8 +94,11 @@ export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch) 
         }
         if(method!=='POST') throw new ApiError(405,'METHOD_NOT_ALLOWED');
         if(!purpose) throw new ApiError(404,'NOT_FOUND');
-        if(purpose!=='sign-in' && !config?.registrationEnabled) throw new ApiError(503,'SERVICE_UNAVAILABLE');
+        const recovery=purpose==='request-recovery'||purpose==='reset-password';
+        if(recovery ? config?.recoveryEnabled!==true : purpose!=='sign-in'&&!config?.registrationEnabled) throw new ApiError(503,'SERVICE_UNAVAILABLE');
         const b=await credentials.decrypt(await body(req),purpose);
+        if(purpose==='request-recovery') return json(res,202,await gateway.requestRecovery(b.email));
+        if(purpose==='reset-password') return json(res,200,await gateway.resetPassword(b.email,b.code!,b.password!));
         if(purpose==='register') return json(res,202,await gateway.register(b.email,b.password!));
         if(purpose==='verify-email') return json(res,200,await gateway.verifyEmail(b.email,b.code!));
         if(purpose==='resend-confirmation') return json(res,202,await gateway.resendConfirmation(b.email));
