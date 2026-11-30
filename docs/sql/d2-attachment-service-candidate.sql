@@ -80,7 +80,7 @@ revoke all on function public.tw_d2_my_attachment_status(uuid) from public,anon,
 grant execute on function public.tw_d2_my_attachment_status(uuid) to authenticated;
 -- Disallow a legacy discard while any attachment capacity remains charged.
 create or replace function tw_identity.data_draft_command(p_id uuid,p_revision integer,p_command text,p_values jsonb) returns jsonb
-language plpgsql security definer set search_path='' as $
+language plpgsql security definer set search_path='' as $$
 declare a uuid:=tw_identity.actor(); r tw_identity.data_submissions%rowtype; v tw_identity.intake_rule_versions%rowtype; org uuid; grp uuid;
 begin
  perform tw_identity.require_data_intake();
@@ -115,7 +115,7 @@ begin
   insert into tw_identity.audit(actor_id,org_id,event,target_id) values(a,org,'data_submission_received',r.id);
  end if;
  return tw_identity.data_submission_projection(r);
-end $;
+end $$;
 
 
 -- No activation or file-enabled create/save/submit function. No raw read or cleanup grants.

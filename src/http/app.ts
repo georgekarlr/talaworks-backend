@@ -121,6 +121,14 @@ export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch, 
         return json(res,200,{contractVersion:'2026-11-30.v1',capabilities:{acceptedInvitationFlow:true,groupDirectory:config?.groupDirectoryEnabled===true,groupIntakeSettings:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true,dataIntake:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true,dataProcessing:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true,attachmentPlanning:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true&&config?.attachmentPlanningEnabled===true,attachmentTransfer:Boolean(attachmentService&&config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true&&config?.attachmentPlanningEnabled===true)}});
       }
       const dataEnabled=config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true;
+      const removal=path.match(/^\/api\/v1\/data-submissions\/([^/]+)\/attachment-reservations\/([^/]+)\/remove$/);
+      if(removal){
+        if(!dataEnabled||config?.dataProcessingEnabled!==true||config?.attachmentPlanningEnabled!==true||!attachmentService)throw new ApiError(503,'SERVICE_UNAVAILABLE');
+        if(method!=='POST')throw new ApiError(405,'METHOD_NOT_ALLOWED');
+        const b=await body(req);
+        if(Object.keys(b).sort().join(',')!=='confirm,expectedRevision'||b.confirm!==true||typeof b.expectedRevision!=='number'||!Number.isInteger(b.expectedRevision)||b.expectedRevision<1||b.expectedRevision>=2147483647)throw new ApiError(400,'INVALID_REQUEST');
+        return json(res,200,await gateway.rpc('tw_d2_request_attachment_removal',token,{p_submission:id(removal[1]),p_res:id(removal[2]),p_revision:b.expectedRevision,p_confirm:true}));
+      }
       const fileRoute=path.match(/^\/api\/v1\/data-submissions\/([^/]+)\/(attachments|attachment-reservations)(?:\/([^/]+)\/transfer)?$/);
       if(fileRoute){
         if(!dataEnabled||config?.dataProcessingEnabled!==true||config?.attachmentPlanningEnabled!==true||!attachmentService)throw new ApiError(503,'SERVICE_UNAVAILABLE');
