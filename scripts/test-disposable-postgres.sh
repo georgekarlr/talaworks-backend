@@ -58,4 +58,6 @@ run tests/sql/attachment-final-boundary-regression.sql
 run tests/sql/attachment-runtime-preflight-regression.sql
 run docs/sql/d2-file-service-candidate.sql
 run tests/sql/file-service-boundary-regression.sql
+run docs/sql/d2-byos-binding-candidate.sql
+run tests/sql/byos-binding-boundary-regression.sql
 echo "Disposable SQL sequence completed; provider and concurrency verification remain separate."

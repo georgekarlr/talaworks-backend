@@ -3,7 +3,7 @@ import {MAX_STAGED_BYTES,type StagedReservation} from './staged-object-verifier.
 import {isAttachmentMime} from './attachment-formats.ts';
 import {StorageUnavailable,type ObjectGeneration,type PrivateObjectStore} from './private-object-store.ts';
 import type {VerifiedRemovalStore,CleanupTarget} from './attachment-cleanup.ts';
-export type B2Config={destinationId:string;bucketId:string;keyId:string;applicationKey:string;prefix:string};
+export type B2Config={destinationId:string;bucketId:string;keyId:string;applicationKey:string;prefix:string;expectedAccountId?:string};
 type Fetch=typeof fetch;
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const opaque=/^[A-Za-z0-9._-]{1,512}$/;
@@ -36,8 +36,8 @@ async function boundedJson(r:Response){
  }finally{await reader.cancel().catch(()=>{});reader.releaseLock();}
 }
 function createB2Access(config:B2Config,http:Fetch,cleanup:boolean){
- const {destinationId,bucketId,keyId,applicationKey,prefix}=config;
- if(!uuid.test(destinationId)||!opaque.test(bucketId)||!opaque.test(keyId)||!token(applicationKey)||!/^[a-z0-9-]{1,40}\/$/.test(prefix))fail();
+ const {destinationId,bucketId,keyId,applicationKey,prefix,expectedAccountId}=config;
+ if((expectedAccountId!==undefined&&!opaque.test(expectedAccountId))||!uuid.test(destinationId)||!opaque.test(bucketId)||!opaque.test(keyId)||!token(applicationKey)||!/^[a-z0-9-]{1,40}\/$/.test(prefix))fail();
  const objectName=(id:string)=>{if(!uuid.test(id))return fail();return prefix+destinationId+'/'+id;};
  async function request(url:string,init:RequestInit,signal:AbortSignal){
   if(signal.aborted)return fail();
@@ -46,10 +46,10 @@ function createB2Access(config:B2Config,http:Fetch,cleanup:boolean){
  async function authorize(signal:AbortSignal){
   const data=await boundedJson(await request('https://api.backblazeb2.com/b2api/v4/b2_authorize_account',{headers:{Authorization:'Basic '+Buffer.from(keyId+':'+applicationKey).toString('base64')}},signal));
   const a=data?.apiInfo?.storageApi,allowed=a?.allowed;
-  if(!token(data?.authorizationToken)||!opaque.test(data?.accountId??'')||!Array.isArray(allowed?.buckets)||allowed.buckets.length!==1||allowed.buckets[0]?.id!==bucketId||
+  if(!token(data?.authorizationToken)||!opaque.test(data?.accountId??'')||(expectedAccountId!==undefined&&data.accountId!==expectedAccountId)||!Array.isArray(allowed?.buckets)||allowed.buckets.length!==1||allowed.buckets[0]?.id!==bucketId||
    allowed.namePrefix!==prefix+destinationId+'/'||!Array.isArray(allowed.capabilities)||
    !(cleanup?['listFiles','deleteFiles','listBuckets']:['readFiles','writeFiles','listBuckets']).every(x=>allowed.capabilities.includes(x))||
-   allowed.capabilities.some((x:unknown)=>!(cleanup?['listFiles','deleteFiles','listBuckets']:['readFiles','writeFiles','listBuckets','listFiles','listAllBucketNames']).includes(String(x))))return fail();
+   allowed.capabilities.some((x:unknown)=>!(cleanup?['listFiles','deleteFiles','listBuckets','listAllBucketNames']:['readFiles','writeFiles','listBuckets','listFiles','listAllBucketNames']).includes(String(x))))return fail();
   const api=origin(a.apiUrl,'api'),download=origin(a.downloadUrl,'download'),auth=data.authorizationToken;
   // Read actual bucket privacy, do not infer it from app-key scope.
   const buckets=await boundedJson(await request(api+'/b2api/v4/b2_list_buckets',{method:'POST',headers:{Authorization:auth,'Content-Type':'application/json'},body:JSON.stringify({accountId:data.accountId,bucketId})},signal));
@@ -61,6 +61,9 @@ function createB2Access(config:B2Config,http:Fetch,cleanup:boolean){
 // Read-only startup check: never writes, lists object contents or grants access.
 export async function verifyManagedDestination(config:B2Config,signal:AbortSignal,http:Fetch=fetch){
  try{await createB2Access(config,http,false).authorize(signal);if(signal.aborted)return fail();}catch{return fail();}
+}
+export async function verifyRemovalDestination(config:B2Config,signal:AbortSignal,http:Fetch=fetch){
+ try{await createB2Access(config,http,true).authorize(signal);if(signal.aborted)return fail();}catch{return fail();}
 }
 export function createB2PrivateStore(config:B2Config,http:Fetch=fetch):PrivateObjectStore{
  const {destinationId,bucketId,objectName,request,authorize}=createB2Access(config,http,false);
