@@ -5,6 +5,7 @@ import type { OnlineConfig } from './gateway.ts';
 import { createCredentialService, type CredentialPurpose } from './credentials.ts';
 import { groupDirectoryInput } from './group-directory.ts';
 import { intakeInput } from './group-intake.ts';
+import { dataIntakeInput } from './data-intake.ts';
 
 function json(res: ServerResponse, status: number, body: unknown) {
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
@@ -114,7 +115,26 @@ export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch) 
       }
       if(path==='/api/v1/auth/session' && method==='GET') return json(res,200,await gateway.rpc('tw_c2_session',token));
       if(path==='/api/v1/capabilities' && method==='GET') {
-        return json(res,200,{contractVersion:'2026-11-30.v1',capabilities:{acceptedInvitationFlow:true,groupDirectory:config?.groupDirectoryEnabled===true,groupIntakeSettings:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true}});
+        return json(res,200,{contractVersion:'2026-11-30.v1',capabilities:{acceptedInvitationFlow:true,groupDirectory:config?.groupDirectoryEnabled===true,groupIntakeSettings:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true,dataIntake:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true}});
+      }
+      const dataEnabled=config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true;
+      const publish=path.match(/^\/api\/v1\/organizations\/([^/]+)\/group-directory\/([^/]+)\/publish-rules$/);
+      const dataGroup=path.match(/^\/api\/v1\/data-intake\/([^/]+)\/([^/]+)\/(form|drafts)$/);
+      const mine=path.match(/^\/api\/v1\/data-submissions(?:\/([^/]+)(?:\/(commands))?)?$/);
+      if(publish||dataGroup||mine){
+        if(!dataEnabled)throw new ApiError(503,'SERVICE_UNAVAILABLE');
+        if(publish&&method==='POST')return json(res,200,await gateway.rpc('tw_d1_publish_rules',token,{p_org:id(publish[1]),p_group:id(publish[2]),...dataIntakeInput('publish',await body(req))}));
+        if(dataGroup){
+          const scope={p_org:id(dataGroup[1]),p_group:id(dataGroup[2])};
+          if(dataGroup[3]==='form'&&method==='GET')return json(res,200,await gateway.rpc('tw_d1_data_form',token,scope));
+          if(dataGroup[3]==='drafts'&&method==='POST')return json(res,201,await gateway.rpc('tw_d1_create_draft',token,{...scope,...dataIntakeInput('create',await body(req))}));
+        }
+        if(mine){
+          if(!mine[1]&&method==='GET')return json(res,200,await gateway.rpc('tw_d1_my_list',token));
+          if(mine[1]&&!mine[2]&&method==='GET')return json(res,200,await gateway.rpc('tw_d1_my_submission',token,{p_id:id(mine[1])}));
+          if(mine[1]&&mine[2]&&method==='POST')return json(res,200,await gateway.rpc('tw_d1_draft_command',token,{p_id:id(mine[1]),...dataIntakeInput('command',await body(req))}));
+        }
+        throw new ApiError(405,'METHOD_NOT_ALLOWED');
       }
       const intakeSettings=path.match(/^\/api\/v1\/organizations\/([^/]+)\/group-directory\/([^/]+)\/intake-settings$/);
       if(intakeSettings){

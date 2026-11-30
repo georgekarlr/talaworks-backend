@@ -3,3 +3,5 @@ No GitHub Actions workflow is configured for this implementation branch. Tests r
 
 For C3 intake settings, apply docs/sql/c3-group-intake-candidate.sql after the directory candidate in a fresh isolated fixture database. Run npm test manually. Verify restricted actor/role, cross-org and revision denial, empty default allowlist, eligible native principal independent of staff membership, archived group rejection and no public predicate execution before enabling.
 Run tests/sql/group-intake-regression.sql against that isolated fixture database after the intake candidate. The test creates synthetic accounts and rolls back. Do not execute on the linked live project.
+
+D1: after C3 settings, apply docs/sql/d1-data-intake-candidate.sql in a disposable DB. Gate defaults false. Only in isolated fixtures temporarily enable the singleton and mark the test group active; never do so on the connected project. Test snapshot immutability, stale rules, applicant isolation, required values, replay, repeat, revocation, and disabled direct RPC. No automated CI.
