@@ -47,7 +47,17 @@ do $$declare d uuid:='a0000000-0000-4000-8000-000000000001';r uuid:='b0000000-00
  if tw_identity.output_ready_for_release(d,slots,dst) then raise exception 'Unverified output accepted';end if;
  update tw_identity.approval_output_reservations set attempt_id=gen_random_uuid(),claim_revision=1,generation='fixture-generation',committed_at=now(),attachment_id=gen_random_uuid() where id=r;
  if not tw_identity.output_ready_for_release(d,slots,dst) then raise exception 'Verified fixture rejected';end if;
- perform tw_identity.mark_output_for_cleanup(d,r);
+ -- A nested rollback validates release freezing without preserving a synthetic release.
+ insert into tw_identity.data_case_workflow(submission_id,state) values ('80000000-0000-4000-8000-000000000001','in_review');
+ begin
+  insert into tw_identity.approval_output_releases(draft_id,submission_id,case_revision,draft_revision,released_by) values(d,'80000000-0000-4000-8000-000000000001',1,1,'00000000-0000-4000-8000-000000000001');
+  begin perform tw_identity.mark_output_for_cleanup(d,r);raise exception 'Released output cleanup accepted';exception when insufficient_privilege then null;end;
+  begin update tw_identity.approval_output_reservations set generation='other' where id=r;raise exception 'Released output changed';exception when insufficient_privilege then null;end;
+  raise exception 'Fixture rollback' using errcode='P7777';
+ exception when sqlstate 'P7777' then null;
+ end;
+ update tw_identity.data_case_workflow set state='rejected',decision='rejected' where submission_id='80000000-0000-4000-8000-000000000001';
+ if not exists(select 1 from tw_identity.approval_output_reservations where id=r and cleanup_key is not null and released_at is null) then raise exception 'Rejection did not preserve pending cleanup';end if;
  if tw_identity.output_ready_for_release(d,slots,dst) or tw_identity.destination_charged_bytes(dst)<>1000 then raise exception 'Pending removal lost charge or allowed release';end if;
 end $$;
 rollback;

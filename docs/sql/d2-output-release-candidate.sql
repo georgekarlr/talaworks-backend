@@ -65,6 +65,9 @@ begin
  if tg_table_name='approval_output_drafts' then did:=old.id;
  elsif tg_op='INSERT' then did:=new.draft_id;
  else did:=old.draft_id;end if;
+ if tg_table_name='approval_output_reservations' and tg_op='UPDATE' then
+  if new.draft_id is distinct from old.draft_id or new.destination_id is distinct from old.destination_id or new.object_id is distinct from old.object_id then raise exception 'Output scope is immutable' using errcode='42501';end if;
+ end if;
  if exists(select 1 from tw_identity.approval_output_releases where draft_id=did) then raise exception 'Released outputs are immutable' using errcode='42501';end if;
  if tg_op='DELETE' then return old;end if;
  return new;
@@ -152,7 +155,7 @@ end $$;
 -- Validate every live reservation and per-slot counts against immutable policy.
 create function tw_identity.output_ready_for_release(p_draft uuid,p_slots jsonb,p_destination uuid) returns boolean
 language sql stable security definer set search_path='' as $$
- select not exists(
+ select p_draft is not null and p_destination is not null and p_slots is not null and jsonb_typeof(p_slots)='array' and jsonb_array_length(p_slots)>0 and not exists(
  select 1 from tw_identity.approval_output_reservations r where r.draft_id=p_draft and r.released_at is null and
  (r.cleanup_key is not null or r.committed_at is null or r.attachment_id is null or r.generation is null or r.destination_id<>p_destination or
  not exists(select 1 from jsonb_array_elements(p_slots) s where (s->>'slotId')::uuid=r.slot_id and r.expected_bytes<=(s->>'maxBytes')::bigint and (s->'allowedMimeTypes' ? r.expected_mime))))
@@ -161,6 +164,18 @@ language sql stable security definer set search_path='' as $$
  (select count(*) from tw_identity.approval_output_reservations r where r.draft_id=p_draft and r.slot_id=(s->>'slotId')::uuid and r.released_at is null)
  not between (s->>'minFiles')::int and (s->>'maxFiles')::int)
 $$;
+-- Defend the immutable release record itself, not just its caller.
+create function tw_identity.guard_output_release_insert() returns trigger language plpgsql security definer set search_path='' as $$
+declare d tw_identity.approval_output_drafts%rowtype;s tw_identity.data_submissions%rowtype;v tw_identity.approval_output_rule_versions%rowtype;
+begin
+ d:=tw_identity.lock_output_draft(new.draft_id);
+ select * into strict s from tw_identity.data_submissions where id=d.submission_id;
+ select * into v from tw_identity.approval_output_rule_versions where org_id=s.org_id and group_id=s.group_id and rule_version=s.rule_version;
+ if not found or v.policy='status_only' or new.submission_id is distinct from s.id or d.case_revision is distinct from s.revision or new.case_revision is distinct from s.revision or new.draft_revision is distinct from d.revision or new.released_by=s.applicant_id or not exists(select 1 from tw_identity.data_case_workflow where submission_id=s.id and state='in_review' and decision is null) or not tw_identity.output_ready_for_release(d.id,v.slots,v.destination_id) then raise exception 'Invalid output release' using errcode='42501';end if;
+ return new;
+end $$;
+create trigger validate_output_release_insert before insert on tw_identity.approval_output_releases for each row execute function tw_identity.guard_output_release_insert();
+revoke all on function tw_identity.guard_output_release_insert() from public,anon,authenticated,tw_attachment_service,tw_attachment_cleanup;
 create function tw_identity.approve_and_release_output(p_draft uuid,p_case_revision integer,p_revision integer,p_reason text,p_confirm boolean) returns jsonb
 language plpgsql security definer set search_path='' as $$
 declare d tw_identity.approval_output_drafts%rowtype;s tw_identity.data_submissions%rowtype;v tw_identity.approval_output_rule_versions%rowtype;a uuid:=tw_identity.actor();q bigint;
