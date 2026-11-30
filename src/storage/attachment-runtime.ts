@@ -31,7 +31,7 @@ export async function prepareAttachmentRuntime(env:Record<string,string|undefine
   const result=await scanner.scan(Buffer.from('TalaWorks scanner readiness check'),'text/plain',AbortSignal.timeout(30000));
   if(result.status!=='clean'||result.mime!=='text/plain')return fail();
   const deadline=AbortSignal.timeout(60000);
-  const adapterConfigs=[...config.stores,...config.byosStores.map(byosTransferAdapterConfig)];
+  const adapterConfigs=[...config.stores,...config.byosStores].map(byosTransferAdapterConfig);
   for(const store of adapterConfigs)await verifyManagedDestination(store,deadline,http);
   const stores=new Map(adapterConfigs.map(x=>[x.destinationId,createB2PrivateStore(x,http)]));
   return {service:createAttachmentService(pool,stores,scanner,env.TALAWORKS_FILE_LIFECYCLE_ENABLED==='true',manifest),close:()=>pool!.end()};

@@ -3,7 +3,8 @@ import type {CleanupBinding} from './byos-cleanup-config.ts';
 import {createCleanupRepository} from './cleanup-repository.ts';
 import {verifyRemovalDestination,createB2RemovalStore} from './b2-private-store.ts';
 import {createRestrictedPool,type RestrictedPool} from './restricted-pool.ts';
-import {byosCleanupConfig} from './byos-cleanup-config.ts';
+import type {DestinationMode} from './destination-manifest.ts';
+import {boundCleanupConfig} from './byos-cleanup-config.ts';
 // No fallback or batch sweep. A single explicit pending reservation per invocation.
 export async function runBoundCleanup(reservationId:string,binding:CleanupBinding,repo:CleanupRepository,store:VerifiedRemovalStore,signal:AbortSignal){
  if(store.destinationId!==binding.destinationId||signal.aborted)throw Error('BYOS_CLEANUP_UNCONFIRMED');
@@ -20,10 +21,10 @@ export async function runBoundCleanup(reservationId:string,binding:CleanupBindin
  };
  return reconcileAttachmentRemoval(reservationId,bound,id=>id===binding.destinationId?store:undefined,signal);
 }
-export async function runByosCleanupOnce(env:Record<string,string|undefined>,reservationId:string,poolFactory=createRestrictedPool,http:typeof fetch=fetch){
+export async function runStorageCleanupOnce(env:Record<string,string|undefined>,reservationId:string,mode:DestinationMode,poolFactory=createRestrictedPool,http:typeof fetch=fetch){
  let pool:RestrictedPool|undefined;
  try{
-  const config=byosCleanupConfig(env);
+  const config=boundCleanupConfig(env,mode);
   if(!config||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(reservationId))throw Error();
   pool=poolFactory(config.db);
   const repo=createCleanupRepository(pool,config.binding);
@@ -37,3 +38,5 @@ export async function runByosCleanupOnce(env:Record<string,string|undefined>,res
  }catch{throw Error('BYOS_CLEANUP_UNCONFIRMED');}
  finally{if(pool)await pool.end().catch(()=>{});}
 }
+
+export const runByosCleanupOnce=(env:Record<string,string|undefined>,reservationId:string,poolFactory=createRestrictedPool,http:typeof fetch=fetch)=>runStorageCleanupOnce(env,reservationId,'byos',poolFactory,http);
