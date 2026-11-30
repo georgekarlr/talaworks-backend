@@ -24,12 +24,22 @@ create trigger byos_binding_immutable before insert or update or delete on tw_id
 create function tw_identity.guard_byos_destination() returns trigger
 language plpgsql set search_path='' as $$
 begin
+ if new.mode='byos' and new.enabled and not exists(select 1 from tw_identity.byos_destination_bindings where destination_id=new.id) then raise exception 'BYOS destination must be bound before enablement' using errcode='42501';end if;
  if exists(select 1 from tw_identity.byos_destination_bindings where destination_id=old.id) and
  (new.id,new.org_id,new.group_id,new.mode) is distinct from (old.id,old.org_id,old.group_id,old.mode) then raise exception 'BYOS destination scope is immutable' using errcode='42501';end if;
  return new;
 end $$;
 create trigger byos_destination_scope_immutable before update on tw_identity.attachment_destinations for each row execute function tw_identity.guard_byos_destination();
 revoke all on function tw_identity.guard_byos_binding(),tw_identity.guard_byos_destination() from public,anon,authenticated,tw_attachment_service,tw_attachment_cleanup;
+-- Newly registered BYOS destinations must begin disabled. Existing managed registration is unchanged.
+create function tw_identity.guard_byos_registration() returns trigger
+language plpgsql set search_path='' as $
+begin
+ if new.mode='byos' and (new.enabled or new.verified_at is not null) then raise exception 'Register BYOS disabled and unverified' using errcode='42501';end if;
+ return new;
+end $;
+create trigger byos_registration_disabled before insert on tw_identity.attachment_destinations for each row execute function tw_identity.guard_byos_registration();
+revoke all on function tw_identity.guard_byos_registration() from public,anon,authenticated,tw_attachment_service,tw_attachment_cleanup;
 -- No registry RPC, credential columns, enable command or grant. Existing managed-only
 -- runtime/transfer/file lifecycle/download checks are intentionally unchanged.
 commit;
