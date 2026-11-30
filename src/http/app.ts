@@ -3,6 +3,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { ApiError, createGateway } from './gateway.ts';
 import type { OnlineConfig } from './gateway.ts';
 import { createCredentialService, type CredentialPurpose } from './credentials.ts';
+import { groupDirectoryInput } from './group-directory.ts';
 
 function json(res: ServerResponse, status: number, body: unknown) {
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
@@ -112,7 +113,20 @@ export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch) 
       }
       if(path==='/api/v1/auth/session' && method==='GET') return json(res,200,await gateway.rpc('tw_c2_session',token));
       if(path==='/api/v1/capabilities' && method==='GET') {
-        return json(res,200,{contractVersion:'2026-11-30.v1',capabilities:{acceptedInvitationFlow:true}});
+        return json(res,200,{contractVersion:'2026-11-30.v1',capabilities:{acceptedInvitationFlow:true,groupDirectory:config?.groupDirectoryEnabled===true}});
+      }
+      const directory=path.match(/^\/api\/v1\/organizations\/([^/]+)\/group-directory(?:\/([^/]+)(?:\/(commands))?)?$/);
+      if(directory){
+        if(config?.groupDirectoryEnabled!==true)throw new ApiError(503,'SERVICE_UNAVAILABLE');
+        const oid=id(directory[1]);
+        if(!directory[2]&&method==='GET')return json(res,200,await gateway.rpc('tw_c3_group_directory_list',token,{p_org:oid}));
+        if(!directory[2]&&method==='POST')return json(res,201,await gateway.rpc('tw_c3_group_directory_create',token,{p_org:oid,...groupDirectoryInput('create',await body(req))}));
+        if(directory[2]){
+          const gid=id(directory[2]);
+          if(!directory[3]&&method==='GET')return json(res,200,await gateway.rpc('tw_c3_group_directory_detail',token,{p_org:oid,p_group:gid}));
+          if(directory[3]&&method==='POST')return json(res,200,await gateway.rpc('tw_c3_group_directory_command',token,{p_org:oid,p_group:gid,...groupDirectoryInput('command',await body(req))}));
+        }
+        throw new ApiError(405,'METHOD_NOT_ALLOWED');
       }
       if(path==='/api/v1/organizations') {
         if(method==='GET') return json(res,200,await gateway.rpc('tw_c2_orgs',token));
