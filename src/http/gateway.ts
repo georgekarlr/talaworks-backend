@@ -67,13 +67,6 @@ export function createGateway(config: OnlineConfig, fetcher: Fetch = fetch) {
     async publicRpc(name: 'tw_c2_issue_challenge' | 'tw_c2_consume_challenge', input: Record<string, unknown>) {
       return request('/rest/v1/rpc/' + name, undefined, input);
     },
-    async register(email: string, password: string) {
-      // Provider email-confirmation policy must be verified before enabling registration.
-      // Do not return provider session/identifiers or distinguish an existing account.
-      try { await request('/auth/v1/signup', undefined, { email, password }); }
-      catch(e) { if (!(e instanceof ApiError) || e.status >= 500 || e.status === 429) throw e; }
-      return { status: 'verification_required' };
-    },
     async rpc(name: string, token: string, input: Record<string, unknown> = {}) {
       return request('/rest/v1/rpc/' + name, token, input);
     },

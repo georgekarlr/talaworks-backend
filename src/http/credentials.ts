@@ -22,6 +22,7 @@ export function createCredentialService(config: CredentialConfig, gateway: Onlin
     throw new Error('Credential key must be RSA with at least 3072 bits');
   }
   const { n, e } = createPublicKey(privateKey).export({ format: 'jwk' });
+  if (!n || n.length < 512 || n.length > 2048 || e !== 'AQAB') throw new Error('Unsupported RSA credential public key');
   const publicKey = { kty: 'RSA', n, e, alg: algorithm, use: 'enc', kid: config.keyId };
   async function issue() {
     const c = await gateway.publicRpc('tw_c2_issue_challenge', { p_proof: config.challengeSecret, p_kid: config.keyId });
