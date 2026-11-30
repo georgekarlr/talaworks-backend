@@ -74,3 +74,5 @@ Run tests/output-transfer-repository.test.ts locally for scoped output claims/ev
 D2.15: output release candidate and synthetic pending-cleanup readiness fixture appended. Verify rejection, takeover after clearance, unknown generation retention, real restricted cleanup role and exact absence, rollback of failed approval, immutable released rows and no legacy approval bypass. No operational grants or SQL execution here.
 
 D2.15 follow-up adds output cleanup repository mock tests and synthetic release-row freeze/rejection fixture. Existing applicant cleanup route remains default; no output CLI or worker grant. Execute both cleanup repository test files locally; no real provider calls.
+
+D2.16: append output visibility candidate and boundary fixture to disposable SQL sequence. Check applicant ownership, granted/revoked staff, approved vs rejected/unreleased/closed-approved, mismatched output/destination, release linkage, metadata-only list and verified readback; run released-output-repository tests locally. SQL remains unexecuted; no grants or live output access.
