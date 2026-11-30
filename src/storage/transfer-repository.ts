@@ -35,7 +35,21 @@ function receipt(x:unknown,submissionId:string,revision:number):AttachmentReceip
 // tw_attachment_service. TLS verification and connection/statement deadlines are required.
 export function createTransferRepository(pool:TransferPool,verifyActor:()=>Promise<VerifiedActor>,submissionId:string){
  if(!id(submissionId))return fail();
- async function transaction<T>(actorRequired:boolean,work:(c:TransactionConnection)=>Promise<T>):Promise<T>{
+ const transaction=<T>(actorRequired:boolean,work:(c:TransactionConnection)=>Promise<T>)=>transferTransaction(pool,verifyActor,actorRequired,work);
+ async function result(c:TransactionConnection,sql:string,parameters:readonly unknown[]){
+  const r=await c.query(sql,parameters);if(r.rows.length!==1)return fail();return r.rows[0].value;
+ }
+ const repo:TransferRepository&{reserve:(b:ReserveInput)=>Promise<ReservationProjection>;downloadTarget:(attachmentId:string)=>Promise<DownloadTarget>}={
+  downloadTarget:attachmentId=>transaction(true,async c=>parseDownloadTarget(await result(c,'SELECT tw_identity.service_attachment_read_target($1::uuid,$2::uuid) AS value',[submissionId,attachmentId]),submissionId,attachmentId)),
+  reserve:b=>transaction(true,async c=>reservation(await result(c,'SELECT tw_identity.service_reserve_attachment($1::uuid,$2::integer,$3::uuid,$4::uuid,$5::bigint,$6::text,$7::text) AS value',[submissionId,b.expectedRevision,b.slotId,b.idempotencyKey,b.bytes,b.mime,b.sha256]),submissionId)),
+  claim:(reservationId,revision)=>transaction(true,async c=>claimProjection(await result(c,'SELECT tw_identity.service_claim_attachment($1::uuid,$2::uuid,$3::integer) AS value',[submissionId,reservationId,revision]),reservationId,revision)),
+  recordStored:(p:TransferClaim,ref:ObjectGeneration)=>transaction(false,async c=>{await c.query('SELECT tw_identity.record_attachment_stored($1::uuid,$2::uuid,$3::uuid,$4::text)',[p.reservationId,p.attemptId,ref.objectId,ref.generation]);}),
+  commitVerified:(p,ref,e)=>transaction(true,async c=>receipt(await result(c,'SELECT tw_identity.commit_verified_attachment($1::uuid,$2::uuid,$3::integer,$4::uuid,$5::text,$6::bigint,$7::text,$8::text) AS value',[p.reservationId,p.attemptId,p.draftRevision,ref.objectId,ref.generation,e.bytes,e.sha256,e.mime]),submissionId,p.draftRevision)),
+ };
+ return repo;
+}
+
+export async function transferTransaction<T>(pool:TransferPool,verifyActor:()=>Promise<VerifiedActor>,actorRequired:boolean,work:(c:TransactionConnection)=>Promise<T>):Promise<T>{
   const actor=actorRequired?await verifyActor():null;
   if(actorRequired&&(!actor||!id(actor.principalId)||!id(actor.sessionId)))return fail();
   const c=await pool.connect();let destroy=false;
@@ -51,15 +65,3 @@ export function createTransferRepository(pool:TransferPool,verifyActor:()=>Promi
   }catch(e){destroy=true;try{await c.query('ROLLBACK');}catch{}throw e;}
   finally{c.release(destroy);}
  }
- async function result(c:TransactionConnection,sql:string,parameters:readonly unknown[]){
-  const r=await c.query(sql,parameters);if(r.rows.length!==1)return fail();return r.rows[0].value;
- }
- const repo:TransferRepository&{reserve:(b:ReserveInput)=>Promise<ReservationProjection>;downloadTarget:(attachmentId:string)=>Promise<DownloadTarget>}={
-  downloadTarget:attachmentId=>transaction(true,async c=>parseDownloadTarget(await result(c,'SELECT tw_identity.service_attachment_read_target($1::uuid,$2::uuid) AS value',[submissionId,attachmentId]),submissionId,attachmentId)),
-  reserve:b=>transaction(true,async c=>reservation(await result(c,'SELECT tw_identity.service_reserve_attachment($1::uuid,$2::integer,$3::uuid,$4::uuid,$5::bigint,$6::text,$7::text) AS value',[submissionId,b.expectedRevision,b.slotId,b.idempotencyKey,b.bytes,b.mime,b.sha256]),submissionId)),
-  claim:(reservationId,revision)=>transaction(true,async c=>claimProjection(await result(c,'SELECT tw_identity.service_claim_attachment($1::uuid,$2::uuid,$3::integer) AS value',[submissionId,reservationId,revision]),reservationId,revision)),
-  recordStored:(p:TransferClaim,ref:ObjectGeneration)=>transaction(false,async c=>{await c.query('SELECT tw_identity.record_attachment_stored($1::uuid,$2::uuid,$3::uuid,$4::text)',[p.reservationId,p.attemptId,ref.objectId,ref.generation]);}),
-  commitVerified:(p,ref,e)=>transaction(true,async c=>receipt(await result(c,'SELECT tw_identity.commit_verified_attachment($1::uuid,$2::uuid,$3::integer,$4::uuid,$5::text,$6::bigint,$7::text,$8::text) AS value',[p.reservationId,p.attemptId,p.draftRevision,ref.objectId,ref.generation,e.bytes,e.sha256,e.mime]),submissionId,p.draftRevision)),
- };
- return repo;
-}

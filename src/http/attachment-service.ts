@@ -1,3 +1,4 @@
+import {createFileLifecycle,type FileLifecycleCall} from '../storage/file-lifecycle-repository.ts';
 import {readCommittedAttachment} from '../storage/attachment-download.ts';
 import type {IncomingMessage,ServerResponse} from 'node:http';
 import {ApiError} from './gateway.ts';
@@ -14,17 +15,22 @@ export function reserveInput(b:Record<string,unknown>):ReserveInput{
  return {expectedRevision:b.expectedRevision,slotId:b.slotId,idempotencyKey:b.idempotencyKey,bytes:b.bytes,mime:b.mime,sha256:b.sha256};
 }
 export interface AttachmentService {
+ fileLifecycle?(verify:()=>Promise<VerifiedActor>,call:FileLifecycleCall):Promise<unknown>;
  download?(verify:()=>Promise<VerifiedActor>,submissionId:string,attachmentId:string,res:ServerResponse):Promise<void>;
  reserve(verify:()=>Promise<VerifiedActor>,submissionId:string,b:ReserveInput):Promise<unknown>;
  transfer(verify:()=>Promise<VerifiedActor>,submissionId:string,reservationId:string,req:IncomingMessage,res:ServerResponse):Promise<unknown>;
 }
 // Deliberate dependency injection; no default store, scanner, DB pool or production construction.
-export function createAttachmentService(pool:TransferPool,stores:ReadonlyMap<string,PrivateObjectStore>,scanner:ContentScanner):AttachmentService{
+export function createAttachmentService(pool:TransferPool,stores:ReadonlyMap<string,PrivateObjectStore>,scanner:ContentScanner,enableFileLifecycle=false):AttachmentService{
  if(!stores.size)throw new Error('ATTACHMENT_SERVICE_UNAVAILABLE');
  const configured=new Map(stores);
  for(const [id,store] of configured)if(store.destinationId!==id)throw new Error('ATTACHMENT_SERVICE_UNAVAILABLE');
  let active=0;const principals=new Set<string>();
+ const lifecycle=enableFileLifecycle?createFileLifecycle(pool,[...configured.keys()]):undefined;
  return {
+  ...(lifecycle?{fileLifecycle:async(verify:()=>Promise<VerifiedActor>,call:FileLifecycleCall)=>{
+   try{return await lifecycle(verify,call);}catch(e){if(e instanceof ApiError)throw e;const code=(e as {code?:string})?.code;throw new ApiError(code==='42501'?403:code==='22023'?400:code==='40001'||code==='23505'?409:503,code==='42501'?'ACCESS_DENIED':code==='22023'?'INVALID_REQUEST':code==='40001'||code==='23505'?'REVISION_CONFLICT':'SERVICE_UNAVAILABLE');}
+  }}:{}),
   async download(verify,submissionId,attachmentId,res){
    const actor=await verify();
    if(active>=2||principals.has(actor.principalId))throw new ApiError(429,'TRY_AGAIN_LATER');

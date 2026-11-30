@@ -42,6 +42,6 @@ export async function prepareAttachmentRuntime(env:Record<string,string|undefine
   const deadline=AbortSignal.timeout(60000);
   for(const store of config.stores)await verifyManagedDestination(store,deadline,http);
   const stores=new Map(config.stores.map(x=>[x.destinationId,createB2PrivateStore(x,http)]));
-  return {service:createAttachmentService(pool,stores,scanner),close:()=>pool!.end()};
+  return {service:createAttachmentService(pool,stores,scanner,env.TALAWORKS_FILE_LIFECYCLE_ENABLED==='true'),close:()=>pool!.end()};
  }catch{if(pool)await pool.end().catch(()=>{});return fail();}
 }
