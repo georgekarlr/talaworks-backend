@@ -53,5 +53,7 @@ run tests/sql/attachment-cleanup-regression.sql
 run docs/sql/d2-file-lifecycle-candidate.sql
 run docs/sql/d2-cleanup-worker-candidate.sql
 run docs/sql/d2-attachment-download-candidate.sql
+run docs/sql/d2-runtime-preflight-candidate.sql
 run tests/sql/attachment-final-boundary-regression.sql
+run tests/sql/attachment-runtime-preflight-regression.sql
 echo "Disposable SQL sequence completed; provider and concurrency verification remain separate."
