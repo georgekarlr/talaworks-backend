@@ -34,3 +34,5 @@ Run tests/sql/attachment-cleanup-regression.sql after cleanup. Synthetic proof o
 D2.6 cleanup worker: after D2.5 apply docs/sql/d2-cleanup-worker-candidate.sql in disposable database only. Verify role cannot access tables, transfer or impersonate applicants, can only read requested cleanup target and finalize exact evidence. Test actual provider lists/deletion/retention and uncertain outcomes separately using synthetic files.
 
 D2.6 submitted downloads: apply docs/sql/d2-attachment-download-candidate.sql after cleanup worker; validate independent gate, applicant ownership, explicit staff group scope, missing/removed/uncommitted objects, direct target denial and revoked permission before send. Verify actual private storage and role isolation in disposable environment. No CI.
+
+D2.6 mock tests: tests/b2-cleanup.test.ts covers complete re-list, unexpected generations, unfinished uploads, private scope, rejected/unknown deletion; tests/attachment-download.test.ts covers content mismatch and authorization recheck. Mock only. Real worker role, provider consistency, versioned delete and scanner integration still require disposable integration tests.
