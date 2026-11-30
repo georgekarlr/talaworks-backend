@@ -1,4 +1,4 @@
-import {readFileSync,lstatSync} from 'node:fs';
+import {readFileSync,openSync,fstatSync,closeSync,constants} from 'node:fs';
 import {isAbsolute} from 'node:path';
 import type {B2Config} from './b2-private-store.ts';
 const fail=():never=>{throw Error('ATTACHMENT_RUNTIME_CONFIGURATION_INVALID');};
@@ -8,11 +8,14 @@ export type RuntimeConfig={host:string;port:number;database:string;user:'tw_atta
 type Env=Record<string,string|undefined>;
 export function protectedFile(path:string,max:number){
  if(!isAbsolute(path))return fail();
- const stat=lstatSync(path);
- if(!stat.isFile()||stat.size<1||stat.size>max||(stat.mode&0o077)!==0)return fail();
- const value=readFileSync(path,'utf8');
- if(Buffer.byteLength(value)>max)return fail();
- return value;
+ const fd=openSync(path,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+ try{
+  const stat=fstatSync(fd);
+  if(!stat.isFile()||stat.size<1||stat.size>max||(stat.mode&0o077)!==0)return fail();
+  const value=readFileSync(fd,'utf8');
+  if(Buffer.byteLength(value)>max)return fail();
+  return value;
+ }finally{closeSync(fd);}
 }
 export function attachmentRuntimeConfig(env:Env,read=protectedFile):RuntimeConfig|null{
  if(env.TALAWORKS_ATTACHMENT_TRANSFER_ENABLED===undefined||env.TALAWORKS_ATTACHMENT_TRANSFER_ENABLED==='false')return null;

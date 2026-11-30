@@ -44,3 +44,5 @@ Manual disposable SQL runner: `bash scripts/test-disposable-postgres.sh` on an u
 Final boundary fixture runs after all candidates and verifies feature gates remain false, private attachment tables remain RLS-protected, and app/transfer/cleanup roles retain separate privileges. The runner retains its temporary cluster if shutdown fails rather than deleting an active data directory. No PostgreSQL execution here.
 
 D2.8 runtime: execute d2-runtime-preflight-candidate.sql only after previous candidates in disposable environment. Test default startup without driver/secrets, explicit enablement rejection, dedicated login TLS/role preflight, scanner probe, matching destination and missing driver. The socket-only SQL fixture asserts admin cannot pass; positive direct TLS test requires a separate disposable hosted or TLS-configured DB. No live driver install or activation.
+
+D2.8 additionally checks private B2 destination at startup using only authorization and bucket metadata, no file operations. Test mock/actual provider refusal and credential rotation separately; do not use live case documents.

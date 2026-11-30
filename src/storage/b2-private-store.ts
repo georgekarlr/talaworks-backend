@@ -58,6 +58,10 @@ function createB2Access(config:B2Config,http:Fetch,cleanup:boolean){
  }
  return {destinationId,bucketId,objectName,request,authorize};
 }
+// Read-only startup check: never writes, lists object contents or grants access.
+export async function verifyManagedDestination(config:B2Config,signal:AbortSignal,http:Fetch=fetch){
+ try{await createB2Access(config,http,false).authorize(signal);if(signal.aborted)return fail();}catch{return fail();}
+}
 export function createB2PrivateStore(config:B2Config,http:Fetch=fetch):PrivateObjectStore{
  const {destinationId,bucketId,objectName,request,authorize}=createB2Access(config,http,false);
  return {

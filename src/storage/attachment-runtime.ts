@@ -1,6 +1,6 @@
 import {createRequire} from 'node:module';
 import {createAttachmentService} from '../http/attachment-service.ts';
-import {createB2PrivateStore} from './b2-private-store.ts';
+import {createB2PrivateStore,verifyManagedDestination} from './b2-private-store.ts';
 import {createLocalContentScanner} from './content-scanner-client.ts';
 import {attachmentRuntimeConfig,type RuntimeConfig} from './attachment-runtime-config.ts';
 import type {TransferPool,TransactionConnection} from './transfer-repository.ts';
@@ -39,6 +39,8 @@ export async function prepareAttachmentRuntime(env:Record<string,string|undefine
   // A harmless health sample, not evidence of full-format or malware detection coverage.
   const result=await scanner.scan(Buffer.from('TalaWorks scanner readiness check'),'text/plain',AbortSignal.timeout(30000));
   if(result.status!=='clean'||result.mime!=='text/plain')return fail();
+  const deadline=AbortSignal.timeout(60000);
+  for(const store of config.stores)await verifyManagedDestination(store,deadline,http);
   const stores=new Map(config.stores.map(x=>[x.destinationId,createB2PrivateStore(x,http)]));
   return {service:createAttachmentService(pool,stores,scanner),close:()=>pool!.end()};
  }catch{if(pool)await pool.end().catch(()=>{});return fail();}
