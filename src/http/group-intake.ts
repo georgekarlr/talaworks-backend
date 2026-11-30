@@ -22,7 +22,7 @@ export function intakeInput(b:Record<string,unknown>){
     b.applicantPrincipalIds.some(x=>typeof x!=='string'||!uuid.test(x))||
     new Set(b.applicantPrincipalIds.map(x=>x.toLowerCase())).size!==b.applicantPrincipalIds.length||
     (b.mode==='open_authenticated'&&b.applicantPrincipalIds.length!==0))return invalid();
-  return {...common,p_payload:{mode:b.mode,applicantPrincipalIds:b.applicantPrincipalIds.map(x=>x.toLowerCase())}};
+  return {...common,p_payload:{confirmScopeChange:true,mode:b.mode,applicantPrincipalIds:b.applicantPrincipalIds.map(x=>x.toLowerCase())}};
  }
  return invalid();
 }

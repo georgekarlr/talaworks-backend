@@ -62,7 +62,8 @@ begin
   end loop;
   update tw_identity.group_intake_settings set instructions=btrim(p_payload->>'instructions'),metadata_fields=p_payload->'metadataFields' where org_id=p_org and group_id=p_group;
  elsif p_command='update_eligibility' then
-  if (select array_agg(k order by k) from jsonb_object_keys(p_payload) k) is distinct from array['applicantPrincipalIds','mode'] or
+  if (select array_agg(k order by k) from jsonb_object_keys(p_payload) k) is distinct from array['applicantPrincipalIds','confirmScopeChange','mode'] or
+   p_payload->'confirmScopeChange' is distinct from 'true'::jsonb or
    jsonb_typeof(p_payload->'mode') is distinct from 'string' or p_payload->>'mode' not in ('allowlist','open_authenticated') or
    jsonb_typeof(p_payload->'applicantPrincipalIds') is distinct from 'array' then raise exception 'Invalid eligibility' using errcode='22023'; end if;
   m:=p_payload->>'mode';

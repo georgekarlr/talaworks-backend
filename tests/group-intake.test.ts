@@ -12,7 +12,7 @@ test('reject unsupported metadata, duplicate IDs, arbitrary properties and stale
 });
 test('eligibility requires scope confirmation and explicit distinct IDs; no email or mixed open mode',()=>{
  const b={command:'update_eligibility',expectedRevision:1,confirmScopeChange:true,mode:'allowlist',applicantPrincipalIds:[id]};
- assert.deepEqual(intakeInput(b).p_payload,{mode:'allowlist',applicantPrincipalIds:[id]});
+ assert.deepEqual(intakeInput(b).p_payload,{confirmScopeChange:true,mode:'allowlist',applicantPrincipalIds:[id]});
  for(const x of [{...b,confirmScopeChange:false},{...b,applicantPrincipalIds:[id,id]},{...b,applicantPrincipalIds:['x@example.invalid']},{...b,mode:'open_authenticated'}])assert.throws(()=>intakeInput(x));
- assert.deepEqual(intakeInput({...b,mode:'open_authenticated',applicantPrincipalIds:[]}).p_payload,{mode:'open_authenticated',applicantPrincipalIds:[]});
+ assert.deepEqual(intakeInput({...b,mode:'open_authenticated',applicantPrincipalIds:[]}).p_payload,{confirmScopeChange:true,mode:'open_authenticated',applicantPrincipalIds:[]});
 });
