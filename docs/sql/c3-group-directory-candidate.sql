@@ -5,6 +5,12 @@ alter table tw_identity.groups add column creation_key uuid;
 alter table tw_identity.groups add column created_by uuid references tw_identity.principals(id);
 create unique index groups_creation_key on tw_identity.groups(org_id,created_by,creation_key) where creation_key is not null;
 create index groups_created_by on tw_identity.groups(created_by);
+-- Structured access audit remains private under the existing audit-table RLS.
+alter table tw_identity.audit add column subject_principal_id uuid references tw_identity.principals(id);
+alter table tw_identity.audit add column previous_group_role text check(previous_group_role in ('Owner','Manager','Processor','Approver','Viewer'));
+alter table tw_identity.audit add column new_group_role text check(new_group_role in ('Owner','Manager','Processor','Approver','Viewer'));
+alter table tw_identity.audit add column group_revision integer check(group_revision>0);
+create index audit_subject_principal on tw_identity.audit(subject_principal_id);
 
 -- All directory writes lock the organization first (same order as invitation/revocation).
 create function tw_identity.group_directory_lock(p_org uuid,p_actor uuid) returns void
@@ -77,7 +83,8 @@ begin
  -- Directory only: paused by default; no intake or submission route is enabled.
  insert into tw_identity.groups(org_id,name,owner_id,status,created_by,creation_key) values(p_org,btrim(p_name),a,'paused',a,p_key) returning * into g;
  insert into tw_identity.group_grants(org_id,group_id,principal_id,preset) values(p_org,g.id,a,'Owner');
- insert into tw_identity.audit(actor_id,org_id,event,target_id) values(a,p_org,'group_created',g.id);
+ insert into tw_identity.audit(actor_id,org_id,event,target_id,subject_principal_id,new_group_role,group_revision)
+ values(a,p_org,'group_created',g.id,a,'Owner',g.revision);
  return tw_identity.group_directory_summary(p_org,g.id,a);
 end $$;
 
@@ -112,7 +119,13 @@ begin
  else raise exception 'Invalid command' using errcode='22023';
  end if;
  update tw_identity.groups set revision=revision+1 where org_id=p_org and id=p_group;
- insert into tw_identity.audit(actor_id,org_id,event,target_id) values(a,p_org,'group_'||p_command,p_group);
+ insert into tw_identity.audit(actor_id,org_id,event,target_id,subject_principal_id,previous_group_role,new_group_role,group_revision)
+ values(a,p_org,'group_'||p_command,p_group,p_target,prior,
+ case when p_command='transfer_owner' then 'Owner' when p_command='assign_role' then p_preset else null end,g.revision+1);
+ if p_command='transfer_owner' then
+  insert into tw_identity.audit(actor_id,org_id,event,target_id,subject_principal_id,previous_group_role,new_group_role,group_revision)
+  values(a,p_org,'group_owner_demoted',p_group,a,'Owner','Manager',g.revision+1);
+ end if;
  return tw_identity.group_directory_detail(p_org,p_group);
 end $$;
 
@@ -123,6 +136,10 @@ declare a uuid:=tw_identity.actor();
 begin
  perform tw_identity.require_owner(p_org,a);
  if a=p_target or exists(select 1 from tw_identity.groups where org_id=p_org and owner_id=p_target) then raise exception 'Transfer ownership first' using errcode='22023'; end if;
+ insert into tw_identity.audit(actor_id,org_id,event,target_id,subject_principal_id,previous_group_role,new_group_role,group_revision)
+ select a,p_org,'group_role_revoked_by_org',g.id,p_target,r.preset,null,g.revision+1
+ from tw_identity.group_grants r join tw_identity.groups g on g.org_id=r.org_id and g.id=r.group_id
+ where r.org_id=p_org and r.principal_id=p_target;
  update tw_identity.groups g set revision=g.revision+1 where g.org_id=p_org and exists(select 1 from tw_identity.group_grants r where r.org_id=p_org and r.group_id=g.id and r.principal_id=p_target);
  delete from tw_identity.group_grants where org_id=p_org and principal_id=p_target;
  update tw_identity.memberships set status='revoked',can_create_groups=false where org_id=p_org and principal_id=p_target and status='active';
