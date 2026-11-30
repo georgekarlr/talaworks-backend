@@ -90,9 +90,9 @@ declare a uuid:=auth.uid();
 begin
  if a is null or coalesce((auth.jwt()->>'is_anonymous')::boolean,false)
  or not exists(select 1 from auth.users u join auth.sessions s on s.user_id=u.id
-   where u.id=a and u.email_confirmed_at is not null and u.email is not null
+   where u.id=a and u.email_confirmed_at is not null and u.email is not null and not u.is_anonymous
    and (u.banned_until is null or u.banned_until<now())
-   and s.id::text=auth.jwt()->>'session_id' and (s.not_after is null or s.not_after>now()))
+   and s.created_at is not null and s.id::text=auth.jwt()->>'session_id' and (s.not_after is null or s.not_after>now()))
  or exists(select 1 from tw_identity.principals p where p.id=a and p.state<>'active')
  then raise exception 'Verified session required' using errcode='42501'; end if;
  return a;
@@ -258,4 +258,10 @@ revoke all on function public.tw_c2_version(),public.tw_c2_session(),public.tw_c
 grant execute on function public.tw_c2_version() to anon,authenticated;
 grant execute on function public.tw_c2_session(),public.tw_c2_orgs(),public.tw_c2_create_org(text),public.tw_c2_org_detail(uuid),public.tw_c2_invite(uuid,text,boolean),public.tw_c2_invites(),public.tw_c2_accept_invite(uuid),public.tw_c2_revoke_member(uuid,uuid) to authenticated;
 grant execute on function public.tw_c2_issue_challenge(text,text),public.tw_c2_consume_challenge(text,uuid,text) to anon;
+do $verify$
+begin
+ if (select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='tw_identity' and c.relkind='r' and c.relrowsecurity) <> 10 then raise exception 'RLS assertion failed'; end if;
+ if exists(select 1 from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='tw_identity' and c.relkind='r' and (has_table_privilege('anon',c.oid,'SELECT,INSERT,UPDATE,DELETE') or has_table_privilege('authenticated',c.oid,'SELECT,INSERT,UPDATE,DELETE'))) then raise exception 'Direct table grant assertion failed'; end if;
+ if exists(select 1 from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='public' and p.proname like 'tw_c2_%' and p.prosecdef) then raise exception 'Public definer assertion failed'; end if;
+end $verify$;
 commit;
