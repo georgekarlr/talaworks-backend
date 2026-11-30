@@ -25,8 +25,7 @@ create function tw_identity.guard_byos_destination() returns trigger
 language plpgsql set search_path='' as $$
 begin
  if new.mode='byos' and new.enabled and not exists(select 1 from tw_identity.byos_destination_bindings where destination_id=new.id) then raise exception 'BYOS destination must be bound before enablement' using errcode='42501';end if;
- if exists(select 1 from tw_identity.byos_destination_bindings where destination_id=old.id) and
- (new.id,new.org_id,new.group_id,new.mode) is distinct from (old.id,old.org_id,old.group_id,old.mode) then raise exception 'BYOS destination scope is immutable' using errcode='42501';end if;
+ if (new.id,new.org_id,new.group_id,new.mode) is distinct from (old.id,old.org_id,old.group_id,old.mode) then raise exception 'Destination scope is immutable' using errcode='42501';end if;
  return new;
 end $$;
 create trigger byos_destination_scope_immutable before update on tw_identity.attachment_destinations for each row execute function tw_identity.guard_byos_destination();
