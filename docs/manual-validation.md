@@ -18,3 +18,5 @@ D2.2: apply docs/sql/d2-attachment-publication-candidate.sql after D2 planning i
 Run tests/sql/attachment-publication-regression.sql after D2.2; includes owner/manager boundary, immutable publication, legacy-route bypass denial, private reserve gate, scoped replay, destination quota and slot count. Not executed yet.
 
 D2.3: apply docs/sql/d2-attachment-transfer-candidate.sql only in disposable DB after D2.2. Verify gate/privileges, one claim across concurrent workers, generation binding, revision, eligibility and quota recheck, atomic commit and fail-closed lost responses. Provider key, bucket, scanner, real repository and route remain unconfigured. No CI.
+
+Manual Node tests: tests/private-transfer.test.ts uses synthetic HTTP, store, repository and scanner responses only. Must test actual provider configuration and actual sandboxed scanner before enabling. Never send real case documents to a fixture scanner.

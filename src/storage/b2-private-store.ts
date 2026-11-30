@@ -20,11 +20,14 @@ function uploadUrl(value:unknown,bucket:string){
  const u=new URL(value);
  const path=u.pathname.split('/');
  if(u.protocol!=='https:'||u.port||u.username||u.password||u.hash||!/^pod-[a-z0-9-]+\.backblaze\.com$/.test(u.hostname)||
- path[1]!=='b2api'||path[2]!=='v4'||path[3]!=='b2_upload_file'||path[4]!==bucket||path.length!==6||!opaque.test(path[5]))return fail();
+ path[1]!=='b2api'||path[2]!=='v4'||path[3]!=='b2_upload_file')return fail();
+ const pathForm=path.length===6&&path[4]===bucket&&opaque.test(path[5])&&!u.search;
+ const queryForm=path.length===4&&u.searchParams.get('bucket')===bucket&&opaque.test(u.searchParams.get('cvt')??'')&&[...u.searchParams.keys()].sort().join(',')==='bucket,cvt';
+ if(!pathForm&&!queryForm)return fail();
  return u.toString();
 }
 async function boundedJson(r:Response){
- if(!r.ok||!r.body)return fail();
+ if(!r.ok||!r.body){await r.body?.cancel().catch(()=>{});return fail();}
  const reader=r.body.getReader(),parts:Uint8Array[]=[];let size=0;
  try{
   while(true){const {done,value}=await reader.read();if(done)break;size+=value.length;if(size>65536)return fail();parts.push(value);}
@@ -54,8 +57,10 @@ export function createB2PrivateStore(config:Config,http:Fetch=fetch):PrivateObje
  }
  return {
   destinationId,
-  async put(reservation,bytes,signal){
+  async put(reservation,input,signal){
    try{
+    if(input.byteLength<1||input.byteLength>MAX_STAGED_BYTES)return fail();
+    const bytes=Buffer.from(input);
     const name=objectName(reservation.objectId);
     if(signal.aborted||Date.now()>=reservation.expiresAt||!Number.isInteger(reservation.expectedBytes)||reservation.expectedBytes<1||reservation.expectedBytes>MAX_STAGED_BYTES||
      bytes.byteLength!==reservation.expectedBytes||!isAttachmentMime(reservation.expectedMime)||!reservation.allowedMimeTypes.includes(reservation.expectedMime)||
@@ -64,12 +69,13 @@ export function createB2PrivateStore(config:Config,http:Fetch=fetch):PrivateObje
     const u=await boundedJson(await request(a.api+'/b2api/v4/b2_get_upload_url',{method:'POST',headers:{Authorization:a.auth,'Content-Type':'application/json'},body:JSON.stringify({bucketId})},signal));
     if(u?.bucketId!==bucketId||!token(u?.authorizationToken)||Date.now()>=reservation.expiresAt)return fail();
     const sha1=createHash('sha1').update(bytes).digest('hex');
-    const data=await boundedJson(await request(uploadUrl(u.uploadUrl,bucketId),{method:'POST',headers:{Authorization:u.authorizationToken,'X-Bz-File-Name':encodeURIComponent(name),'Content-Type':'application/octet-stream','Content-Length':String(bytes.byteLength),'X-Bz-Content-Sha1':sha1},body:Buffer.from(bytes)},signal));
+    const data=await boundedJson(await request(uploadUrl(u.uploadUrl,bucketId),{method:'POST',headers:{Authorization:u.authorizationToken,'X-Bz-File-Name':encodeURIComponent(name),'Content-Type':'application/octet-stream','Content-Length':String(bytes.byteLength),'X-Bz-Content-Sha1':sha1},body:bytes},signal));
     if(data?.bucketId!==bucketId||data?.fileName!==name||data?.contentLength!==bytes.byteLength||data?.contentSha1!==sha1||data?.action!=='upload'||typeof data?.fileId!=='string'||!opaque.test(data.fileId))return fail();
     return {objectId:reservation.objectId,generation:data.fileId};
    }catch{return fail();}
   },
-  reader(ref:ObjectGeneration){
+  reader(reference:ObjectGeneration){
+   const ref={...reference};
    return {async *read(id,limit,signal){
     let reader:ReadableStreamDefaultReader<Uint8Array>|undefined;
     try{
