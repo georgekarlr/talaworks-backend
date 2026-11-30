@@ -12,3 +12,4 @@ D1 processing candidate: apply docs/sql/d1-data-processing-candidate.sql after D
 Run tests/sql/data-processing-regression.sql after D1 processing candidate in the disposable database; asserts disabled gate, publish/open/pause, explicit staff access, processor denial, decision-before-closure, applicant history, same receipt and after-closure repeat. Not executed yet.
 
 D2 planning: apply docs/sql/d2-attachment-planning-candidate.sql only after D1 processing in disposable DB. Gate false by default. Verify scoped destination, owner-only paused edit, stale revision, no data-only opening with file plan, and no direct table access. npm test manually includes isolated verifier/plan validators. Do not treat fake scanner fixtures as actual malware scanning.
+Run tests/sql/attachment-plan-regression.sql after D2 planning candidate; includes default gate, scoped destination, owner-only paused edit, revision, opening block and explicit data-only reset. Not executed yet.

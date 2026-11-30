@@ -28,17 +28,17 @@ export async function verifyStagedObject(reservation:StagedReservation,reader:Pr
   const {objectId,expectedBytes,expectedSha256,allowedMimeTypes,expiresAt}=reservation;
   if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(objectId)||!Number.isInteger(expectedBytes)||expectedBytes<1||expectedBytes>MAX_STAGED_BYTES||
    !/^[0-9a-f]{64}$/.test(expectedSha256)||!Number.isFinite(expiresAt)||expiresAt<=now()||!allowedMimeTypes.length||signal.aborted)fail();
-  const hash=createHash('sha256'),chunks:Buffer[]=[];
+  const hash=createHash('sha256'),bytes=Buffer.alloc(expectedBytes);
   let length=0;
   for await(const chunk of reader.read(objectId,expectedBytes,signal)){
    if(signal.aborted||expiresAt<=now()||!(chunk instanceof Uint8Array)||chunk.byteLength>expectedBytes-length)fail();
    if(chunk.byteLength===0)continue;
-   const b=Buffer.from(chunk);length+=b.length;hash.update(b);chunks.push(b);
+   bytes.set(chunk,length);hash.update(bytes.subarray(length,length+chunk.byteLength));length+=chunk.byteLength;
   }
   if(length!==expectedBytes||signal.aborted||expiresAt<=now())fail();
   const digest=hash.digest();
   if(!timingSafeEqual(digest,Buffer.from(expectedSha256,'hex')))fail();
-  const bytes=Buffer.concat(chunks,length),mime=detect(bytes);
+  const mime=detect(bytes);
   if(!mime||!allowedMimeTypes.includes(mime))fail();
   if(await scanner.scan(bytes,mime,signal)!=='clean'||signal.aborted||expiresAt<=now())fail();
   return {objectId,bytes:length,sha256:digest.toString('hex'),mime};
