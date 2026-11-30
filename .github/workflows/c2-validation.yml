@@ -26,3 +26,20 @@ jobs:
         run: npm test
       - name: Require unchanged lockfile
         run: git diff --exit-code -- package-lock.json
+
+  group-directory-sql:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Start isolated runner PostgreSQL
+        run: |
+          sudo systemctl start postgresql
+          sudo -u postgres createdb tw_c3_fixture
+      - name: Verify candidate SQL with restricted fixture roles
+        run: |
+          for file in tests/sql/auth-fixture.sql docs/sql/c2-identity.sql docs/sql/c2-fk-indexes.sql docs/sql/c3-group-directory-candidate.sql tests/sql/group-directory-regression.sql; do
+            sudo -u postgres psql -X -v ON_ERROR_STOP=1 -d tw_c3_fixture < "$file"
+          done
