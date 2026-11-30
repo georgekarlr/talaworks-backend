@@ -7,7 +7,11 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
 }
 const url = process.env.SUPABASE_URL;
 const publishableKey = process.env.SUPABASE_PUBLISHABLE_KEY;
-const server = createApp(url && publishableKey ? {url,publishableKey,allowedOrigin:process.env.FRONTEND_ORIGIN} : undefined);
+const privateKeyPem=process.env.TALAWORKS_AUTH_PRIVATE_KEY_PEM;
+const keyId=process.env.TALAWORKS_AUTH_KEY_ID;
+const challengeSecret=process.env.TALAWORKS_AUTH_CHALLENGE_SECRET;
+const credentialConfig=privateKeyPem && keyId && challengeSecret ? {privateKeyPem,keyId,challengeSecret} : undefined;
+const server = createApp(url && publishableKey ? {url,publishableKey,allowedOrigin:process.env.FRONTEND_ORIGIN,credentialConfig} : undefined);
 server.requestTimeout = 15_000;
 server.headersTimeout = 10_000;
 server.listen(port, host, () => {

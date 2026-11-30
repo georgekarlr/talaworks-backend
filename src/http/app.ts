@@ -2,6 +2,7 @@ import { createServer } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { ApiError, createGateway } from './gateway.ts';
 import type { OnlineConfig } from './gateway.ts';
+import { createCredentialService } from './credentials.ts';
 
 function json(res: ServerResponse, status: number, body: unknown) {
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
@@ -34,82 +35,90 @@ function bearer(req: IncomingMessage) {
   if (!/^Bearer [A-Za-z0-9._~-]{20,8192}$/.test(header)) throw new ApiError(401, 'SIGN_IN_REQUIRED');
   return header.slice(7);
 }
-const methods: Record<string,string> = {
-  '/api/v1/auth/sign-in':'POST', '/api/v1/auth/sign-out':'POST', '/api/v1/me':'GET',
-  '/api/v1/organizations':'GET, POST', '/api/v1/groups':'GET, POST',
-  '/api/v1/intake':'GET', '/api/v1/submissions':'GET, POST',
-  '/api/v1/submission':'GET', '/api/v1/submission/actions':'POST', '/api/v1/submission/events':'GET',
-};
+
+/** Bounded process-local throttling supplements (does not replace) edge and provider rate limiting. */
+function authThrottle() {
+  const buckets = new Map<string,{count:number;until:number}>();
+  return (key:string) => {
+    const now=Date.now();
+    for(const [k,v] of buckets) if(v.until<=now) buckets.delete(k);
+    const old=buckets.get(key);
+    if ((!old && buckets.size>=4096) || (old && old.count>=30)) throw new ApiError(429,'TRY_AGAIN_LATER');
+    buckets.set(key,old?{...old,count:old.count+1}:{count:1,until:now+60000});
+  };
+}
 export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch) {
   const gateway = config ? createGateway(config, fetcher) : null;
-  return createServer(async (req, res) => {
+  const credentials = gateway && config?.credentialConfig ? createCredentialService(config.credentialConfig,gateway) : null;
+  const throttle=authThrottle();
+  return createServer(async (req,res)=>{
     try {
-      const parsed = new URL(req.url ?? '/', 'http://localhost');
-      const path = parsed.pathname, method = req.method ?? 'GET';
-      const origin = req.headers.origin;
-      if (origin && config?.allowedOrigin === origin) {
-        res.setHeader('access-control-allow-origin', origin);
+      const parsed=new URL(req.url ?? '/','http://localhost');
+      const path=parsed.pathname,method=req.method ?? 'GET',origin=req.headers.origin;
+      if(origin && config?.allowedOrigin===origin) {
+        res.setHeader('access-control-allow-origin',origin);
         res.setHeader('vary','Origin');
-        res.setHeader('access-control-allow-headers','authorization, content-type');
-        res.setHeader('access-control-allow-methods','GET, POST, OPTIONS');
+        res.setHeader('access-control-allow-headers','authorization, content-type, x-talaworks-contract');
+        res.setHeader('access-control-allow-methods','GET, POST, DELETE, OPTIONS');
       }
-      if (method === 'OPTIONS') {
-        return json(res, origin && config?.allowedOrigin === origin ? 204 : 403, {});
-      }
-      if (['/health','/api/v1/health','/ready'].includes(path)) {
-        if (method !== 'GET') { res.setHeader('allow','GET'); return json(res,405,{error:'METHOD_NOT_ALLOWED'}); }
-        if (path === '/ready') {
-          const ready = gateway ? await gateway.ready().catch(() => false) : false;
-          return json(res,ready ? 200 : 503,{status:ready ? 'ready' : 'not_ready'});
+      if(origin && origin!==config?.allowedOrigin) throw new ApiError(403,'ACCESS_DENIED');
+      if(method==='OPTIONS') return json(res,origin?204:403,{});
+      if(path==='/health'||path==='/api/v1/health'||path==='/ready') {
+        if(method!=='GET') throw new ApiError(405,'METHOD_NOT_ALLOWED');
+        if(path==='/ready') {
+          const ready=Boolean(credentials && gateway && await gateway.ready().catch(()=>false));
+          return json(res,ready?200:503,{status:ready?'ready':'not_ready'});
         }
-        return json(res,200,{status:'ok',service:'talaworks-backend',phase:'online-foundation'});
+        return json(res,200,{status:'ok',service:'talaworks-backend',phase:'c2-identity'});
       }
-      if (!methods[path] || !gateway) return json(res, gateway || !methods[path] ? 404 : 503, {error: gateway || !methods[path] ? 'NOT_FOUND' : 'SERVICE_UNAVAILABLE'});
-      if (!methods[path].split(', ').includes(method)) {res.setHeader('allow', methods[path]); return json(res,405,{error:'METHOD_NOT_ALLOWED'});}
-      if (origin && config?.allowedOrigin && origin !== config.allowedOrigin) throw new ApiError(403,'ACCESS_DENIED');
-      if (path === '/api/v1/auth/sign-in') {
-        const b = await body(req);
-        // Password must not be trimmed or logged.
-        if (typeof b.password !== 'string' || !b.password || b.password.length > 1024) throw new ApiError(400,'INVALID_REQUEST');
-        return json(res,200,await gateway.signIn(str(b.email,254),b.password));
+      if(!path.startsWith('/api/v1/')) throw new ApiError(404,'NOT_FOUND');
+      if(!gateway) throw new ApiError(503,'SERVICE_UNAVAILABLE');
+      if(path==='/api/v1/auth/encryption-key'||path==='/api/v1/auth/sign-in') {
+        if(!credentials) throw new ApiError(503,'SERVICE_UNAVAILABLE');
+        throttle(req.socket.remoteAddress ?? 'unknown');
+        if(path.endsWith('/encryption-key')) {
+          if(method!=='GET') throw new ApiError(405,'METHOD_NOT_ALLOWED');
+          return json(res,200,await credentials.issue());
+        }
+        if(method!=='POST') throw new ApiError(405,'METHOD_NOT_ALLOWED');
+        const b=await credentials.decrypt(await body(req),'sign-in');
+        return json(res,200,await gateway.signIn(b.email,b.password));
       }
-      const token = bearer(req); const user = await gateway.verify(token);
-      if (path === '/api/v1/me') return json(res,200,user);
-      if (path === '/api/v1/auth/sign-out') {await gateway.signOut(token); return json(res,200,{status:'signed_out'});}
-      const q = parsed.searchParams;
-      const b = method === 'POST' ? await body(req) : {};
-      let name: string, args: Record<string, unknown> = {};
-      switch(path) {
-        case '/api/v1/organizations':
-          name = method === 'GET' ? 'tw_list_organizations' : 'tw_create_organization';
-          if (method === 'POST') args = {p_name:str(b.name,120)};
-          break;
-        case '/api/v1/groups':
-          name = method === 'GET' ? 'tw_list_groups' : 'tw_create_group';
-          args = method === 'GET' ? {p_org:id(q.get('orgId'))} : {p_org:id(b.organizationId),p_name:str(b.name,120),p_description:str(b.description ?? '',2000,true),p_shared:b.shared === true};
-          break;
-        case '/api/v1/intake':
-          name='tw_get_intake'; args={p_group:id(q.get('groupId'))}; break;
-        case '/api/v1/submissions':
-          if (method === 'GET') {
-            const mode=q.get('mode') ?? 'mine';
-            if (mode !== 'mine' && mode !== 'received') throw new ApiError(400,'INVALID_REQUEST');
-            args={p_mode:mode,p_org:mode === 'received' ? id(q.get('orgId')) : null}; name='tw_list_submissions';
-          } else {name='tw_submit';args={p_group:id(b.groupId),p_request:id(b.requestId),p_title:str(b.title,120),p_details:str(b.details,8000)};}
-          break;
-        case '/api/v1/submission': name='tw_get_submission';args={p_case:id(q.get('submissionId'))};break;
-        case '/api/v1/submission/events': name='tw_case_events';args={p_case:id(q.get('submissionId'))};break;
-        case '/api/v1/submission/actions':
-          if (!['start_review','approve','reject','complete'].includes(String(b.action)) || !Number.isSafeInteger(b.revision) || Number(b.revision)<0) throw new ApiError(400,'INVALID_REQUEST');
-          name='tw_case_action';args={p_case:id(b.submissionId),p_action:b.action,p_revision:b.revision,p_reason:str(b.reason ?? '',1000,true)};break;
-        default: throw new ApiError(404,'NOT_FOUND');
+      // Registration is deliberately unavailable until provider email confirmation, delivery,
+      // CAPTCHA/abuse controls and the frontend verification flow are configured and tested.
+      if(path==='/api/v1/auth/register'||path==='/api/v1/auth/identities/disconnect') throw new ApiError(503,'SERVICE_UNAVAILABLE');
+      const token=bearer(req); await gateway.verify(token);
+      if(path==='/api/v1/auth/sign-out' && method==='POST') {
+        await gateway.signOut(token);return json(res,200,{status:'signed_out'});
       }
-      const data=await gateway.rpc(name,token,args);
-      if ((path === '/api/v1/intake' || path === '/api/v1/submission') && (data === null || (Array.isArray(data) && !data.length))) throw new ApiError(404,'NOT_FOUND');
-      return json(res,method === 'POST' && ['/api/v1/organizations','/api/v1/groups','/api/v1/submissions'].includes(path)?201:200,data);
-    } catch (error) {
-      if (res.headersSent || res.destroyed) return;
-      const e = error instanceof ApiError ? error : new ApiError(500,'REQUEST_FAILED');
+      if(path==='/api/v1/auth/session' && method==='GET') return json(res,200,await gateway.rpc('tw_c2_session',token));
+      if(path==='/api/v1/capabilities' && method==='GET') {
+        return json(res,200,{contractVersion:'2026-11-30.v1',capabilities:{acceptedInvitationFlow:false}});
+      }
+      if(path==='/api/v1/organizations') {
+        if(method==='GET') return json(res,200,await gateway.rpc('tw_c2_orgs',token));
+        if(method==='POST') return json(res,201,await gateway.rpc('tw_c2_create_org',token,{p_name:str((await body(req)).name,120)}));
+        throw new ApiError(405,'METHOD_NOT_ALLOWED');
+      }
+      if(path==='/api/v1/invitations' && method==='GET') return json(res,200,await gateway.rpc('tw_c2_invites',token));
+      const accept=path.match(/^\/api\/v1\/invitations\/([^/]+)\/accept$/);
+      if(accept && method==='POST') return json(res,200,await gateway.rpc('tw_c2_accept_invite',token,{p_invite:id(accept[1])}));
+      const org=path.match(/^\/api\/v1\/organizations\/([^/]+)(?:\/(invitations|members)(?:\/([^/]+))?)?$/);
+      if(org) {
+        const oid=id(org[1]);
+        if(!org[2] && method==='GET') return json(res,200,await gateway.rpc('tw_c2_org_detail',token,{p_org:oid}));
+        if(org[2]==='invitations' && !org[3] && method==='POST') {
+          const b=await body(req);
+          return json(res,201,await gateway.rpc('tw_c2_invite',token,{p_org:oid,p_email:str(b.email,254),p_create:b.createGroups===true}));
+        }
+        if(org[2]==='members' && org[3] && method==='DELETE') return json(res,200,await gateway.rpc('tw_c2_revoke_member',token,{p_org:oid,p_target:id(org[3])}));
+      }
+      // Old narrow owner-only endpoints are not compatible with the expanded frontend.
+      // Never route them through the old candidate or manufacture full DTOs.
+      throw new ApiError(503,'SERVICE_UNAVAILABLE');
+    }catch(error){
+      if(res.headersSent||res.destroyed)return;
+      const e=error instanceof ApiError?error:new ApiError(500,'REQUEST_FAILED');
       return json(res,e.status,{error:e.code});
     }
   });

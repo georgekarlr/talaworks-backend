@@ -1,0 +1,61 @@
+import { createPrivateKey, createPublicKey } from 'node:crypto';
+import { compactDecrypt, decodeProtectedHeader } from 'jose';
+import { ApiError } from './gateway.ts';
+import type { OnlineGateway } from './gateway.ts';
+
+export interface CredentialConfig {
+  privateKeyPem: string;
+  keyId: string;
+  challengeSecret: string;
+}
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const algorithm = 'RSA-OAEP-256';
+const encryption = 'A256GCM';
+export const CREDENTIAL_AUDIENCE = 'talaworks:auth:v1';
+
+export function createCredentialService(config: CredentialConfig, gateway: OnlineGateway) {
+  if (!/^[A-Za-z0-9_-]{1,80}$/.test(config.keyId) || !/^[0-9a-f]{64}$/.test(config.challengeSecret)) {
+    throw new Error('Invalid credential key configuration');
+  }
+  const privateKey = createPrivateKey(config.privateKeyPem);
+  if (privateKey.asymmetricKeyType !== 'rsa' || (privateKey.asymmetricKeyDetails?.modulusLength ?? 0) < 3072) {
+    throw new Error('Credential key must be RSA with at least 3072 bits');
+  }
+  const { n, e } = createPublicKey(privateKey).export({ format: 'jwk' });
+  const publicKey = { kty: 'RSA', n, e, alg: algorithm, use: 'enc', kid: config.keyId };
+  async function issue() {
+    const c = await gateway.publicRpc('tw_c2_issue_challenge', { p_proof: config.challengeSecret, p_kid: config.keyId });
+    if (!c || typeof c.challenge !== 'string' || !uuid.test(c.challenge) || !Number.isFinite(Date.parse(c.expiresAt))) {
+      throw new ApiError(503, 'SERVICE_UNAVAILABLE');
+    }
+    return { version: 1, publicKey, challenge: c.challenge, expiresAt: c.expiresAt, audience: CREDENTIAL_AUDIENCE };
+  }
+  async function decrypt(body: Record<string, unknown>, purpose: 'sign-in' | 'register') {
+    if (Object.keys(body).sort().join(',') !== 'encryptedPayload,version' || body.version !== 1 ||
+      typeof body.encryptedPayload !== 'string' || body.encryptedPayload.length > 12000 ||
+      !/^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+){4}$/.test(body.encryptedPayload)) {
+      throw new ApiError(400, 'ENCRYPTED_CREDENTIALS_REQUIRED');
+    }
+    let payload: any;
+    try {
+      const header = decodeProtectedHeader(body.encryptedPayload);
+      if (Object.keys(header).sort().join(',') !== 'alg,enc,kid' ||
+          header.alg !== algorithm || header.enc !== encryption || header.kid !== config.keyId) throw new Error();
+      const result = await compactDecrypt(body.encryptedPayload, privateKey, {
+        keyManagementAlgorithms: [algorithm], contentEncryptionAlgorithms: [encryption],
+      });
+      payload = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(result.plaintext));
+      if (!payload || Object.keys(payload).sort().join(',') !== 'audience,challenge,email,password,purpose' ||
+          payload.audience !== CREDENTIAL_AUDIENCE || payload.purpose !== purpose ||
+          typeof payload.challenge !== 'string' || !uuid.test(payload.challenge) ||
+          typeof payload.email !== 'string' || payload.email.length > 254 || !/^[^\s@]+@[^\s@]+$/.test(payload.email) ||
+          typeof payload.password !== 'string' || payload.password.length < 1 || payload.password.length > 1024) throw new Error();
+    } catch { throw new ApiError(400, 'INVALID_CREDENTIAL_ENVELOPE'); }
+    const consumed = await gateway.publicRpc('tw_c2_consume_challenge', {
+      p_proof: config.challengeSecret, p_id: payload.challenge, p_kid: config.keyId,
+    });
+    if (consumed !== true) throw new ApiError(400, 'INVALID_CREDENTIAL_ENVELOPE');
+    return { email: payload.email as string, password: payload.password as string };
+  }
+  return { issue, decrypt };
+}

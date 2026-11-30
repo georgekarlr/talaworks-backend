@@ -5,7 +5,7 @@ export class ApiError extends Error {
     super(code); this.status = status; this.code = code;
   }
 }
-export interface OnlineConfig { url: string; publishableKey: string; allowedOrigin?: string }
+export interface OnlineConfig { url: string; publishableKey: string; allowedOrigin?: string; credentialConfig?: import('./credentials.ts').CredentialConfig }
 export interface SessionUser { id: string; email: string }
 type Fetch = typeof fetch;
 export function createGateway(config: OnlineConfig, fetcher: Fetch = fetch) {
@@ -56,10 +56,24 @@ export function createGateway(config: OnlineConfig, fetcher: Fetch = fetch) {
       if (!value?.access_token) throw new ApiError(401, 'SIGN_IN_FAILED');
       const user = await verify(value.access_token);
       // No refresh token, no persistence in browser, no private provider metadata.
-      return { accessToken: value.access_token as string, expiresIn: value.expires_in as number, user };
+      const details = await request('/rest/v1/rpc/tw_c2_session', value.access_token, {});
+      if (!details || details.principal?.principalId !== user.id ||
+          details.session?.principalId !== user.id || !Array.isArray(details.identities) || !details.identities.length ||
+          typeof value.expires_in !== 'number' || value.expires_in <= 0) throw new ApiError(503,'SERVICE_UNAVAILABLE');
+      return { accessToken: value.access_token as string, expiresIn: value.expires_in as number, user, principal: details.principal, session: details.session, identities: details.identities };
     },
     async signOut(token: string) { await request('/auth/v1/logout?scope=local', token, {}); },
-    async ready() { return await request('/rest/v1/rpc/tw_online_version', undefined, {}) === '1'; },
+    async ready() { return await request('/rest/v1/rpc/tw_c2_version', undefined, {}) === 'c2.1'; },
+    async publicRpc(name: 'tw_c2_issue_challenge' | 'tw_c2_consume_challenge', input: Record<string, unknown>) {
+      return request('/rest/v1/rpc/' + name, undefined, input);
+    },
+    async register(email: string, password: string) {
+      // Provider email-confirmation policy must be verified before enabling registration.
+      // Do not return provider session/identifiers or distinguish an existing account.
+      try { await request('/auth/v1/signup', undefined, { email, password }); }
+      catch(e) { if (!(e instanceof ApiError) || e.status >= 500 || e.status === 429) throw e; }
+      return { status: 'verification_required' };
+    },
     async rpc(name: string, token: string, input: Record<string, unknown> = {}) {
       return request('/rest/v1/rpc/' + name, token, input);
     },
