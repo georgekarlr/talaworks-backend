@@ -1,3 +1,4 @@
+import {parseDownloadTarget,type DownloadTarget} from './attachment-download.ts';
 import type {TransferClaim,TransferRepository,AttachmentReceipt} from './attachment-transfer.ts';
 import type {ObjectGeneration} from './private-object-store.ts';
 import {MAX_STAGED_BYTES} from './staged-object-verifier.ts';
@@ -53,7 +54,8 @@ export function createTransferRepository(pool:TransferPool,verifyActor:()=>Promi
  async function result(c:TransactionConnection,sql:string,parameters:readonly unknown[]){
   const r=await c.query(sql,parameters);if(r.rows.length!==1)return fail();return r.rows[0].value;
  }
- const repo:TransferRepository&{reserve:(b:ReserveInput)=>Promise<ReservationProjection>}={
+ const repo:TransferRepository&{reserve:(b:ReserveInput)=>Promise<ReservationProjection>;downloadTarget:(attachmentId:string)=>Promise<DownloadTarget>}={
+  downloadTarget:attachmentId=>transaction(true,async c=>parseDownloadTarget(await result(c,'SELECT tw_identity.service_attachment_read_target($1::uuid,$2::uuid) AS value',[submissionId,attachmentId]),submissionId,attachmentId)),
   reserve:b=>transaction(true,async c=>reservation(await result(c,'SELECT tw_identity.service_reserve_attachment($1::uuid,$2::integer,$3::uuid,$4::uuid,$5::bigint,$6::text,$7::text) AS value',[submissionId,b.expectedRevision,b.slotId,b.idempotencyKey,b.bytes,b.mime,b.sha256]),submissionId)),
   claim:(reservationId,revision)=>transaction(true,async c=>claimProjection(await result(c,'SELECT tw_identity.service_claim_attachment($1::uuid,$2::uuid,$3::integer) AS value',[submissionId,reservationId,revision]),reservationId,revision)),
   recordStored:(p:TransferClaim,ref:ObjectGeneration)=>transaction(false,async c=>{await c.query('SELECT tw_identity.record_attachment_stored($1::uuid,$2::uuid,$3::uuid,$4::text)',[p.reservationId,p.attemptId,ref.objectId,ref.generation]);}),

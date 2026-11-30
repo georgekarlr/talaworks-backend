@@ -1,3 +1,4 @@
+import {readCommittedAttachment} from '../storage/attachment-download.ts';
 import type {IncomingMessage,ServerResponse} from 'node:http';
 import {ApiError} from './gateway.ts';
 import {isAttachmentMime} from '../storage/attachment-formats.ts';
@@ -13,6 +14,7 @@ export function reserveInput(b:Record<string,unknown>):ReserveInput{
  return {expectedRevision:b.expectedRevision,slotId:b.slotId,idempotencyKey:b.idempotencyKey,bytes:b.bytes,mime:b.mime,sha256:b.sha256};
 }
 export interface AttachmentService {
+ download?(verify:()=>Promise<VerifiedActor>,submissionId:string,attachmentId:string,res:ServerResponse):Promise<void>;
  reserve(verify:()=>Promise<VerifiedActor>,submissionId:string,b:ReserveInput):Promise<unknown>;
  transfer(verify:()=>Promise<VerifiedActor>,submissionId:string,reservationId:string,req:IncomingMessage,res:ServerResponse):Promise<unknown>;
 }
@@ -23,6 +25,22 @@ export function createAttachmentService(pool:TransferPool,stores:ReadonlyMap<str
  for(const [id,store] of configured)if(store.destinationId!==id)throw new Error('ATTACHMENT_SERVICE_UNAVAILABLE');
  let active=0;const principals=new Set<string>();
  return {
+  async download(verify,submissionId,attachmentId,res){
+   const actor=await verify();
+   if(active>=2||principals.has(actor.principalId))throw new ApiError(429,'TRY_AGAIN_LATER');
+   active++;principals.add(actor.principalId);
+   const c=new AbortController(),timer=setTimeout(()=>c.abort(),30000),onClose=()=>c.abort();
+   res.once('close',onClose);
+   try{
+    const bound=async()=>{const current=await verify();if(current.principalId!==actor.principalId||current.sessionId!==actor.sessionId)throw Error();return current;};
+    const repo=createTransferRepository(pool,bound,submissionId);
+    const result=await readCommittedAttachment(()=>repo.downloadTarget(attachmentId),id=>configured.get(id),c.signal);
+    if(c.signal.aborted)throw Error();
+    res.writeHead(200,{'Content-Type':'application/octet-stream','Content-Length':String(result.bytes.length),'Content-Disposition':'attachment','Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'; sandbox"});
+    res.end(result.bytes);
+   }catch{throw new ApiError(403,'ATTACHMENT_READ_UNAVAILABLE');}
+   finally{clearTimeout(timer);res.off('close',onClose);active--;principals.delete(actor.principalId);}
+  },
   async reserve(verify,submissionId,b){
    try{return await createTransferRepository(pool,verify,submissionId).reserve(b);}
    catch(e){if(e instanceof ApiError)throw e;throw new ApiError(409,'ATTACHMENT_RESERVATION_UNCONFIRMED');}
