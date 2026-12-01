@@ -264,4 +264,7 @@ end $$;
 SQL
   rm -f "$work/pgpass"
   echo "Restricted TLS API and cleanup worker fixture completed; provider absence was synthetic."
+  # Reuse only this cluster and private admin socket for concurrent fixture checks.
+  source scripts/disposable-concurrency.sh
+  run_disposable_concurrency
 fi
