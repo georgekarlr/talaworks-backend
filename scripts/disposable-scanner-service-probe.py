@@ -1,0 +1,81 @@
+"""CI-only ExecStartPre probe. Fixed benign fixtures; never install in production."""
+import hashlib
+import os
+import pathlib
+import subprocess
+import sys
+from unittest.mock import patch
+
+sys.path.insert(0, "/opt/talaworks-scanner")
+from service import scan
+
+PREFIX = "TW_SCANNER_PROBE"
+run = subprocess.run
+stage = "unstarted"
+
+
+def emit(message):
+    print(PREFIX + " " + message, flush=True)
+
+
+def category(raw):
+    # Fixed categories only. Never print raw stderr, contents, credentials or paths.
+    text = raw.lower()
+    if not text:
+        return "none"
+    if b"loopback" in text and b"operation not permitted" in text:
+        return "loopback-denied"
+    if b"namespace" in text and (b"permission denied" in text or b"operation not permitted" in text):
+        return "namespace-denied"
+    if b"mount" in text and (b"permission denied" in text or b"operation not permitted" in text):
+        return "mount-denied"
+    if b"permission denied" in text or b"operation not permitted" in text:
+        return "permission-denied"
+    if b"no such file" in text or b"not found" in text:
+        return "dependency-or-path-unavailable"
+    if b"bwrap:" in text:
+        return "bubblewrap-diagnostic"
+    return "other-diagnostic"
+
+
+def observed_run(argv, **kwargs):
+    global stage
+    stage = "malware" if "/usr/bin/clamscan" in argv else "structure"
+    try:
+        result = run(argv, **kwargs)
+    except subprocess.TimeoutExpired:
+        emit(stage + " timeout")
+        raise
+    except OSError:
+        emit(stage + " process-error")
+        raise
+    errors = kwargs["stderr"]
+    errors.seek(0)
+    diagnostic = category(errors.read(512))
+    errors.seek(0)
+    emit(stage + " exit=" + str(result.returncode) + " diagnostic=" + diagnostic)
+    return result
+
+
+def main():
+    assert os.geteuid() != 0
+    status = pathlib.Path("/proc/self/status").read_text()
+    assert "NoNewPrivs:\t1" in status
+    emit("non-root and NoNewPrivileges confirmed")
+    for label, data, mime in (
+        ("invalid-text", b"<invalid text>", "text/plain"),
+        ("benign-text", b"TalaWorks disposable scanner integration sample\n", "text/plain"),
+    ):
+        global stage
+        stage = "before-subprocess"
+        emit(label + " begin")
+        with patch("service.subprocess.run", side_effect=observed_run):
+            verdict = scan(data, mime, hashlib.sha256(data).hexdigest())
+        outcome = verdict.get("status")
+        assert outcome in ("unknown", "rejected", "clean")
+        emit(label + " verdict=" + outcome + " last-stage=" + stage)
+    # Diagnostic only: actual unchanged HTTP integration remains the acceptance gate.
+
+
+if __name__ == "__main__":
+    main()
