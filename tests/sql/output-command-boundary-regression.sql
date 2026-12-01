@@ -116,6 +116,23 @@ begin
  if jsonb_array_length(tw_identity.released_output_list(s)->'items')<>1 then raise exception 'Closed approval lost output';end if;
  begin perform tw_identity.request_output_cleanup(d,r,2);raise exception 'Released output cleanup accepted';exception when insufficient_privilege then null;end;
  if tw_identity.destination_charged_bytes(dst)<>400 then raise exception 'Released output lost charge';end if;
+ -- Registry availability is advisory, while private read targets require exact
+ -- current manifest and actor scope. A wrong binding must not route elsewhere.
+ perform set_config('request.jwt.claims',applicant_claim,true);
+ perform set_config('tw.runtime_destinations',jsonb_build_array(jsonb_build_object('destinationId',dst,'mode','talaworks_managed','fingerprint',repeat('f',64)))::text,true);
+ begin perform tw_identity.service_output_read_target(s,att);raise exception 'Wrong manifest exposed target';exception when insufficient_privilege then null;end;
+ perform set_config('tw.runtime_destinations',jsonb_build_array(jsonb_build_object('destinationId',dst,'mode','talaworks_managed','fingerprint',repeat('a',64)))::text,true);
+ perform set_config('request.jwt.claims',owner_claim,true);
+ perform public.tw_c2_revoke_member(org,'00000000-0000-4000-8000-000000000003');
+ perform set_config('request.jwt.claims',manager_claim,true);
+ begin perform tw_identity.released_output_list(s);raise exception 'Revoked staff read output list';exception when insufficient_privilege then null;end;
+ begin perform tw_identity.service_output_read_target(s,att);raise exception 'Revoked staff read output target';exception when insufficient_privilege then null;end;
+ perform set_config('request.jwt.claims',applicant_claim,true);
+ if jsonb_array_length(tw_identity.released_output_list(s)->'items')<>1 then raise exception 'Staff revocation removed applicant access';end if;
+ update tw_identity.data_intake_gate set approval_output_downloads_enabled=false where singleton;
+ begin perform tw_identity.released_output_list(s);raise exception 'Disabled output download gate bypassed';exception when insufficient_privilege then null;end;
+ begin perform tw_identity.service_output_read_target(s,att);raise exception 'Disabled output read gate bypassed';exception when insufficient_privilege then null;end;
+
 end $$;
 
 rollback;
