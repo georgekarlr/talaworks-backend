@@ -1,43 +1,82 @@
 import {transferTransaction} from './transfer-transaction.ts';
 import {claimProjection,receipt} from './transfer-projections.ts';
+import {isAttachmentMime} from './attachment-formats.ts';
+import {MAX_STAGED_BYTES} from './staged-object-verifier.ts';
 import type {TransferClaim,AttachmentReceipt,TransferRepository} from './attachment-transfer.ts';
-import type {TransferPool,TransactionConnection,VerifiedActor} from './transfer-repository.ts';
+import type {TransferPool,TransactionConnection,VerifiedActor,ReserveInput} from './transfer-repository.ts';
 import type {RuntimeDestination} from './destination-manifest.ts';
 export type OutputReceipt=AttachmentReceipt&{draftId:string};
+export type OutputReservation={reservationId:string;submissionId:string;draftId:string;slotId:string;bytes:number;mime:ReserveInput['mime'];expiresAt:number};
+export type OutputTransferRepository=TransferRepository<OutputReceipt>&{reserve(input:ReserveInput):Promise<OutputReservation>};
 const id=(x:unknown):x is string=>typeof x==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(x);
+const integer=(x:unknown,min:number,max:number):x is number=>typeof x==='number'&&Number.isSafeInteger(x)&&x>=min&&x<=max;
+const generationValid=(x:unknown):x is string=>typeof x==='string'&&/^[A-Za-z0-9._-]{1,512}$/.test(x);
 const fail=():never=>{throw Error('OUTPUT_TRANSFER_UNAVAILABLE');};
-// Not wired to HTTP or granted database access. A separate output cleanup/release
-// lifecycle is required before this can be used for real transfers.
-export function createOutputTransferRepository(pool:TransferPool,verify:()=>Promise<VerifiedActor>,submissionId:string,draftId:string,manifest:readonly RuntimeDestination[]):TransferRepository<OutputReceipt>{
+// Internal candidate only. No HTTP registration or database service grants.
+// One repository instance per transfer attempt. A new attempt must be authorized
+// by the database, not automatically retried after an uncertain write.
+export function createOutputTransferRepository(pool:TransferPool,verify:()=>Promise<VerifiedActor>,submissionId:string,draftId:string,manifest:readonly RuntimeDestination[]):OutputTransferRepository{
  if(!id(submissionId)||!id(draftId)||manifest.length===0)return fail();
  const bound=manifest.map(v=>({...v}));
- const tx=<T>(actor:boolean,work:(c:TransactionConnection)=>Promise<T>)=>transferTransaction(pool,verify,actor,work,bound);
+ let actor:VerifiedActor|undefined;
+ const boundVerify=async()=>{
+  const current=await verify();
+  if(!current||!id(current.principalId)||!id(current.sessionId))return fail();
+  if(actor&&(actor.principalId!==current.principalId||actor.sessionId!==current.sessionId))return fail();
+  actor={principalId:current.principalId,sessionId:current.sessionId};
+  return actor;
+ };
+ const tx=<T>(requireActor:boolean,work:(c:TransactionConnection)=>Promise<T>)=>transferTransaction(pool,boundVerify,requireActor,work,bound);
  async function row(c:TransactionConnection,sql:string,args:readonly unknown[]){
   const r=await c.query(sql,args);const v=r.rows[0]?.value;
   if(r.rows.length!==1||!v||typeof v!=='object'||Array.isArray(v))return fail();
   return v as Record<string,unknown>;
  }
- // Pin the scope and slot from the trusted claim; no browser-supplied evidence.
  let claimed:{claim:TransferClaim;slotId:string}|undefined;
+ let claimStarted=false,recording=false,storedGeneration:string|undefined,markerConfirmed=false,commitStarted=false;
  return {
-  claim:(res,rev)=>tx(true,async c=>{
-   if(!id(res)||claimed)return fail();
-   const v=await row(c,'SELECT tw_identity.claim_output_attachment($1::uuid,$2::uuid,$3::integer) AS value',[draftId,res,rev]);
-   const p=claimProjection(v,res,rev);
-   if(v.draftId!==draftId||!id(v.slotId)||!bound.some(x=>x.destinationId===p.destinationId))return fail();
-   claimed={claim:p,slotId:v.slotId};
-   return p;
-  }),
-  recordStored:(p,ref)=>tx(false,async c=>{
-   if(!claimed||p!==claimed.claim||ref.objectId!==p.objectId||typeof ref.generation!=='string'||!/^[A-Za-z0-9._-]{1,512}$/.test(ref.generation))return fail();
-   await c.query('SELECT tw_identity.record_output_stored($1::uuid,$2::uuid,$3::uuid,$4::text)',[p.reservationId,p.attemptId,ref.objectId,ref.generation]);
-  }),
-  commitVerified:(p,ref,e)=>tx(true,async c=>{
-   if(!claimed||p!==claimed.claim||ref.objectId!==p.objectId||e.objectId!==p.objectId||e.bytes!==p.expectedBytes||e.sha256!==p.expectedSha256||e.mime!==p.expectedMime)return fail();
-   const v=await row(c,'SELECT tw_identity.commit_verified_output($1::uuid,$2::uuid,$3::uuid,$4::integer,$5::uuid,$6::text,$7::bigint,$8::text,$9::text) AS value',[draftId,p.reservationId,p.attemptId,p.draftRevision,ref.objectId,ref.generation,e.bytes,e.sha256,e.mime]);
-   const result=receipt(v,submissionId,p.draftRevision);
-   if(v.draftId!==draftId||result.slotId!==claimed.slotId||result.bytes!==p.expectedBytes||result.mime!==p.expectedMime)return fail();
-   return {...result,draftId};
-  })
+  async reserve(b){
+   if(!b||!integer(b.expectedRevision,1,2147483646)||!id(b.slotId)||!id(b.idempotencyKey)||!integer(b.bytes,1,MAX_STAGED_BYTES)||!isAttachmentMime(b.mime)||typeof b.sha256!=='string'||!/^[a-f0-9]{64}$/.test(b.sha256)||Object.keys(b).sort().join(',')!=='bytes,expectedRevision,idempotencyKey,mime,sha256,slotId')return fail();
+   const input={...b};
+   return tx(true,async c=>{
+    const v=await row(c,'SELECT tw_identity.reserve_output_attachment($1::uuid,$2::integer,$3::uuid,$4::uuid,$5::bigint,$6::text,$7::text) AS value',[draftId,input.expectedRevision,input.slotId,input.idempotencyKey,input.bytes,input.mime,input.sha256]);
+    if(!id(v.reservationId)||v.submissionId!==submissionId||v.draftId!==draftId||v.slotId!==input.slotId||v.bytes!==input.bytes||v.mime!==input.mime||!integer(v.expiresAt,1,Number.MAX_SAFE_INTEGER)||Object.keys(v).sort().join(',')!=='bytes,draftId,expiresAt,mime,reservationId,slotId,submissionId')return fail();
+    return {reservationId:v.reservationId,submissionId,draftId,slotId:input.slotId,bytes:input.bytes,mime:input.mime,expiresAt:v.expiresAt};
+   });
+  },
+  async claim(res,rev){
+   if(!id(res)||!integer(rev,1,2147483646)||claimStarted)return fail();
+   claimStarted=true;
+   const result=await tx(true,async c=>{
+    const v=await row(c,'SELECT tw_identity.claim_output_attachment($1::uuid,$2::uuid,$3::integer) AS value',[draftId,res,rev]);
+    const p=claimProjection(v,res,rev);
+    if(v.submissionId!==submissionId||v.draftId!==draftId||!id(v.slotId)||!bound.some(x=>x.destinationId===p.destinationId))return fail();
+    Object.freeze(p.allowedMimeTypes);Object.freeze(p);
+    return {claim:p,slotId:v.slotId};
+   });
+   // Do not expose a usable claim until the database commit is acknowledged.
+   claimed=result;
+   return result.claim;
+  },
+  async recordStored(p,ref){
+   if(!claimed||p!==claimed.claim||recording||commitStarted||ref.objectId!==p.objectId||!generationValid(ref.generation)||storedGeneration!==undefined&&storedGeneration!==ref.generation)return fail();
+   // Pin the first known generation even if recording its marker is uncertain.
+   const generation=ref.generation;storedGeneration=generation;recording=true;
+   try{
+    await tx(false,async c=>{await c.query('SELECT tw_identity.record_output_stored($1::uuid,$2::uuid,$3::uuid,$4::text)',[p.reservationId,p.attemptId,p.objectId,generation]);});
+    markerConfirmed=true;
+   }finally{recording=false;}
+  },
+  async commitVerified(p,ref,e){
+   if(!claimed||p!==claimed.claim||recording||commitStarted||!markerConfirmed||!generationValid(ref.generation)||ref.generation!==storedGeneration||ref.objectId!==p.objectId||e.objectId!==p.objectId||e.bytes!==p.expectedBytes||e.sha256!==p.expectedSha256||e.mime!==p.expectedMime)return fail();
+   const generation=ref.generation;commitStarted=true;
+   const expectedSlot=claimed.slotId;
+   return tx(true,async c=>{
+    const v=await row(c,'SELECT tw_identity.commit_verified_output($1::uuid,$2::uuid,$3::uuid,$4::integer,$5::uuid,$6::text,$7::bigint,$8::text,$9::text) AS value',[draftId,p.reservationId,p.attemptId,p.draftRevision,p.objectId,generation,p.expectedBytes,p.expectedSha256,p.expectedMime]);
+    const result=receipt(v,submissionId,p.draftRevision);
+    if(v.draftId!==draftId||result.slotId!==expectedSlot||result.bytes!==p.expectedBytes||result.mime!==p.expectedMime)return fail();
+    return {...result,draftId};
+   });
+  }
  };
 }
