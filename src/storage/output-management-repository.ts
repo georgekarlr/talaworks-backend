@@ -1,3 +1,4 @@
+import {isAttachmentMime} from './attachment-formats.ts';
 import {transferTransaction} from './transfer-transaction.ts';
 import type {TransferPool,VerifiedActor} from './transfer-repository.ts';
 import type {RuntimeDestination} from './destination-manifest.ts';
@@ -24,8 +25,13 @@ export function createOutputManagementRepository(pool:TransferPool,verify:()=>Pr
   const p=v as Record<string,unknown>;
   if(Object.keys(p).sort().join(',')!=='allowedCommands,caseRevision,draftId,items,policy,released,revision,slots,submissionId'||p.submissionId!==submissionId||!rev(p.caseRevision)||!(p.draftId===null||id(p.draftId))||!(p.revision===null||rev(p.revision))||(p.draftId===null)!==(p.revision===null)||!['status_only','optional_files','required_files'].includes(String(p.policy))||!Array.isArray(p.slots)||p.slots.length>5||!Array.isArray(p.items)||p.items.length>15||typeof p.released!=='boolean'||!Array.isArray(p.allowedCommands)||p.allowedCommands.length>4)return fail();
   // Allow only explicit DTO keys; do not relay arbitrary nested storage fields.
-  for(const s of p.slots)if(!s||typeof s!=='object'||Object.keys(s).sort().join(',')!=='allowedMimeTypes,label,maxBytes,maxFiles,minFiles,slotId')return fail();
-  for(const i of p.items)if(!i||typeof i!=='object'||Object.keys(i).sort().join(',')!=='bytes,canRemove,mime,reservationId,slotId,status')return fail();
+  const unique=(xs:string[])=>new Set(xs).size===xs.length;
+  const count=(x:unknown,min:number,max:number)=>typeof x==='number'&&Number.isInteger(x)&&x>=min&&x<=max;
+  for(const s of p.slots)if(!s||typeof s!=='object'||Object.keys(s).sort().join(',')!=='allowedMimeTypes,label,maxBytes,maxFiles,minFiles,slotId'||!id(s.slotId)||typeof s.label!=='string'||!s.label.trim()||s.label.length>80||!count(s.minFiles,0,3)||!count(s.maxFiles,1,3)||s.minFiles>s.maxFiles||!count(s.maxBytes,1,10485760)||!Array.isArray(s.allowedMimeTypes)||!s.allowedMimeTypes.length||s.allowedMimeTypes.length>9||!s.allowedMimeTypes.every(isAttachmentMime)||!unique(s.allowedMimeTypes))return fail();
+  for(const i of p.items)if(!i||typeof i!=='object'||Object.keys(i).sort().join(',')!=='bytes,canRemove,mime,reservationId,slotId,status'||!id(i.reservationId)||!id(i.slotId)||!count(i.bytes,1,10485760)||!isAttachmentMime(i.mime)||typeof i.canRemove!=='boolean'||!['reserved','expired','unconfirmed','committed','removal_pending'].includes(i.status)||i.status==='removal_pending'&&i.canRemove||!p.slots.some(s=>s.slotId===i.slotId&&i.bytes<=s.maxBytes&&s.allowedMimeTypes.includes(i.mime)))return fail();
+  if(!unique(p.slots.map(s=>s.slotId))||!unique(p.items.map(i=>i.reservationId))||!unique(p.allowedCommands)||p.slots.some(s=>p.items.filter(i=>i.slotId===s.slotId).length>s.maxFiles))return fail();
+  const ready=p.items.every(i=>i.status==='committed')&&p.slots.every(s=>p.items.filter(i=>i.slotId===s.slotId).length>=s.minFiles);
+  if(p.policy==='status_only'&&(p.draftId!==null||p.released||p.slots.length||p.items.length||p.allowedCommands.length)||p.policy!=='status_only'&&!p.slots.length||p.draftId===null&&(p.items.length||p.released||p.allowedCommands.some(c=>c!=='create'))||p.draftId!==null&&p.allowedCommands.includes('create')||p.allowedCommands.includes('take_over')&&p.items.length||p.allowedCommands.includes('approve_release')&&!ready||p.released&&(!ready||p.allowedCommands.length||p.items.some(i=>i.canRemove)))return fail();
   if(p.allowedCommands.some(c=>!['create','reserve','take_over','approve_release'].includes(c)))return fail();
   return p;
  }

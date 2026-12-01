@@ -78,3 +78,5 @@ D2.15 follow-up adds output cleanup repository mock tests and synthetic release-
 D2.16: append output visibility candidate and boundary fixture to disposable SQL sequence. Check applicant ownership, granted/revoked staff, approved vs rejected/unreleased/closed-approved, mismatched output/destination, release linkage, metadata-only list and verified readback; run released-output-repository tests locally. SQL remains unexecuted; no grants or live output access.
 
 D2.17: private output command bridge and disabled-by-default management/list/download routes. No output transfer or worker grants; verify command scope/confirmation, shared download concurrency, revoked actor and unchanged target, then positive isolated SQL/TLS/provider checks before operational grants. Never turn on flags to bypass missing grants.
+
+D2.17 follow-up: legacy staff detail explicitly denies missing group roles and suppresses approve for file-output policy until the atomic release transaction creates its release row. Test both old status-only approval and new approved release path. Strict nested output DTO validation and focused mock command tests added.
