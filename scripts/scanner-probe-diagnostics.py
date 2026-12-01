@@ -52,3 +52,29 @@ def classify_mount(raw):
     target = next(iter(targets)) if len(targets) == 1 else "ambiguous" if targets else "unspecified"
     errno = "eacces" if b"permission denied" in text else "eperm"
     return operation, target, errno
+
+
+def classify_engine(raw):
+    """Report only finite engine dependency categories, never raw messages."""
+    text = raw[:512].lower()
+    if not text:
+        return "none"
+    if b"error while loading shared libraries" in text:
+        return "shared-library"
+    if b"unrecognized option" in text or b"unknown option" in text or b"can't parse command line" in text:
+        return "command-line"
+    if b"/proc/" in text or b"/proc:" in text:
+        return "process-filesystem"
+    if b"/etc/ssl" in text or b"certificate" in text or b"ca bundle" in text:
+        return "certificate-data"
+    if b"/var/lib/clamav" in text or b"cl_load" in text or b"loaddb" in text or b"database" in text:
+        return "signature-database"
+    if b"/work/input" in text:
+        return "fixture-input"
+    if b"/tmp/" in text or b"tempdir" in text:
+        return "temporary-storage"
+    if b"getpwuid" in text or b"getpwnam" in text or b"/etc/passwd" in text:
+        return "account-metadata"
+    if b"no such file" in text or b"not found" in text:
+        return "other-missing-dependency"
+    return "other-engine-diagnostic"
