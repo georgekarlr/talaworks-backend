@@ -81,15 +81,18 @@ sql_sequence=(
   docs/sql/d2-output-command-candidate.sql
   tests/sql/output-command-boundary-regression.sql
 )
-if [[ $# -gt 1 || ($# -eq 1 && "$1" != "--check-only") ]]; then
-  echo "Usage: bash scripts/test-disposable-postgres.sh [--check-only]" >&2
+if [[ $# -gt 1 || ($# -eq 1 && "$1" != "--check-only" && "$1" != "--tls") ]]; then
+  echo "Usage: bash scripts/test-disposable-postgres.sh [--check-only|--tls]" >&2
   exit 2
 fi
-check_sql_delimiters "${sql_sequence[@]}"
-if [[ $# -eq 1 ]]; then
+check_sql_delimiters "${sql_sequence[@]}" tests/sql/restricted-tls-fixture.sql
+if [[ "${1:-}" == "--check-only" ]]; then
   echo "Static delimiter check passed; SQL has NOT been executed."
   exit 0
 fi
+tls=false
+if [[ "${1:-}" == "--tls" ]]; then tls=true; fi
+if $tls; then command -v openssl >/dev/null || { echo "Missing openssl" >&2; exit 2; }; fi
 for cmd in initdb pg_ctl psql; do
   command -v "$cmd" >/dev/null || { echo "Missing local PostgreSQL tool: $cmd" >&2; exit 2; }
 done
@@ -112,7 +115,28 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 pg initdb -D "$work/data" -U fixture --auth-local=trust --auth-host=reject --no-locale --encoding=UTF8
-pg pg_ctl -D "$work/data" -l "$work/server.log" -o "-h '' -k '$work/socket' -p 55432" -w start
+if $tls; then
+  # Dedicated ephemeral certificate, local bind only, no external DB or secrets.
+  pg openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost \
+    -addext 'subjectAltName=DNS:localhost,IP:127.0.0.1' \
+    -keyout "$work/data/server.key" -out "$work/data/server.crt" 2>/dev/null
+  chmod 600 "$work/data/server.key"
+  cp "$work/data/server.crt" "$work/root.crt"
+  cat >> "$work/data/pg_hba.conf" <<'HBA'
+# Specific test logins only; non-TLS is permitted solely to test fail-closed SQL.
+HBA
+  # Replace initdb's host reject rules; keep the private Unix socket admin path.
+  cat > "$work/data/pg_hba.conf" <<'HBA'
+local all fixture trust
+hostssl postgres tw_attachment_api_login,tw_attachment_cleanup_login 127.0.0.1/32 scram-sha-256
+hostnossl postgres tw_attachment_api_login,tw_attachment_cleanup_login 127.0.0.1/32 scram-sha-256
+host all all 0.0.0.0/0 reject
+host all all ::/0 reject
+HBA
+  pg pg_ctl -D "$work/data" -l "$work/server.log" -o "-h 127.0.0.1 -k '$work/socket' -p 55432 -c ssl=on" -w start
+else
+  pg pg_ctl -D "$work/data" -l "$work/server.log" -o "-h '' -k '$work/socket' -p 55432" -w start
+fi
 run() {
   printf '\n== %s ==\n' "$1"
   pg psql -X -v ON_ERROR_STOP=1 -h "$work/socket" -p 55432 -U fixture -d postgres -f "$1"
@@ -121,3 +145,82 @@ for file in "${sql_sequence[@]}"; do
   run "$file"
 done
 echo "Disposable SQL sequence completed; provider and concurrency verification remain separate."
+
+if $tls; then
+  run tests/sql/restricted-tls-fixture.sql
+  # Ephemeral generated passwords are kept out of command arguments and CI logs.
+  api_secret="$(pg openssl rand -hex 32)"
+  cleanup_secret="$(pg openssl rand -hex 32)"
+  admin() { pg psql -X -q -v ON_ERROR_STOP=1 -h "$work/socket" -p 55432 -U fixture -d postgres "$@"; }
+  printf "SET password_encryption='scram-sha-256'; ALTER ROLE tw_attachment_api_login PASSWORD '%s'; ALTER ROLE tw_attachment_cleanup_login PASSWORD '%s';\n" "$api_secret" "$cleanup_secret" | admin
+  client() {
+    local login="$1" secret="$2" sslmode="$3"
+    pg env PGPASSWORD="$secret" PGSSLMODE="$sslmode" PGSSLROOTCERT="$work/root.crt" PGCONNECT_TIMEOUT=5 \
+      psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 55432 -U "$login" -d postgres
+  }
+  api() { client tw_attachment_api_login "$api_secret" "$1"; }
+  worker() { client tw_attachment_cleanup_login "$cleanup_secret" "$1"; }
+  echo "== Restricted TLS API binding and privilege checks =="
+  api verify-full <<'SQL'
+begin;
+set local role tw_attachment_service;
+do $$
+declare m jsonb:=jsonb_build_array(jsonb_build_object('destinationId','60000000-0000-4000-8000-000000000001','mode','talaworks_managed','fingerprint',repeat('a',64)));
+begin
+ if not tw_identity.attachment_bind_runtime(m) then raise exception 'Valid restricted TLS API manifest denied';end if;
+ if not tw_identity.attachment_runtime_preflight(array['60000000-0000-4000-8000-000000000001'::uuid]) then raise exception 'Bound manifest preflight denied';end if;
+ if tw_identity.attachment_bind_runtime(m||m) then raise exception 'Duplicate destination accepted';end if;
+ if coalesce(nullif(current_setting('tw.runtime_destinations',true),''),'[]')::jsonb <> '[]'::jsonb then raise exception 'Failed bind retained manifest';end if;
+ if tw_identity.attachment_bind_runtime(jsonb_set(m,'{0,fingerprint}',to_jsonb(repeat('b',64)))) then raise exception 'Wrong physical binding accepted';end if;
+ if not tw_identity.attachment_bind_runtime(m) then raise exception 'Rebinding failed';end if;
+ begin perform 1 from tw_identity.attachment_destinations;raise exception 'Direct private table read accepted';exception when insufficient_privilege then null;end;
+ begin perform tw_identity.bound_storage_cleanup_target('90000000-0000-4000-8000-000000000001','60000000-0000-4000-8000-000000000001',repeat('a',64),'talaworks_managed');raise exception 'API cleanup call accepted';exception when insufficient_privilege then null;end;
+end $$;
+commit;
+do $$begin
+ if coalesce(nullif(current_setting('tw.runtime_destinations',true),''),'[]')::jsonb <> '[]'::jsonb then raise exception 'Manifest leaked after commit';end if;
+end $$;
+SQL
+  api disable <<'SQL'
+begin;
+set local role tw_attachment_service;
+do $$begin
+ if tw_identity.attachment_bind_runtime(jsonb_build_array(jsonb_build_object('destinationId','60000000-0000-4000-8000-000000000001','mode','talaworks_managed','fingerprint',repeat('a',64)))) then raise exception 'Plaintext API accepted';end if;
+end $$;
+rollback;
+SQL
+  echo "== Restricted TLS cleanup worker checks =="
+  worker verify-full <<'SQL'
+begin;
+set local role tw_attachment_cleanup;
+do $$
+declare r uuid:='90000000-0000-4000-8000-000000000001';d uuid:='60000000-0000-4000-8000-000000000001';t jsonb;
+begin
+ t:=tw_identity.bound_storage_cleanup_target(r,d,repeat('a',64),'talaworks_managed');
+ if t->>'generation' is distinct from 'fixture-generation' or t->>'reservationId' is distinct from r::text then raise exception 'Wrong worker target';end if;
+ begin perform tw_identity.bound_storage_cleanup_target(r,d,repeat('b',64),'talaworks_managed');raise exception 'Wrong worker binding accepted';exception when insufficient_privilege then null;end;
+ begin perform tw_identity.finish_bound_storage_cleanup(r,(t->>'cleanupKey')::uuid,(t->>'objectId')::uuid,'wrong-generation',d,repeat('a',64),'talaworks_managed');raise exception 'Wrong cleanup evidence accepted';exception when insufficient_privilege then null;end;
+ begin perform 1 from tw_identity.attachment_reservations;raise exception 'Worker private table read accepted';exception when insufficient_privilege then null;end;
+ begin perform tw_identity.attachment_bind_runtime('[]');raise exception 'Worker API bind accepted';exception when insufficient_privilege then null;end;
+ -- Synthetic verified absence only: no provider interaction.
+ perform tw_identity.finish_bound_storage_cleanup(r,(t->>'cleanupKey')::uuid,(t->>'objectId')::uuid,t->>'generation',d,repeat('a',64),'talaworks_managed');
+end $$;
+commit;
+SQL
+  worker disable <<'SQL'
+begin;
+set local role tw_attachment_cleanup;
+do $$begin
+ begin perform tw_identity.bound_storage_cleanup_target('90000000-0000-4000-8000-000000000001','60000000-0000-4000-8000-000000000001',repeat('a',64),'talaworks_managed');raise exception 'Plaintext worker accepted';exception when insufficient_privilege then null;end;
+end $$;
+rollback;
+SQL
+  admin <<'SQL'
+do $$begin
+ if not exists(select 1 from tw_identity.attachment_reservations where id='90000000-0000-4000-8000-000000000001' and released_at is not null and release_reason='verified_absent') then raise exception 'Worker completion missing';end if;
+ if tw_identity.destination_charged_bytes('60000000-0000-4000-8000-000000000001')<>0 then raise exception 'Verified absence did not release capacity';end if;
+end $$;
+SQL
+  unset api_secret cleanup_secret
+  echo "Restricted TLS API and cleanup worker fixture completed; provider absence was synthetic."
+fi
