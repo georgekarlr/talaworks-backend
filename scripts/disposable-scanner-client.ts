@@ -1,0 +1,24 @@
+// CI-only loopback integration; no real files, malware samples, or production credentials.
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {createHash} from 'node:crypto';
+import {createLocalContentScanner} from '../src/storage/content-scanner-client.ts';
+const token=readFileSync(process.argv[2]??'','utf8').trim();
+assert.match(token,/^[a-f0-9]{64}$/);
+const port=3322;
+const data=Buffer.from('TalaWorks disposable scanner integration sample\n','utf8');
+const signal=()=>AbortSignal.timeout(30000);
+const client=createLocalContentScanner({port,token});
+const badClient=createLocalContentScanner({port,token:'0'.repeat(64)});
+assert.deepEqual(await badClient.scan(data,'text/plain',signal()),{status:'unknown'});
+const digest=createHash('sha256').update(data).digest('hex');
+const raw=await fetch('http://127.0.0.1:3322/v1/scan',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/octet-stream','X-Expected-Mime':'text/plain','X-Content-Sha256':digest==='0'.repeat(64)?'1'.repeat(64):'0'.repeat(64)},body:data,signal:signal(),redirect:'error'});
+assert.equal(raw.status,200);
+const badDigest=await raw.json();assert.equal(badDigest.status,'unknown');
+assert.equal(badDigest.sha256,digest);
+assert.equal(badDigest.bytes,data.length);
+assert.deepEqual(await client.scan(Buffer.from('<invalid text>'),'text/plain',signal()),{status:'rejected'});
+assert.deepEqual(await client.scan(data,'application/pdf',signal()),{status:'rejected'});
+const result=await client.scan(data,'text/plain',signal());
+assert.deepEqual(result,{status:'clean',mime:'text/plain'});
+console.log('Real scanner HTTP/Node integration: authentication, digest, structure rejection and actual clean ClamAV verdict passed.');
