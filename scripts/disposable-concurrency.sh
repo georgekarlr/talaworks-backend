@@ -18,9 +18,9 @@ disposable_race() (
   first_pid=$!
   printf '%s\n' 'begin;' "set local application_name='tw-race-first';" \
     "set local statement_timeout='15s';" "set local idle_in_transaction_session_timeout='20s';" \
-    "$first" >&"$fd"
+    "$first" '\echo TW_RACE_READY' >&"$fd"
   for ((i=0;i<100;i++)); do
-    if [[ "$(admin -Atc "select count(*) from pg_stat_activity where application_name='tw-race-first' and state='idle in transaction'")" == 1 ]]; then
+    if grep -Fxq TW_RACE_READY "$dir/first.log" && [[ "$(admin -Atc "select count(*) from pg_stat_activity where application_name='tw-race-first' and state='idle in transaction'")" == 1 ]]; then
       ready=true; break
     fi
     if ! kill -0 "$first_pid" 2>/dev/null; then break; fi
@@ -29,7 +29,7 @@ disposable_race() (
   if ! $ready; then cat "$dir/first.log" >&2; echo "$label: first transaction not ready" >&2; exit 1; fi
   {
     printf '%s\n' '\set VERBOSITY verbose' 'begin;' "set local application_name='tw-race-second';" \
-      "set local statement_timeout='15s';" "$second" 'commit;'
+      "set local statement_timeout='15s';" "$second" '\echo TW_RACE_READY' 'commit;'
   } | admin -At >"$dir/second.log" 2>&1 &
   second_pid=$!
   for ((i=0;i<100;i++)); do
@@ -88,14 +88,18 @@ SQL
   disposable_race output-first "$reserve_output" \
     "$applicant $manifest select tw_identity.service_reserve_attachment('$draft',2,'$slot','92000000-0000-4000-8000-000000000003',500,'application/pdf',repeat('c',64));" \
     40001 "Storage capacity exceeded"
-  disposable_race applicant-first "$reserve_app" \
+  # The replay pair starts with a fresh key, not a previously committed row.
+  disposable_race same-key "$reserve_app" "$reserve_app" success ""
+  # Give exactly one more byte of fixture capacity to exercise the opposite order.
+  admin -c "update tw_identity.attachment_destinations set quota_bytes=1025 where id='$dst'"
+  disposable_race applicant-first \
+    "$applicant $manifest select tw_identity.service_reserve_attachment('$draft',2,'$slot','92000000-0000-4000-8000-000000000005',1,'application/pdf',repeat('c',64))->>'reservationId';" \
     "$owner $manifest select tw_identity.reserve_output_attachment('$outdraft',1,'$outslot','92000000-0000-4000-8000-000000000004',1,'application/pdf',repeat('b',64));" \
     40001 "Output capacity exceeded"
-  disposable_race same-key "$reserve_app" "$reserve_app" success ""
   admin <<'SQL'
 do $$begin
- if tw_identity.destination_charged_bytes('60000000-0000-4000-8000-000000000001')<>1024
- or (select count(*) from tw_identity.attachment_reservations where released_at is null)<>1
+ if tw_identity.destination_charged_bytes('60000000-0000-4000-8000-000000000001')<>1025
+ or (select count(*) from tw_identity.attachment_reservations where released_at is null)<>2
  or (select count(*) from tw_identity.approval_output_reservations where released_at is null)<>1 then raise exception 'Concurrent quota or replay invariant failed';end if;
 end $$;
 SQL
@@ -120,7 +124,7 @@ do $$declare s uuid:='80000000-0000-4000-8000-000000000002';begin
  or (select count(*) from tw_identity.data_case_events where submission_id=s and state='approved')<>1
  or (select revision from tw_identity.data_submissions where id=s)<>2
  or not exists(select 1 from tw_identity.data_case_workflow where submission_id=s and state='approved' and decision='approved')
- or tw_identity.destination_charged_bytes('60000000-0000-4000-8000-000000000001')<>1024 then raise exception 'Concurrent approval or charge invariant failed';end if;
+ or tw_identity.destination_charged_bytes('60000000-0000-4000-8000-000000000001')<>1025 then raise exception 'Concurrent approval or charge invariant failed';end if;
 end $$;
 SQL
   echo "Disposable concurrency completed: five overlapping transaction scenarios."
