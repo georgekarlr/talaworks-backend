@@ -31,7 +31,7 @@ sudo systemd-analyze verify talaworks-scanner.service
 # Probe benign data under the dedicated UID before fetching signatures.
 echo "== Bubblewrap structural parser and isolation probe =="
 sudo -u talaworks-scanner /usr/bin/python3 -I - <<'PY'
-import pathlib, sys, tempfile
+import os, pathlib, sys, tempfile
 sys.path.insert(0, "/opt/talaworks-scanner")
 from service import sandbox
 with tempfile.TemporaryDirectory(prefix="tw-probe-") as directory:
@@ -44,17 +44,25 @@ with tempfile.TemporaryDirectory(prefix="tw-probe-") as directory:
         "import os; from pathlib import Path; assert Path('/work/input').read_bytes(); "
         "assert not Path('/etc/talaworks/scanner-token').exists(); "
         "assert not Path('/root').exists(); assert not Path('/home').exists(); "
-        "assert 'CREDENTIALS_DIRECTORY' not in os.environ; assert os.stat('/proc/self/ns/net'); print('isolated')"], 8)
+        "assert 'CREDENTIALS_DIRECTORY' not in os.environ; "
+        "assert os.stat('/proc/self/ns/net').st_ino != " + str(os.stat('/proc/self/ns/net').st_ino) + "; print('isolated')"], 8)
     assert code == 0 and out.strip() == "isolated", "sandbox isolation probe failed"
 print("Actual bubblewrap structural parser and host/credential isolation probe passed.")
 PY
 # Use official freshclam only; no unofficial or synthetic signature substitute.
 echo "== Official ClamAV signature refresh =="
 sudo systemctl stop clamav-freshclam.service
-sudo timeout 150s /usr/bin/freshclam --stdout --no-warnings
+sudo timeout 150s /usr/bin/freshclam --stdout
 # Readiness is an actual HTTP connection to the shipped systemd service.
 sudo systemctl start talaworks-scanner.service
 sudo systemctl is-active --quiet talaworks-scanner.service
+# Wait only for a bounded unauthenticated loopback response, not a clean verdict.
+ready=false
+for i in {1..30}; do
+  if [[ "$(curl -s --max-time 1 -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:3322/v1/scan || true)" == 401 ]]; then ready=true; break; fi
+  sleep 0.2
+done
+if ! $ready; then echo "Scanner loopback service not ready" >&2; sudo systemctl status --no-pager talaworks-scanner.service || true; exit 1; fi
 echo "== Actual scanner client and systemd integration =="
 node --experimental-strip-types scripts/disposable-scanner-client.ts "$work/token"
 echo "Disposable scanner integration completed; no production deployment or credentials used."
