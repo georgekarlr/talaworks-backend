@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# Dedicated disposable CI VM only. Never run on a production host.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+[[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_OS:-}" == Linux && "$(id -u)" != 0 ]] || { echo "Requires disposable GitHub Linux runner" >&2; exit 2; }
+# Refuse to overwrite a pre-existing service/account or files.
+if getent passwd talaworks-scanner >/dev/null || [[ -e /opt/talaworks-scanner || -e /etc/talaworks || -e /etc/systemd/system/talaworks-scanner.service ]]; then
+  echo "Scanner fixture conflicts with existing installation" >&2; exit 2
+fi
+work="$(mktemp -d)"
+chmod 700 "$work"
+cleanup() {
+  sudo systemctl stop talaworks-scanner.service >/dev/null 2>&1 || true
+  sudo rm -f /etc/systemd/system/talaworks-scanner.service
+  sudo systemctl daemon-reload
+  sudo rm -rf /opt/talaworks-scanner /etc/talaworks
+  sudo userdel talaworks-scanner >/dev/null 2>&1 || true
+  rm -rf "$work"
+}
+trap cleanup EXIT
+sudo useradd --system --no-create-home --shell /usr/sbin/nologin talaworks-scanner
+sudo install -d -m 0755 /opt/talaworks-scanner
+sudo install -m 0644 scanner/service.py scanner/structure.py /opt/talaworks-scanner/
+sudo install -d -m 0700 /etc/talaworks
+(umask 077; openssl rand -hex 32 > "$work/token")
+sudo install -m 0600 "$work/token" /etc/talaworks/scanner-token
+sudo install -m 0644 scanner/talaworks-scanner.service /etc/systemd/system/talaworks-scanner.service
+sudo systemctl daemon-reload
+sudo systemd-analyze verify talaworks-scanner.service
+# Use the shipped service sandbox settings and actual bubblewrap implementation.
+# Probe benign data under the dedicated UID before fetching signatures.
+echo "== Bubblewrap structural parser and isolation probe =="
+sudo -u talaworks-scanner /usr/bin/python3 -I - <<'PY'
+import pathlib, sys, tempfile
+sys.path.insert(0, "/opt/talaworks-scanner")
+from service import sandbox
+with tempfile.TemporaryDirectory(prefix="tw-probe-") as directory:
+    p = pathlib.Path(directory) / "input"
+    p.write_bytes(b"Benign scanner integration probe\n")
+    p.chmod(0o400)
+    code, out = sandbox(p, ["/usr/bin/python3", "-I", "/work/structure.py", "text/plain"], 8)
+    assert code == 0 and out.strip() == "text/plain", "sandboxed structure probe failed"
+    code, out = sandbox(p, ["/usr/bin/python3", "-I", "-c",
+        "import os; from pathlib import Path; assert Path('/work/input').read_bytes(); "
+        "assert not Path('/etc/talaworks/scanner-token').exists(); "
+        "assert not Path('/root').exists(); assert not Path('/home').exists(); "
+        "assert 'CREDENTIALS_DIRECTORY' not in os.environ; assert os.stat('/proc/self/ns/net'); print('isolated')"], 8)
+    assert code == 0 and out.strip() == "isolated", "sandbox isolation probe failed"
+print("Actual bubblewrap structural parser and host/credential isolation probe passed.")
+PY
+# Use official freshclam only; no unofficial or synthetic signature substitute.
+echo "== Official ClamAV signature refresh =="
+sudo systemctl stop clamav-freshclam.service
+sudo timeout 150s /usr/bin/freshclam --stdout --no-warnings
+# Readiness is an actual HTTP connection to the shipped systemd service.
+sudo systemctl start talaworks-scanner.service
+sudo systemctl is-active --quiet talaworks-scanner.service
+echo "== Actual scanner client and systemd integration =="
+node --experimental-strip-types scripts/disposable-scanner-client.ts "$work/token"
+echo "Disposable scanner integration completed; no production deployment or credentials used."
