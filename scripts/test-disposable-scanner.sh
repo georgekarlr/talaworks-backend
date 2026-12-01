@@ -4,14 +4,15 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_OS:-}" == Linux && "$(id -u)" != 0 ]] || { echo "Requires disposable GitHub Linux runner" >&2; exit 2; }
 # Refuse to overwrite a pre-existing service/account or files.
-if getent passwd talaworks-scanner >/dev/null || [[ -e /opt/talaworks-scanner || -e /etc/talaworks || -e /etc/systemd/system/talaworks-scanner.service ]]; then
+if getent passwd talaworks-scanner >/dev/null || [[ -e /opt/talaworks-scanner || -e /etc/talaworks || -e /etc/systemd/system/talaworks-scanner.service || -e /etc/systemd/system/talaworks-scanner.service.d ]]; then
   echo "Scanner fixture conflicts with existing installation" >&2; exit 2
 fi
 work="$(mktemp -d)"
 chmod 700 "$work"
 cleanup() {
   sudo systemctl stop talaworks-scanner.service >/dev/null 2>&1 || true
-  sudo rm -f /etc/systemd/system/talaworks-scanner.service
+  sudo rm -f /etc/systemd/system/talaworks-scanner.service /etc/systemd/system/talaworks-scanner.service.d/90-disposable-probe.conf
+  sudo rmdir /etc/systemd/system/talaworks-scanner.service.d 2>/dev/null || true
   sudo systemctl daemon-reload
   sudo rm -rf /opt/talaworks-scanner /etc/talaworks
   sudo userdel talaworks-scanner >/dev/null 2>&1 || true
@@ -83,5 +84,19 @@ for i in {1..30}; do
 done
 if ! $ready; then echo "Scanner loopback service not ready" >&2; sudo systemctl status --no-pager talaworks-scanner.service || true; exit 1; fi
 echo "== Actual scanner client and systemd integration =="
-node --experimental-strip-types scripts/disposable-scanner-client.ts "$work/token"
+if ! node --experimental-strip-types scripts/disposable-scanner-client.ts "$work/token"; then
+  echo "== Diagnostic probe under unchanged systemd service restrictions =="
+  # Run only after the original shipped service failed the actual client test.
+  # Add a one-shot diagnostic command; no security directive is overridden.
+  sudo systemctl stop talaworks-scanner.service
+  sudo install -m 0644 scripts/disposable-scanner-service-probe.py /opt/talaworks-scanner/disposable-probe.py
+  sudo install -d -m 0755 /etc/systemd/system/talaworks-scanner.service.d
+  printf '%s\n' '[Service]' 'ExecStartPre=/usr/bin/python3 -I /opt/talaworks-scanner/disposable-probe.py' | sudo tee /etc/systemd/system/talaworks-scanner.service.d/90-disposable-probe.conf >/dev/null
+  sudo systemctl daemon-reload
+  sudo systemd-analyze verify talaworks-scanner.service
+  sudo systemctl start talaworks-scanner.service || true
+  sudo journalctl -u talaworks-scanner.service --no-pager -o cat --grep='^TW_SCANNER_PROBE ' -n 24 || true
+  # Diagnostic results cannot turn the original failed integration green.
+  exit 1
+fi
 echo "Disposable scanner integration completed; no production deployment or credentials used."
