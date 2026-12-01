@@ -23,9 +23,9 @@ insert into tw_identity.group_grants(org_id,group_id,principal_id,preset) values
 
 insert into tw_identity.attachment_destinations(id,org_id,group_id,mode,label,quota_bytes) values
  ('60000000-0000-4000-8000-000000000001','20000000-0000-4000-8000-000000000001','30000000-0000-4000-8000-000000000001','talaworks_managed','Managed fixture',10485760);
-do $begin
+do $$begin
  begin update tw_identity.attachment_destinations set enabled=true,verified_at=now() where id='60000000-0000-4000-8000-000000000001';raise exception 'Unbound managed enabled';exception when insufficient_privilege then null;end;
-end $;
+end $$;
 insert into tw_identity.managed_destination_bindings(destination_id,provider,fingerprint) values ('60000000-0000-4000-8000-000000000001','b2_native_v4',repeat('a',64));
 update tw_identity.attachment_destinations set enabled=true,verified_at=now() where id='60000000-0000-4000-8000-000000000001';
 
@@ -41,7 +41,7 @@ insert into tw_identity.data_case_workflow(submission_id,state)
 values ('80000000-0000-4000-8000-000000000001','in_review'),('80000000-0000-4000-8000-000000000002','in_review');
 update tw_identity.data_intake_gate set enabled=true,processing_enabled=true where singleton;
 set local role authenticated;
-do $
+do $$
 declare org uuid:='20000000-0000-4000-8000-000000000001'; grp uuid:='30000000-0000-4000-8000-000000000001';
  file_case uuid:='80000000-0000-4000-8000-000000000001'; plain_case uuid:='80000000-0000-4000-8000-000000000002'; detail jsonb;
 begin
@@ -55,7 +55,7 @@ begin
  if detail->'workflow'->>'state' is distinct from 'approved' then raise exception 'Status-only approval failed';end if;
  perform set_config('request.jwt.claims','{"sub":"00000000-0000-4000-8000-000000000002","session_id":"10000000-0000-4000-8000-000000000002"}',true);
  begin perform public.tw_d1_staff_detail(org,grp,file_case);raise exception 'Applicant read staff detail';exception when insufficient_privilege then null;end;
-end $;
+end $$;
 reset role;
 
 rollback;
