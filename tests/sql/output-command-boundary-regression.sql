@@ -58,4 +58,64 @@ begin
 end $$;
 reset role;
 
+
+-- Privileged disposable fixture: inject a synthetic manifest and canonical claims.
+-- No service grants, login, TLS, scanner, or provider verification are simulated as real.
+update tw_identity.data_intake_gate set approval_output_enabled=true,attachment_reservations_enabled=true,
+ attachment_transfers_enabled=true,attachment_cleanup_enabled=true,file_lifecycle_enabled=true,
+ managed_cleanup_worker_enabled=true,attachment_downloads_enabled=true,approval_output_downloads_enabled=true where singleton;
+do $$
+declare org uuid:='20000000-0000-4000-8000-000000000001';
+ grp uuid:='30000000-0000-4000-8000-000000000001';
+ s uuid:='80000000-0000-4000-8000-000000000001';
+ dst uuid:='60000000-0000-4000-8000-000000000001';
+ slot uuid:='70000000-0000-4000-8000-000000000001';
+ request_key uuid:='90000000-0000-4000-8000-000000000003';
+ d uuid; r uuid; a uuid; obj uuid; att uuid; v jsonb; original_receipt uuid;
+ owner_claim text:='{"sub":"00000000-0000-4000-8000-000000000001","session_id":"10000000-0000-4000-8000-000000000001"}';
+ applicant_claim text:='{"sub":"00000000-0000-4000-8000-000000000002","session_id":"10000000-0000-4000-8000-000000000002"}';
+ manager_claim text:='{"sub":"00000000-0000-4000-8000-000000000003","session_id":"10000000-0000-4000-8000-000000000003"}';
+begin
+ perform set_config('request.jwt.claims',owner_claim,true);
+ perform set_config('tw.runtime_destinations',jsonb_build_array(jsonb_build_object('destinationId',dst,'mode','talaworks_managed','fingerprint',repeat('a',64)))::text,true);
+ select receipt_id into strict original_receipt from tw_identity.data_submissions where id=s;
+ v:=tw_identity.service_output_command(s,'{"kind":"create","caseRevision":1}');
+ d:=(v->>'draftId')::uuid;
+ if d is null or (v->>'revision')::int is distinct from 1 then raise exception 'Output draft creation failed';end if;
+ begin perform tw_identity.approve_and_release_output(d,1,1,'Reviewed',true);raise exception 'Missing required output approved';exception when serialization_failure then null;end;
+ v:=tw_identity.reserve_output_attachment(d,1,slot,request_key,400,'application/pdf',repeat('b',64));
+ r:=(v->>'reservationId')::uuid;
+ if r is null or tw_identity.reserve_output_attachment(d,1,slot,request_key,400,'application/pdf',repeat('b',64)) is distinct from v then raise exception 'Reservation replay failed';end if;
+ begin perform tw_identity.reserve_output_attachment(d,1,slot,gen_random_uuid(),400,'application/pdf',repeat('b',64));raise exception 'Slot limit exceeded';exception when serialization_failure then null;end;
+ v:=tw_identity.claim_output_attachment(d,r,1);
+ a:=(v->>'attemptId')::uuid;obj:=(v->>'objectId')::uuid;
+ begin perform tw_identity.claim_output_attachment(d,r,1);raise exception 'Duplicate claim accepted';exception when serialization_failure then null;end;
+ perform tw_identity.record_output_stored(r,a,obj,'fixture-output-generation');
+ begin perform tw_identity.commit_verified_output(d,r,a,1,obj,'fixture-output-generation',399,repeat('b',64),'application/pdf');raise exception 'Wrong size committed';exception when insufficient_privilege then null;end;
+ v:=tw_identity.commit_verified_output(d,r,a,1,obj,'fixture-output-generation',400,repeat('b',64),'application/pdf');
+ att:=(v->>'attachmentId')::uuid;
+ if att is null or (v->>'revision')::int is distinct from 2 or tw_identity.destination_charged_bytes(dst)<>400 then raise exception 'Output commit or accounting failed';end if;
+ perform set_config('request.jwt.claims',applicant_claim,true);
+ if tw_identity.released_output_list(s)->'items' is distinct from '[]'::jsonb then raise exception 'Unreleased output visible';end if;
+ begin perform tw_identity.service_output_read_target(s,att);raise exception 'Unreleased target visible';exception when insufficient_privilege then null;end;
+ begin perform tw_identity.staff_output_status(s);raise exception 'Applicant management accepted';exception when insufficient_privilege then null;end;
+ perform set_config('request.jwt.claims',manager_claim,true);
+ begin perform tw_identity.approve_and_release_output(d,1,1,'Reviewed',true);raise exception 'Stale revision accepted';exception when serialization_failure then null;end;
+ begin perform tw_identity.approve_and_release_output(d,1,2,' ',true);raise exception 'Blank reason approved';exception when invalid_parameter_value then null;end;
+ if exists(select 1 from tw_identity.approval_output_releases where submission_id=s) or (select state from tw_identity.data_case_workflow where submission_id=s)<>'in_review' then raise exception 'Failed approval was not atomic';end if;
+ v:=tw_identity.service_output_command(s,jsonb_build_object('kind','approve_release','draftId',d,'caseRevision',1,'revision',2,'reason','Reviewed','confirm',true));
+ if v->'released' is distinct from 'true'::jsonb or (v->>'caseRevision')::int is distinct from 2 or v->'allowedCommands' is distinct from '[]'::jsonb then raise exception 'Atomic release projection failed';end if;
+ if not exists(select 1 from tw_identity.data_case_workflow where submission_id=s and state='approved' and decision='approved') or not exists(select 1 from tw_identity.approval_output_releases where submission_id=s and draft_id=d and draft_revision=2) or (select receipt_id from tw_identity.data_submissions where id=s) is distinct from original_receipt then raise exception 'Approval or receipt persistence failed';end if;
+ perform set_config('request.jwt.claims',applicant_claim,true);
+ v:=tw_identity.released_output_list(s);
+ if jsonb_array_length(v->'items')<>1 or v->'items'->0->>'attachmentId' is distinct from att::text or (v->'items'->0 ?| array['generation','objectId','destinationId','sha256','filename']) then raise exception 'Unsafe or missing released projection';end if;
+ v:=tw_identity.service_output_read_target(s,att);
+ if v->>'generation' is distinct from 'fixture-output-generation' or v->>'objectId' is distinct from obj::text then raise exception 'Wrong read target';end if;
+ perform set_config('request.jwt.claims',manager_claim,true);
+ perform tw_identity.data_staff_command(org,grp,s,2,'close','Completed');
+ if jsonb_array_length(tw_identity.released_output_list(s)->'items')<>1 then raise exception 'Closed approval lost output';end if;
+ begin perform tw_identity.request_output_cleanup(d,r,2);raise exception 'Released output cleanup accepted';exception when insufficient_privilege then null;end;
+ if tw_identity.destination_charged_bytes(dst)<>400 then raise exception 'Released output lost charge';end if;
+end $$;
+
 rollback;
