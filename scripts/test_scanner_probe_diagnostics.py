@@ -9,6 +9,7 @@ spec = importlib.util.spec_from_file_location(
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 classify_mount = module.classify_mount
+classify_engine = module.classify_engine
 
 
 class MountDiagnosticTests(unittest.TestCase):
@@ -31,6 +32,28 @@ class MountDiagnosticTests(unittest.TestCase):
         self.assertIsNone(classify_mount(b"bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted"))
         self.assertIsNone(classify_mount(b"mount succeeded"))
         self.assertIsNone(classify_mount(b"x" * 512 + b"mount /proc: Permission denied"))
+
+
+class EngineDiagnosticTests(unittest.TestCase):
+    def test_known_engine_categories(self):
+        cases = [
+            (b"error while loading shared libraries: private.so", "shared-library"),
+            (b"Can't parse command line options", "command-line"),
+            (b"/proc/self/maps: No such file", "process-filesystem"),
+            (b"/etc/ssl/certs: not found", "certificate-data"),
+            (b"LibClamAV Error: cl_load(): No such file", "signature-database"),
+            (b"/work/input: not found", "fixture-input"),
+            (b"/tmp/secret: No such file", "temporary-storage"),
+            (b"getpwuid: not found", "account-metadata"),
+        ]
+        for raw, expected in cases:
+            with self.subTest(expected=expected):
+                self.assertEqual(classify_engine(raw), expected)
+
+    def test_unknown_path_redaction_and_bound(self):
+        self.assertEqual(classify_engine(b"/private/random-path: No such file"), "other-missing-dependency")
+        self.assertEqual(classify_engine(b"x" * 512 + b"/proc/self/maps"), "other-engine-diagnostic")
+        self.assertEqual(classify_engine(b""), "none")
 
 
 if __name__ == "__main__":
