@@ -9,6 +9,7 @@ const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const opaque=/^[A-Za-z0-9._-]{1,512}$/;
 const fail=():never=>{throw new StorageUnavailable();};
 const token=(x:unknown):x is string=>typeof x==='string'&&/^[!-~]{1,4096}$/.test(x);
+const opaqueString=(x:unknown):x is string=>typeof x==='string'&&opaque.test(x);
 function origin(value:unknown,kind:'api'|'download'){
  if(typeof value!=='string')return fail();
  const u=new URL(value);
@@ -46,10 +47,10 @@ function createB2Access(config:B2Config,http:Fetch,cleanup:boolean){
  async function authorize(signal:AbortSignal){
   const data=await boundedJson(await request('https://api.backblazeb2.com/b2api/v4/b2_authorize_account',{headers:{Authorization:'Basic '+Buffer.from(keyId+':'+applicationKey).toString('base64')}},signal));
   const a=data?.apiInfo?.storageApi,allowed=a?.allowed;
-  if(!token(data?.authorizationToken)||!opaque.test(data?.accountId??'')||(expectedAccountId!==undefined&&data.accountId!==expectedAccountId)||!Array.isArray(allowed?.buckets)||allowed.buckets.length!==1||allowed.buckets[0]?.id!==bucketId||
+  if(!token(data?.authorizationToken)||!opaqueString(data?.accountId)||(expectedAccountId!==undefined&&data.accountId!==expectedAccountId)||!Array.isArray(allowed?.buckets)||allowed.buckets.length!==1||allowed.buckets[0]?.id!==bucketId||
    allowed.namePrefix!==prefix+destinationId+'/'||!Array.isArray(allowed.capabilities)||
    !(cleanup?['listFiles','deleteFiles','listBuckets']:['readFiles','writeFiles','listBuckets']).every(x=>allowed.capabilities.includes(x))||
-   allowed.capabilities.some((x:unknown)=>!(cleanup?['listFiles','deleteFiles','listBuckets','listAllBucketNames']:['readFiles','writeFiles','listBuckets','listFiles','listAllBucketNames']).includes(String(x))))return fail();
+   allowed.capabilities.some((x:unknown)=>typeof x!=='string'||!(cleanup?['listFiles','deleteFiles','listBuckets','listAllBucketNames']:['readFiles','writeFiles','listBuckets','listFiles','listAllBucketNames']).includes(x))||new Set(allowed.capabilities).size!==allowed.capabilities.length)return fail();
   const api=origin(a.apiUrl,'api'),download=origin(a.downloadUrl,'download'),auth=data.authorizationToken;
   // Read actual bucket privacy, do not infer it from app-key scope.
   const buckets=await boundedJson(await request(api+'/b2api/v4/b2_list_buckets',{method:'POST',headers:{Authorization:auth,'Content-Type':'application/json'},body:JSON.stringify({accountId:data.accountId,bucketId})},signal));
