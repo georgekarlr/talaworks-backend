@@ -66,3 +66,23 @@ jobs:
       - name: Structural parser and mocked scanner regressions
         working-directory: scanner
         run: /usr/bin/python3 -m unittest -v test_structure
+  scanner-integration:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'c2/build-validation'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.18.0'
+      - name: Install disposable scanner dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap clamav clamav-freshclam python3-pil python3-pypdf python3-defusedxml
+          /usr/bin/bwrap --version
+          /usr/bin/clamscan --version
+      - name: Actual scanner sandbox and local HTTP integration
+        run: bash scripts/test-disposable-scanner.sh
