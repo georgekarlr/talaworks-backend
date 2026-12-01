@@ -40,7 +40,7 @@ jobs:
           sudo apt-get install -y postgresql-16
           echo /usr/lib/postgresql/16/bin >> "$GITHUB_PATH"
       - name: Isolated SQL regression
-        run: bash scripts/test-disposable-postgres.sh
+        run: bash scripts/test-disposable-postgres.sh --tls
   scanner-parser:
     if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'c2/build-validation'
     runs-on: ubuntu-24.04
