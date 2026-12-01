@@ -91,6 +91,15 @@ begin
  if claim->>'objectId'<>r.object_id::text then raise exception 'Claim scope mismatch';end if;
  begin perform tw_identity.claim_attachment_transfer(r.id,1);raise exception 'Duplicate transfer claim';exception when serialization_failure then null;end;
  begin perform tw_identity.commit_verified_attachment(r.id,attempt,1,r.object_id,'fixture-generation',700,r.expected_sha256,r.expected_mime);raise exception 'Unstored object committed';exception when insufficient_privilege then null;end;
+ begin perform tw_identity.record_attachment_stored(r.id,attempt,r.object_id,'');raise exception 'Empty generation accepted';exception when invalid_parameter_value then null;end;
+ begin perform tw_identity.record_attachment_stored(r.id,attempt,r.object_id,repeat('a',513));raise exception 'Oversize generation accepted';exception when invalid_parameter_value then null;end;
+ begin perform tw_identity.record_attachment_stored(r.id,attempt,r.object_id,'invalid/generation');raise exception 'Invalid generation accepted';exception when invalid_parameter_value then null;end;
+ begin
+  perform tw_identity.record_attachment_stored(r.id,attempt,r.object_id,repeat('a',512));
+  if not exists(select 1 from tw_identity.attachment_transfer_attempts where reservation_id=r.id and generation=repeat('a',512)) then raise exception 'Maximum generation not stored';end if;
+  raise exception 'Fixture rollback' using errcode='P7777';
+ exception when sqlstate 'P7777' then null;
+ end;
  perform tw_identity.record_attachment_stored(r.id,attempt,r.object_id,'fixture-generation');
  perform tw_identity.record_attachment_stored(r.id,attempt,r.object_id,'fixture-generation');
  begin perform tw_identity.record_attachment_stored(r.id,attempt,r.object_id,'different-generation');raise exception 'Generation overwritten';exception when serialization_failure then null;end;
