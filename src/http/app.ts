@@ -58,6 +58,11 @@ export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch, 
   const gateway = config ? createGateway(config, fetcher) : null;
   const credentials = gateway && config?.credentialConfig ? createCredentialService(config.credentialConfig,gateway) : null;
   const throttle=authThrottle();
+  const dataEnabled=config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true;
+  const filesEnabled=dataEnabled&&config?.dataProcessingEnabled===true&&config?.attachmentPlanningEnabled===true;
+  // Use the same availability predicates for discovery and dispatch.
+  const outputManagementEnabled=()=>filesEnabled&&typeof attachmentService?.outputManagement==='function';
+  const outputDownloadsEnabled=()=>filesEnabled&&typeof attachmentService?.outputList==='function'&&typeof attachmentService?.outputDownload==='function';
   return createServer(async (req,res)=>{
     try {
       const parsed=new URL(req.url ?? '/','http://localhost');
@@ -119,9 +124,8 @@ export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch, 
       }
       if(path==='/api/v1/auth/session' && method==='GET') return json(res,200,await gateway.rpc('tw_c2_session',token));
       if(path==='/api/v1/capabilities' && method==='GET') {
-        return json(res,200,{contractVersion:'2026-11-30.v1',capabilities:{acceptedInvitationFlow:true,groupDirectory:config?.groupDirectoryEnabled===true,groupIntakeSettings:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true,dataIntake:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true,dataProcessing:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true,attachmentPlanning:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true&&config?.attachmentPlanningEnabled===true,attachmentDownload:Boolean(attachmentService?.download&&config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true&&config?.attachmentPlanningEnabled===true),fileLifecycle:Boolean(attachmentService?.fileLifecycle&&config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true&&config?.attachmentPlanningEnabled===true),approvalOutputManagement:Boolean(attachmentService?.outputManagement&&config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true&&config?.attachmentPlanningEnabled===true),approvalOutputDownloads:Boolean(attachmentService?.outputList&&attachmentService?.outputDownload&&config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true&&config?.attachmentPlanningEnabled===true),attachmentTransfer:Boolean(attachmentService&&config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true&&config?.attachmentPlanningEnabled===true)}});
+        return json(res,200,{contractVersion:'2026-11-30.v1',capabilities:{acceptedInvitationFlow:true,groupDirectory:config?.groupDirectoryEnabled===true,groupIntakeSettings:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true,dataIntake:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true,dataProcessing:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true,attachmentPlanning:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true&&config?.attachmentPlanningEnabled===true,attachmentDownload:Boolean(attachmentService?.download&&config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true&&config?.attachmentPlanningEnabled===true),fileLifecycle:Boolean(attachmentService?.fileLifecycle&&config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true&&config?.attachmentPlanningEnabled===true),approvalOutputManagement:outputManagementEnabled(),approvalOutputDownloads:outputDownloadsEnabled(),attachmentTransfer:Boolean(attachmentService&&config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true&&config?.attachmentPlanningEnabled===true)}});
       }
-      const dataEnabled=config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true;
       const fileControl=path.match(/^\/api\/v1\/organizations\/([^/]+)\/group-directory\/([^/]+)\/file-intake-control$/);
       const fileIntake=path.match(/^\/api\/v1\/file-intake\/([^/]+)\/([^/]+)\/(form|drafts)$/);
       const fileCommand=path.match(/^\/api\/v1\/data-submissions\/([^/]+)\/file-commands$/);
@@ -154,7 +158,7 @@ export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch, 
       }
       const outputRoute=path.match(/^\/api\/v1\/data-submissions\/([^/]+)\/(approval-outputs|output-management)(?:\/([^/]+)\/download)?$/);
       if(outputRoute){
-        if(!dataEnabled||config?.dataProcessingEnabled!==true||config?.attachmentPlanningEnabled!==true||!attachmentService)throw new ApiError(503,'SERVICE_UNAVAILABLE');
+        if(!attachmentService||!(outputRoute[2]==='approval-outputs'?outputDownloadsEnabled():outputManagementEnabled()))throw new ApiError(503,'SERVICE_UNAVAILABLE');
         const submission=id(outputRoute[1]),verify=()=>gateway.verifiedTransferActor(token);
         throttle('approval-output:'+req.socket.remoteAddress);
         if(outputRoute[2]==='approval-outputs'){
