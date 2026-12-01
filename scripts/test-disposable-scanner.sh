@@ -90,12 +90,13 @@ if ! node --experimental-strip-types scripts/disposable-scanner-client.ts "$work
   # Add a one-shot diagnostic command; no security directive is overridden.
   sudo systemctl stop talaworks-scanner.service
   sudo install -m 0644 scripts/disposable-scanner-service-probe.py /opt/talaworks-scanner/disposable-probe.py
+  sudo install -m 0644 scripts/scanner-probe-diagnostics.py /opt/talaworks-scanner/scanner_probe_diagnostics.py
   sudo install -d -m 0755 /etc/systemd/system/talaworks-scanner.service.d
   printf '%s\n' '[Service]' 'ExecStartPre=/usr/bin/python3 -I /opt/talaworks-scanner/disposable-probe.py' | sudo tee /etc/systemd/system/talaworks-scanner.service.d/90-disposable-probe.conf >/dev/null
   sudo systemctl daemon-reload
   sudo systemd-analyze verify talaworks-scanner.service
   sudo systemctl start talaworks-scanner.service || true
-  sudo journalctl -u talaworks-scanner.service --no-pager -o cat --grep='^TW_SCANNER_PROBE ' -n 24 || true
+  sudo journalctl -u talaworks-scanner.service --no-pager -o cat --grep='^TW_SCANNER_PROBE ' -n 32 --reverse || true
   # Diagnostic results cannot turn the original failed integration green.
   exit 1
 fi
