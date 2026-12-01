@@ -1,0 +1,43 @@
+name: Disposable backend validation
+on:
+  pull_request:
+    branches: [stage-1]
+    types: [opened, synchronize, reopened]
+permissions:
+  contents: read
+concurrency:
+  group: disposable-backend-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  unit:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'c2/build-validation'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.18.0'
+      - name: Locked dependencies
+        run: npm ci --ignore-scripts
+      - name: Backend tests
+        run: npm test
+  sql:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'c2/build-validation'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: PostgreSQL 16 tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-16
+          echo /usr/lib/postgresql/16/bin >> "$GITHUB_PATH"
+      - name: Isolated SQL regression
+        run: bash scripts/test-disposable-postgres.sh
