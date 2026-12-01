@@ -70,6 +70,8 @@ jobs:
       - name: Structural parser and mocked scanner regressions
         working-directory: scanner
         run: /usr/bin/python3 -m unittest -v test_structure
+      - name: Fixed scanner diagnostic classifier regressions
+        run: /usr/bin/python3 -m unittest discover -s scripts -p test_scanner_probe_diagnostics.py -v
   scanner-integration:
     if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'c2/build-validation'
     strategy:
