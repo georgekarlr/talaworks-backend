@@ -48,7 +48,8 @@ async function api(){
  assert.equal(idle.login,cfg.user);assert.equal(idle.role,cfg.user);assert.equal(idle.tls,true);
  assert.deepEqual(idle.claims,{});assert.deepEqual(idle.manifest,[]);
  const scoped=await transferTransaction(p,verify,true,async c=>(await c.query(contextSql)).rows[0],manifest);
- assert.equal(scoped.pid,idle.pid);assert.equal(scoped.role,'tw_attachment_service');assert.equal(scoped.tls,true);
+ assert.equal(scoped.pid,idle.pid);assert.equal(scoped.role,'tw_attachment_service');// TLS is checked by preflight and by the login before SET LOCAL ROLE; the restricted role cannot read all pg_stat_ssl fields.
+ assert.equal(scoped.login,cfg.user);
  assert.equal((scoped.claims as {sub:string}).sub,applicant.principalId);assert.deepEqual(scoped.manifest,manifest);
  const reused=await context(p);assert.equal(reused.pid,idle.pid);assert.equal(reused.role,cfg.user);assert.deepEqual(reused.claims,{});assert.deepEqual(reused.manifest,[]);
  const changed=await transferTransaction(p,async()=>manager,true,async c=>(await c.query(contextSql)).rows[0],manifest);
