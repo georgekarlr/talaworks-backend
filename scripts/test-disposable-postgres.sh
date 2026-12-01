@@ -188,6 +188,34 @@ do $$begin
 end $$;
 rollback;
 SQL
+  echo "== Fail closed on expanded API permissions =="
+  # Deliberate fixture-only privilege escalation; revoke before normal tests.
+  admin <<'SQL'
+grant select on tw_identity.attachment_destinations to tw_attachment_service;
+SQL
+  api verify-full <<'SQL'
+begin;
+set local role tw_attachment_service;
+do $$begin
+ if tw_identity.attachment_bind_runtime(jsonb_build_array(jsonb_build_object('destinationId','60000000-0000-4000-8000-000000000001','mode','talaworks_managed','fingerprint',repeat('a',64)))) then raise exception 'Overprivileged API accepted';end if;
+end $$;
+rollback;
+SQL
+  admin <<'SQL'
+revoke select on tw_identity.attachment_destinations from tw_attachment_service;
+grant authenticated to tw_attachment_api_login;
+SQL
+  api verify-full <<'SQL'
+begin;
+set local role tw_attachment_service;
+do $$begin
+ if tw_identity.attachment_bind_runtime(jsonb_build_array(jsonb_build_object('destinationId','60000000-0000-4000-8000-000000000001','mode','talaworks_managed','fingerprint',repeat('a',64)))) then raise exception 'Extra API role membership accepted';end if;
+end $$;
+rollback;
+SQL
+  admin <<'SQL'
+revoke authenticated from tw_attachment_api_login;
+SQL
   echo "== Restricted TLS cleanup worker checks =="
   worker disable <<'SQL'
 begin;
@@ -196,6 +224,20 @@ do $$begin
  begin perform tw_identity.bound_storage_cleanup_target('90000000-0000-4000-8000-000000000001','60000000-0000-4000-8000-000000000001',repeat('a',64),'talaworks_managed');raise exception 'Plaintext worker accepted';exception when insufficient_privilege then null;end;
 end $$;
 rollback;
+SQL
+  admin <<'SQL'
+grant select on tw_identity.attachment_reservations to tw_attachment_cleanup;
+SQL
+  worker verify-full <<'SQL'
+begin;
+set local role tw_attachment_cleanup;
+do $$begin
+ begin perform tw_identity.bound_storage_cleanup_target('90000000-0000-4000-8000-000000000001','60000000-0000-4000-8000-000000000001',repeat('a',64),'talaworks_managed');raise exception 'Overprivileged worker accepted';exception when insufficient_privilege then null;end;
+end $$;
+rollback;
+SQL
+  admin <<'SQL'
+revoke select on tw_identity.attachment_reservations from tw_attachment_cleanup;
 SQL
   worker verify-full <<'SQL'
 begin;
