@@ -31,14 +31,33 @@ sudo systemd-analyze verify talaworks-scanner.service
 # Probe benign data under the dedicated UID before fetching signatures.
 echo "== Bubblewrap structural parser and isolation probe =="
 sudo -u talaworks-scanner /usr/bin/python3 -I - <<'PY'
-import os, pathlib, sys, tempfile
+import hashlib, os, pathlib, subprocess, sys, tempfile
+from unittest.mock import patch
 sys.path.insert(0, "/opt/talaworks-scanner")
-from service import sandbox
+from service import sandbox, scan
+# Diagnostic only for a fixed benign fixture. Production keeps stderr private.
+run = subprocess.run
+def diagnostic_run(*args, **kwargs):
+    result = run(*args, **kwargs)
+    stream = kwargs["stderr"]
+    stream.seek(0)
+    diagnostic = stream.read(512).decode("utf-8", "backslashreplace")
+    if diagnostic:
+        print("Sandbox diagnostic:", repr(diagnostic), flush=True)
+    stream.seek(0)
+    return result
 with tempfile.TemporaryDirectory(prefix="tw-probe-") as directory:
     p = pathlib.Path(directory) / "input"
     p.write_bytes(b"Benign scanner integration probe\n")
     p.chmod(0o400)
-    code, out = sandbox(p, ["/usr/bin/python3", "-I", "/work/structure.py", "text/plain"], 8)
+    try:
+        with patch("service.subprocess.run", side_effect=diagnostic_run):
+            code, out = sandbox(p, ["/usr/bin/python3", "-I", "/work/structure.py", "text/plain"], 8)
+    except Exception:
+        data = p.read_bytes()
+        assert scan(data, "text/plain", hashlib.sha256(data).hexdigest())["status"] == "unknown"
+        print("Actual sandbox failure returned unknown; no unsandboxed fallback.", flush=True)
+        raise
     assert code == 0 and out.strip() == "text/plain", "sandboxed structure probe failed"
     code, out = sandbox(p, ["/usr/bin/python3", "-I", "-c",
         "import os; from pathlib import Path; assert Path('/work/input').read_bytes(); "
