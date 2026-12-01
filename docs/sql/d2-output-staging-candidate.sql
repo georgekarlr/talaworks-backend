@@ -20,7 +20,7 @@ create table tw_identity.approval_output_reservations(
  expires_at timestamptz not null,
  attempt_id uuid unique,
  claim_revision integer,
- generation text check(generation ~ '^[A-Za-z0-9._-]{1,512}$'),
+ generation text check(length(generation) between 1 and 512 and generation !~ '[^A-Za-z0-9._-]'),
  committed_at timestamptz,
  attachment_id uuid unique,
  released_at timestamptz,
@@ -208,7 +208,7 @@ end $$;
 create function tw_identity.record_output_stored(p_res uuid,p_attempt uuid,p_object uuid,p_generation text) returns void
 language plpgsql security definer set search_path='' as $$
 begin
- if p_generation is null or p_generation !~ '^[A-Za-z0-9._-]{1,512}$' then raise exception 'Invalid generation' using errcode='22023';end if;
+ if p_generation is null or length(p_generation) not between 1 and 512 or p_generation ~ '[^A-Za-z0-9._-]' then raise exception 'Invalid generation' using errcode='22023';end if;
  update tw_identity.approval_output_reservations set generation=p_generation where id=p_res and attempt_id=p_attempt and object_id=p_object and generation is null and released_at is null;
  if not found and not exists(select 1 from tw_identity.approval_output_reservations where id=p_res and attempt_id=p_attempt and object_id=p_object and generation=p_generation and released_at is null) then raise exception 'Unknown output transfer' using errcode='40001';end if;
 end $$;
