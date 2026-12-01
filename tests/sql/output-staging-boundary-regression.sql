@@ -44,6 +44,25 @@ insert into tw_identity.approval_output_reservations(id,draft_id,destination_id,
 values('b0000000-0000-4000-8000-000000000001','a0000000-0000-4000-8000-000000000001','60000000-0000-4000-8000-000000000001','70000000-0000-4000-8000-000000000001',gen_random_uuid(),400,'application/pdf',repeat('b',64),now()+interval '5 minutes');
 do $$declare dst uuid:='60000000-0000-4000-8000-000000000001';begin
  if tw_identity.destination_charged_bytes(dst)<>1000 then raise exception 'Cross-lifecycle quota mismatch';end if;
+ -- Exercise the column constraint and stored-generation command at the same boundary.
+ begin
+  update tw_identity.approval_output_reservations set attempt_id=gen_random_uuid(),claim_revision=1,generation=repeat('a',513) where id='b0000000-0000-4000-8000-000000000001';
+  raise exception 'Oversize output generation accepted';
+ exception when check_violation then null;end;
+ begin
+  update tw_identity.approval_output_reservations set attempt_id=gen_random_uuid(),claim_revision=1,generation='invalid/generation' where id='b0000000-0000-4000-8000-000000000001';
+  raise exception 'Invalid output generation accepted';
+ exception when check_violation then null;end;
+ declare r tw_identity.approval_output_reservations%rowtype;
+ begin
+  update tw_identity.approval_output_reservations set attempt_id=gen_random_uuid(),claim_revision=1 where id='b0000000-0000-4000-8000-000000000001' returning * into r;
+  begin perform tw_identity.record_output_stored(r.id,r.attempt_id,r.object_id,'');raise exception 'Empty output generation accepted';exception when invalid_parameter_value then null;end;
+  begin perform tw_identity.record_output_stored(r.id,r.attempt_id,r.object_id,repeat('a',513));raise exception 'Oversize output generation accepted';exception when invalid_parameter_value then null;end;
+  begin perform tw_identity.record_output_stored(r.id,r.attempt_id,r.object_id,'invalid/generation');raise exception 'Invalid output generation accepted';exception when invalid_parameter_value then null;end;
+  perform tw_identity.record_output_stored(r.id,r.attempt_id,r.object_id,repeat('a',512));
+  if not exists(select 1 from tw_identity.approval_output_reservations where id=r.id and generation=repeat('a',512)) then raise exception 'Maximum output generation not stored';end if;
+  raise exception 'Fixture rollback' using errcode='P7777';
+ exception when sqlstate 'P7777' then null;end;
  update tw_identity.approval_output_reservations set released_at=now() where id='b0000000-0000-4000-8000-000000000001';
  if tw_identity.destination_charged_bytes(dst)<>600 then raise exception 'Cancelled output still charged';end if;
 end $$;
