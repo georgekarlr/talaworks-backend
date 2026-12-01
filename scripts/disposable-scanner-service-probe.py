@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, "/opt/talaworks-scanner")
 from service import scan
-from scanner_probe_diagnostics import classify_mount
+from scanner_probe_diagnostics import classify_mount, classify_engine
 
 PREFIX = "TW_SCANNER_PROBE"
 run = subprocess.run
@@ -58,6 +58,13 @@ def observed_run(argv, **kwargs):
     if mount is not None:
         operation, target, errno = mount
         emit(stage + " mount-operation=" + operation + " target=" + target + " errno=" + errno)
+    if stage == "malware":
+        emit(stage + " dependency=" + classify_engine(raw))
+        output = kwargs["stdout"]
+        output.seek(0)
+        result_text = output.read(512)
+        output.seek(0)
+        emit(stage + " stdout-category=" + classify_engine(result_text))
     errors.seek(0)
     emit(stage + " exit=" + str(result.returncode) + " diagnostic=" + diagnostic)
     return result
