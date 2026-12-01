@@ -74,4 +74,6 @@ run docs/sql/d2-output-release-candidate.sql
 run tests/sql/output-release-boundary-regression.sql
 run docs/sql/d2-output-visibility-candidate.sql
 run tests/sql/output-visibility-boundary-regression.sql
+run docs/sql/d2-output-command-candidate.sql
+run tests/sql/output-command-boundary-regression.sql
 echo "Disposable SQL sequence completed; provider and concurrency verification remain separate."
