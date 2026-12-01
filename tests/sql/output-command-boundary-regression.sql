@@ -85,9 +85,11 @@ begin
  begin perform tw_identity.approve_and_release_output(d,1,1,'Reviewed',true);raise exception 'Missing required output approved';exception when serialization_failure then null;end;
  v:=tw_identity.reserve_output_attachment(d,1,slot,request_key,400,'application/pdf',repeat('b',64));
  r:=(v->>'reservationId')::uuid;
+ if v->>'submissionId' is distinct from s::text or v->>'draftId' is distinct from d::text or v->>'slotId' is distinct from slot::text then raise exception 'Output reservation scope projection mismatch';end if;
  if r is null or tw_identity.reserve_output_attachment(d,1,slot,request_key,400,'application/pdf',repeat('b',64)) is distinct from v then raise exception 'Reservation replay failed';end if;
  begin perform tw_identity.reserve_output_attachment(d,1,slot,gen_random_uuid(),400,'application/pdf',repeat('b',64));raise exception 'Slot limit exceeded';exception when serialization_failure then null;end;
  v:=tw_identity.claim_output_attachment(d,r,1);
+ if v->>'submissionId' is distinct from s::text or v->>'draftId' is distinct from d::text or v->>'slotId' is distinct from slot::text then raise exception 'Output claim scope projection mismatch';end if;
  a:=(v->>'attemptId')::uuid;obj:=(v->>'objectId')::uuid;
  begin perform tw_identity.claim_output_attachment(d,r,1);raise exception 'Duplicate claim accepted';exception when serialization_failure then null;end;
  perform tw_identity.record_output_stored(r,a,obj,'fixture-output-generation');
