@@ -69,11 +69,11 @@ begin
  raise notice 'C3 directory authorization assertions passed';
 end $$;
 reset role;
-do $
+do $$
 begin
  if not exists(select 1 from tw_identity.audit where event='group_created' and subject_principal_id='00000000-0000-4000-8000-000000000002' and new_group_role='Owner' and group_revision=1) then raise exception 'creation audit missing';end if;
  if not exists(select 1 from tw_identity.audit where event='group_transfer_owner' and subject_principal_id='00000000-0000-4000-8000-000000000003' and previous_group_role='Manager' and new_group_role='Owner' and group_revision=4) then raise exception 'transfer audit missing';end if;
  if not exists(select 1 from tw_identity.audit where event='group_owner_demoted' and previous_group_role='Owner' and new_group_role='Manager' and group_revision=4) then raise exception 'former owner audit missing';end if;
  if not exists(select 1 from tw_identity.audit where event='group_role_revoked_by_org' and subject_principal_id='00000000-0000-4000-8000-000000000004' and previous_group_role='Viewer' and new_group_role is null and group_revision=5) then raise exception 'org revocation audit missing';end if;
-end $;
+end $$;
 rollback;
