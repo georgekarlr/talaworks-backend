@@ -8,7 +8,23 @@ assert.match(token,/^[a-f0-9]{64}$/);
 const port=3322;
 const data=Buffer.from('TalaWorks disposable scanner integration sample\n','utf8');
 const signal=()=>AbortSignal.timeout(30000);
-const client=createLocalContentScanner({port,token});
+// Observe only fixed test response classifications, never credentials or raw bodies.
+const observedHttp:typeof fetch=async(input,init)=>{
+ const r=await fetch(input,init);
+ const length=Number(r.headers.get('content-length'));
+ let classification='unavailable',evidence=false;
+ if(r.status===200&&Number.isSafeInteger(length)&&length>0&&length<=4096){
+  try{
+   const copy=r.clone(),v=await copy.json();
+   classification=['unknown','rejected','clean'].includes(v?.status)?v.status:'invalid';
+   const sent=new Headers(init?.headers);
+   evidence=v?.sha256===sent.get('x-content-sha256')&&v?.bytes===Buffer.byteLength(init?.body as Buffer);
+  }catch{classification='invalid';}
+ }
+ console.log('Fixed scanner fixture response: HTTP '+r.status+' verdict='+classification+' exact-evidence='+evidence);
+ return r;
+};
+const client=createLocalContentScanner({port,token},observedHttp);
 const badClient=createLocalContentScanner({port,token:'0'.repeat(64)});
 assert.deepEqual(await badClient.scan(data,'text/plain',signal()),{status:'unknown'});
 const digest=createHash('sha256').update(data).digest('hex');
