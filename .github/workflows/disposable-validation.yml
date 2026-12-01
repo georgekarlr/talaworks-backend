@@ -77,7 +77,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-24.04, ubuntu-26.04]
+        include:
+          - runner: ubuntu-24.04
+            variant: baseline
+          - runner: ubuntu-26.04
+            variant: baseline
+          - runner: ubuntu-26.04
+            variant: no-procfs-candidate
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
     steps:
@@ -106,4 +112,4 @@ jobs:
             *) echo "::error::ClamAV release requires separate support review."; exit 1 ;;
           esac
       - name: Actual scanner sandbox and local HTTP integration
-        run: bash scripts/test-disposable-scanner.sh
+        run: bash scripts/test-disposable-scanner.sh ${{ matrix.variant }}
