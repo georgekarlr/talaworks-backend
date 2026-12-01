@@ -122,9 +122,6 @@ if $tls; then
     -keyout "$work/data/server.key" -out "$work/data/server.crt" 2>/dev/null
   chmod 600 "$work/data/server.key"
   cp "$work/data/server.crt" "$work/root.crt"
-  cat >> "$work/data/pg_hba.conf" <<'HBA'
-# Specific test logins only; non-TLS is permitted solely to test fail-closed SQL.
-HBA
   # Replace initdb's host reject rules; keep the private Unix socket admin path.
   cat > "$work/data/pg_hba.conf" <<'HBA'
 local all fixture trust
@@ -153,13 +150,15 @@ if $tls; then
   cleanup_secret="$(pg openssl rand -hex 32)"
   admin() { pg psql -X -q -v ON_ERROR_STOP=1 -h "$work/socket" -p 55432 -U fixture -d postgres "$@"; }
   printf "SET password_encryption='scram-sha-256'; ALTER ROLE tw_attachment_api_login PASSWORD '%s'; ALTER ROLE tw_attachment_cleanup_login PASSWORD '%s';\n" "$api_secret" "$cleanup_secret" | admin
+  (umask 077; printf '127.0.0.1:55432:postgres:tw_attachment_api_login:%s\n127.0.0.1:55432:postgres:tw_attachment_cleanup_login:%s\n' "$api_secret" "$cleanup_secret" > "$work/pgpass")
+  unset api_secret cleanup_secret
   client() {
-    local login="$1" secret="$2" sslmode="$3"
-    pg env PGPASSWORD="$secret" PGSSLMODE="$sslmode" PGSSLROOTCERT="$work/root.crt" PGCONNECT_TIMEOUT=5 \
+    local login="$1" sslmode="$2"
+    pg env PGPASSFILE="$work/pgpass" PGSSLMODE="$sslmode" PGSSLROOTCERT="$work/root.crt" PGCONNECT_TIMEOUT=5 \
       psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 55432 -U "$login" -d postgres
   }
-  api() { client tw_attachment_api_login "$api_secret" "$1"; }
-  worker() { client tw_attachment_cleanup_login "$cleanup_secret" "$1"; }
+  api() { client tw_attachment_api_login "$1"; }
+  worker() { client tw_attachment_cleanup_login "$1"; }
   echo "== Restricted TLS API binding and privilege checks =="
   api verify-full <<'SQL'
 begin;
@@ -190,6 +189,14 @@ end $$;
 rollback;
 SQL
   echo "== Restricted TLS cleanup worker checks =="
+  worker disable <<'SQL'
+begin;
+set local role tw_attachment_cleanup;
+do $$begin
+ begin perform tw_identity.bound_storage_cleanup_target('90000000-0000-4000-8000-000000000001','60000000-0000-4000-8000-000000000001',repeat('a',64),'talaworks_managed');raise exception 'Plaintext worker accepted';exception when insufficient_privilege then null;end;
+end $$;
+rollback;
+SQL
   worker verify-full <<'SQL'
 begin;
 set local role tw_attachment_cleanup;
@@ -207,20 +214,12 @@ begin
 end $$;
 commit;
 SQL
-  worker disable <<'SQL'
-begin;
-set local role tw_attachment_cleanup;
-do $$begin
- begin perform tw_identity.bound_storage_cleanup_target('90000000-0000-4000-8000-000000000001','60000000-0000-4000-8000-000000000001',repeat('a',64),'talaworks_managed');raise exception 'Plaintext worker accepted';exception when insufficient_privilege then null;end;
-end $$;
-rollback;
-SQL
   admin <<'SQL'
 do $$begin
  if not exists(select 1 from tw_identity.attachment_reservations where id='90000000-0000-4000-8000-000000000001' and released_at is not null and release_reason='verified_absent') then raise exception 'Worker completion missing';end if;
  if tw_identity.destination_charged_bytes('60000000-0000-4000-8000-000000000001')<>0 then raise exception 'Verified absence did not release capacity';end if;
 end $$;
 SQL
-  unset api_secret cleanup_secret
+  rm -f "$work/pgpass"
   echo "Restricted TLS API and cleanup worker fixture completed; provider absence was synthetic."
 fi
