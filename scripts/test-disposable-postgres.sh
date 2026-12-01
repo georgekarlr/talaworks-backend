@@ -85,7 +85,7 @@ if [[ $# -gt 1 || ($# -eq 1 && "$1" != "--check-only" && "$1" != "--tls" && "$1"
   echo "Usage: bash scripts/test-disposable-postgres.sh [--check-only|--tls|--tls-node]" >&2
   exit 2
 fi
-check_sql_delimiters "${sql_sequence[@]}" tests/sql/restricted-tls-fixture.sql
+check_sql_delimiters "${sql_sequence[@]}" tests/sql/restricted-tls-fixture.sql tests/sql/restricted-output-denials.sql
 if [[ "${1:-}" == "--check-only" ]]; then
   echo "Static delimiter check passed; SQL has NOT been executed."
   exit 0
@@ -267,6 +267,41 @@ SQL
   # Reuse only this cluster and private admin socket for concurrent fixture checks.
   source scripts/disposable-concurrency.sh
   run_disposable_concurrency
+  echo "== Actual restricted TLS output privilege denials =="
+  # Read only synthetic IDs from the already completed concurrency fixture.
+  output_ids="$(admin -Atc "select id,object_id,attempt_id,attachment_id from tw_identity.approval_output_reservations where draft_id='a0000000-0000-4000-8000-000000000001' and released_at is null")"
+  IFS='|' read -r out_res out_obj out_attempt out_att <<< "$output_ids"
+  for identifier in "$out_res" "$out_obj" "$out_attempt" "$out_att"; do
+    [[ "$identifier" =~ ^[0-9a-f-]{36}$ ]]
+  done
+  output_denials() {
+    local role="$1"
+    printf '%s\n' 'begin;' "set local role $role;" \
+      "set local tw.test_output_reservation='$out_res';" \
+      "set local tw.test_output_object='$out_obj';" \
+      "set local tw.test_output_attempt='$out_attempt';" \
+      "set local tw.test_output_attachment='$out_att';"
+    if [[ "$role" == tw_attachment_service ]]; then
+      cat <<'SQL'
+set local request.jwt.claims='{"sub":"00000000-0000-4000-8000-000000000001","session_id":"10000000-0000-4000-8000-000000000001"}';
+do $$begin
+ if not tw_identity.attachment_bind_runtime(jsonb_build_array(jsonb_build_object('destinationId','60000000-0000-4000-8000-000000000001','mode','talaworks_managed','fingerprint',repeat('a',64)))) then raise exception 'Expected restricted API manifest binding failed';end if;
+end $$;
+SQL
+    fi
+    cat tests/sql/restricted-output-denials.sql
+    printf '%s\n' 'rollback;'
+  }
+  output_denials tw_attachment_service | api verify-full
+  output_denials tw_attachment_cleanup | worker verify-full
+  admin <<'SQL'
+do $$begin
+ if tw_identity.destination_charged_bytes('60000000-0000-4000-8000-000000000001')<>1025
+ or (select count(*) from tw_identity.approval_output_releases where submission_id='80000000-0000-4000-8000-000000000002')<>1
+ then raise exception 'Restricted output denial changed charge or release';end if;
+end $$;
+SQL
+  echo "Restricted output denials passed: both TLS service roles, 30 private functions, 4 private relations, 10 direct operation denials per role; no grants added."
   if [[ "${1:-}" == "--tls-node" ]]; then
     pg openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=untrusted \
       -keyout "$work/untrusted.key" -out "$work/untrusted.crt" 2>/dev/null
