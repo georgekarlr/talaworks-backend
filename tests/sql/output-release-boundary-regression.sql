@@ -1,7 +1,7 @@
 begin;
 do $$begin
  if exists(select 1 from tw_identity.data_intake_gate where approval_output_enabled) then raise exception 'Unexpected activation';end if;
- if has_function_privilege('authenticated','tw_identity.approve_and_release_output(uuid,integer,integer,text,boolean)','EXECUTE') or has_function_privilege('tw_attachment_service','tw_identity.approve_and_release_output(uuid,integer,integer,text,boolean)','EXECUTE') or has_function_privilege('tw_attachment_cleanup','tw_identity.finish_bound_output_cleanup(uuid,uuid,uuid,text,uuid,text,text)','EXECUTE') then raise exception 'Output release privilege boundary failed';end if;
+ if has_function_privilege('authenticated','tw_identity.approve_and_release_output(uuid,integer,integer,text,boolean)','EXECUTE') or has_function_privilege('tw_attachment_service','tw_identity.approve_and_release_output(uuid,integer,integer,text,boolean)','EXECUTE') or has_function_privilege('tw_attachment_cleanup','tw_identity.bound_output_cleanup_target(uuid,uuid,text,text)','EXECUTE') or has_function_privilege('tw_attachment_cleanup','tw_identity.finish_bound_output_cleanup(uuid,uuid,uuid,text,uuid,text,text)','EXECUTE') then raise exception 'Output release privilege boundary failed';end if;
 end $$;
 insert into auth.users(id,email,email_confirmed_at)
 select ('00000000-0000-4000-8000-'||lpad(i::text,12,'0'))::uuid,'data'||i||'@example.invalid',now() from generate_series(1,3) i;
@@ -59,5 +59,23 @@ do $$declare d uuid:='a0000000-0000-4000-8000-000000000001';r uuid:='b0000000-00
  update tw_identity.data_case_workflow set state='rejected',decision='rejected' where submission_id='80000000-0000-4000-8000-000000000001';
  if not exists(select 1 from tw_identity.approval_output_reservations where id=r and cleanup_key is not null and released_at is null) then raise exception 'Rejection did not preserve pending cleanup';end if;
  if tw_identity.output_ready_for_release(d,slots,dst) or tw_identity.destination_charged_bytes(dst)<>1000 then raise exception 'Pending removal lost charge or allowed release';end if;
+end $$;
+-- Reconciliation candidates stay charged when the physical generation is unknown.
+-- Unclaimed cancellation must not require provider deletion. Repeated marking
+-- of a claimed reservation must preserve the original reconciliation identity.
+do $$declare d uuid:='a0000000-0000-4000-8000-000000000001';dst uuid:='60000000-0000-4000-8000-000000000001';s uuid:='70000000-0000-4000-8000-000000000001';u uuid;c uuid;k uuid;requested timestamptz;begin
+ insert into tw_identity.approval_output_reservations(draft_id,destination_id,slot_id,request_key,expected_bytes,expected_mime,expected_sha256,expires_at)
+ values(d,dst,s,gen_random_uuid(),100,'application/pdf',repeat('c',64),now()+interval '5 minutes') returning id into u;
+ insert into tw_identity.approval_output_reservations(draft_id,destination_id,slot_id,request_key,expected_bytes,expected_mime,expected_sha256,expires_at,attempt_id,claim_revision)
+ values(d,dst,s,gen_random_uuid(),200,'application/pdf',repeat('d',64),now()+interval '5 minutes',gen_random_uuid(),1) returning id into c;
+ if tw_identity.destination_charged_bytes(dst)<>1300 then raise exception 'Unexpected fixture charge';end if;
+ perform tw_identity.mark_output_for_cleanup(d,u);
+ if not exists(select 1 from tw_identity.approval_output_reservations where id=u and released_at is not null and cleanup_key is null) then raise exception 'Unclaimed cancellation not released';end if;
+ perform tw_identity.mark_output_for_cleanup(d,c);
+ select cleanup_key,cleanup_requested_at into strict k,requested from tw_identity.approval_output_reservations where id=c;
+ if k is null or requested is null then raise exception 'Unknown-generation cleanup not marked';end if;
+ perform tw_identity.mark_output_for_cleanup(d,c);
+ if not exists(select 1 from tw_identity.approval_output_reservations where id=c and cleanup_key=k and cleanup_requested_at=requested and released_at is null and generation is null) then raise exception 'Reconciliation identity changed or uncertain charge released';end if;
+ if tw_identity.destination_charged_bytes(dst)<>1200 then raise exception 'Unknown generation lost charge';end if;
 end $$;
 rollback;
