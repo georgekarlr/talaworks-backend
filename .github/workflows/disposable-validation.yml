@@ -37,19 +37,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22.18.0'
-      - name: Diagnostic pg lock candidate (no runtime dependency changes)
+      - name: Locked diagnostic pg driver (no runtime dependency changes)
         run: |
           npm ci --ignore-scripts
-          if ! git ls-files --error-unmatch scripts/pg-validation/package-lock.json >/dev/null 2>&1; then
-            npm --prefix scripts/pg-validation install --package-lock-only --ignore-scripts --omit=optional
-            echo 'DIAGNOSTIC_LOCK_BEGIN'
-            base64 -w0 scripts/pg-validation/package-lock.json
-            echo
-            echo 'DIAGNOSTIC_LOCK_END'
-            echo "::error::Diagnostic lockfile requires review and commit."
-            exit 1
-          fi
+          git ls-files --error-unmatch scripts/pg-validation/package-lock.json
           npm --prefix scripts/pg-validation ci --ignore-scripts --omit=optional
+          npm --prefix scripts/pg-validation audit --omit=optional --audit-level=moderate
           npm --prefix scripts/pg-validation ls --all
           test ! -e node_modules/pg
           ln -s ../scripts/pg-validation/node_modules/pg node_modules/pg
