@@ -2,6 +2,8 @@
 # Dedicated disposable CI VM only. Never run on a production host.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+variant="${1:-baseline}"
+[[ "$#" -le 1 && ( "$variant" == baseline || "$variant" == no-procfs-candidate ) ]] || exit 2
 [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_OS:-}" == Linux && "$(id -u)" != 0 ]] || { echo "Requires disposable GitHub Linux runner" >&2; exit 2; }
 # Refuse to overwrite a pre-existing service/account or files.
 if getent passwd talaworks-scanner >/dev/null || [[ -e /opt/talaworks-scanner || -e /etc/talaworks || -e /etc/systemd/system/talaworks-scanner.service || -e /etc/systemd/system/talaworks-scanner.service.d ]]; then
@@ -11,7 +13,7 @@ work="$(mktemp -d)"
 chmod 700 "$work"
 cleanup() {
   sudo systemctl stop talaworks-scanner.service >/dev/null 2>&1 || true
-  sudo rm -f /etc/systemd/system/talaworks-scanner.service /etc/systemd/system/talaworks-scanner.service.d/90-disposable-probe.conf
+  sudo rm -f /etc/systemd/system/talaworks-scanner.service /etc/systemd/system/talaworks-scanner.service.d/90-disposable-probe.conf /etc/systemd/system/talaworks-scanner.service.d/80-disposable-isolation.conf
   sudo rmdir /etc/systemd/system/talaworks-scanner.service.d 2>/dev/null || true
   sudo systemctl daemon-reload
   sudo rm -rf /opt/talaworks-scanner /etc/talaworks
@@ -22,16 +24,25 @@ trap cleanup EXIT
 sudo useradd --system --no-create-home --shell /usr/sbin/nologin talaworks-scanner
 sudo install -d -m 0755 /opt/talaworks-scanner
 sudo install -m 0644 scanner/service.py scanner/structure.py /opt/talaworks-scanner/
+if [[ "$variant" == no-procfs-candidate ]]; then
+  /usr/bin/python3 scripts/build-disposable-scanner-candidate.py "$work/candidate-service.py"
+  sudo install -m 0644 "$work/candidate-service.py" /opt/talaworks-scanner/service.py
+  sudo install -m 0644 scripts/disposable-scanner-isolation-probe.py /opt/talaworks-scanner/isolation-probe.py
+fi
 sudo install -d -m 0700 /etc/talaworks
 (umask 077; openssl rand -hex 32 > "$work/token")
 sudo install -m 0600 "$work/token" /etc/talaworks/scanner-token
 sudo install -m 0644 scanner/talaworks-scanner.service /etc/systemd/system/talaworks-scanner.service
+if [[ "$variant" == no-procfs-candidate ]]; then
+  sudo install -d -m 0755 /etc/systemd/system/talaworks-scanner.service.d
+  printf '%s\n' '[Service]' 'ExecStartPre=/usr/bin/python3 -I /opt/talaworks-scanner/isolation-probe.py' | sudo tee /etc/systemd/system/talaworks-scanner.service.d/80-disposable-isolation.conf >/dev/null
+fi
 sudo systemctl daemon-reload
 sudo systemd-analyze verify talaworks-scanner.service
 # Use the shipped service sandbox settings and actual bubblewrap implementation.
 # Probe benign data under the dedicated UID before fetching signatures.
 echo "== Bubblewrap structural parser and isolation probe =="
-sudo -u talaworks-scanner /usr/bin/python3 -I - <<'PY'
+sudo -u talaworks-scanner /usr/bin/python3 -I - "$variant" <<'PY'
 import hashlib, os, pathlib, subprocess, sys, tempfile
 from unittest.mock import patch
 sys.path.insert(0, "/opt/talaworks-scanner")
@@ -60,13 +71,17 @@ with tempfile.TemporaryDirectory(prefix="tw-probe-") as directory:
         print("Actual sandbox failure returned unknown; no unsandboxed fallback.", flush=True)
         raise
     assert code == 0 and out.strip() == "text/plain", "sandboxed structure probe failed"
-    code, out = sandbox(p, ["/usr/bin/python3", "-I", "-c",
-        "import os; from pathlib import Path; assert Path('/work/input').read_bytes(); "
-        "assert not Path('/etc/talaworks/scanner-token').exists(); "
-        "assert not Path('/root').exists(); assert not Path('/home').exists(); "
-        "assert 'CREDENTIALS_DIRECTORY' not in os.environ; "
-        "assert os.stat('/proc/self/ns/net').st_ino != " + str(os.stat('/proc/self/ns/net').st_ino) + "; print('isolated')"], 8)
-    assert code == 0 and out.strip() == "isolated", "sandbox isolation probe failed"
+    if sys.argv[1] == "baseline":
+        code, out = sandbox(p, ["/usr/bin/python3", "-I", "-c",
+            "import os; from pathlib import Path; assert Path('/work/input').read_bytes(); "
+            "assert not Path('/etc/talaworks/scanner-token').exists(); "
+            "assert not Path('/root').exists(); assert not Path('/home').exists(); "
+            "assert 'CREDENTIALS_DIRECTORY' not in os.environ; "
+            "assert os.stat('/proc/self/ns/net').st_ino != " + str(os.stat('/proc/self/ns/net').st_ino) + "; print('isolated')"], 8)
+        assert code == 0 and out.strip() == "isolated", "sandbox isolation probe failed"
+    else:
+        code, out = sandbox(p, ["/usr/bin/python3", "-I", "-c", "from pathlib import Path; assert not list(Path('/proc').iterdir()); print('isolated')"], 8)
+        assert code == 0 and out.strip() == "isolated", "empty procfs probe failed"
 print("Actual bubblewrap structural parser and host/credential isolation probe passed.")
 PY
 # Use official freshclam only; no unofficial or synthetic signature substitute.
@@ -76,6 +91,9 @@ sudo timeout 150s /usr/bin/freshclam --stdout
 # Readiness is an actual HTTP connection to the shipped systemd service.
 sudo systemctl start talaworks-scanner.service
 sudo systemctl is-active --quiet talaworks-scanner.service
+if [[ "$variant" == no-procfs-candidate ]]; then
+  sudo journalctl -u talaworks-scanner.service --no-pager -o cat --grep='^TW_SCANNER_CANDIDATE isolation:' -n 1 | grep -F "immutable input and unreachable parent loopback passed"
+fi
 # Wait only for a bounded unauthenticated loopback response, not a clean verdict.
 ready=false
 for i in {1..30}; do
