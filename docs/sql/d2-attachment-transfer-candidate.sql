@@ -56,7 +56,7 @@ end $$;
 create function tw_identity.record_attachment_stored(p_res uuid,p_attempt uuid,p_object uuid,p_generation text) returns void
 language plpgsql security definer set search_path='' as $$
 begin
- if p_generation is null or p_generation !~ '^[A-Za-z0-9._-]{1,512}$' then raise exception 'Invalid generation' using errcode='22023';end if;
+ if p_generation is null or length(p_generation) not between 1 and 512 or p_generation ~ '[^A-Za-z0-9._-]' then raise exception 'Invalid generation' using errcode='22023';end if;
  update tw_identity.attachment_transfer_attempts t set state='stored',generation=p_generation,stored_at=clock_timestamp()
  from tw_identity.attachment_reservations r where t.reservation_id=p_res and t.attempt_id=p_attempt and r.id=t.reservation_id and r.object_id=p_object and t.state='claimed';
  if not found and not exists(select 1 from tw_identity.attachment_transfer_attempts t join tw_identity.attachment_reservations r on r.id=t.reservation_id where t.reservation_id=p_res and t.attempt_id=p_attempt and r.object_id=p_object and t.generation=p_generation and t.state in ('stored','committed')) then raise exception 'Unknown transfer' using errcode='40001';end if;
