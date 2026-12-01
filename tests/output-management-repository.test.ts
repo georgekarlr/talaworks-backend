@@ -29,3 +29,16 @@ test('wrong scope or unverified response rolls back, and failed manifest stops c
  }
  const f=fixture(released,false);await assert.rejects(f.repo.command(command));assert.equal(f.calls.some(x=>x.sql.includes('service_output_command')),false);
 });
+
+test('policy response is a strict enum and slot minimum agrees with the immutable policy',async()=>{
+ const optional={...status,policy:'optional_files',slots:[{...slot,minFiles:0}]};
+ const statusOnly={...status,policy:'status_only',draftId:null,revision:null,slots:[],items:[],allowedCommands:[]};
+ for(const valid of [status,optional,statusOnly]){
+  const f=fixture(valid);assert.deepEqual(await f.repo.status(),valid);
+  assert.equal(f.calls.at(-1)?.sql,'COMMIT');assert.equal(f.destroyed(),false);
+ }
+ for(const bad of [{...status,policy:['required_files']},{...status,policy:{value:'required_files'}},{...status,policy:'optional_files'},{...status,slots:[{...slot,minFiles:0}]},{...statusOnly,policy:'required_files'}]){
+  const f=fixture(bad);await assert.rejects(f.repo.status());
+  assert.equal(f.calls.at(-1)?.sql,'ROLLBACK');assert.equal(f.destroyed(),true);
+ }
+});
