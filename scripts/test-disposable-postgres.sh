@@ -81,8 +81,8 @@ sql_sequence=(
   docs/sql/d2-output-command-candidate.sql
   tests/sql/output-command-boundary-regression.sql
 )
-if [[ $# -gt 1 || ($# -eq 1 && "$1" != "--check-only" && "$1" != "--tls") ]]; then
-  echo "Usage: bash scripts/test-disposable-postgres.sh [--check-only|--tls]" >&2
+if [[ $# -gt 1 || ($# -eq 1 && "$1" != "--check-only" && "$1" != "--tls" && "$1" != "--tls-node") ]]; then
+  echo "Usage: bash scripts/test-disposable-postgres.sh [--check-only|--tls|--tls-node]" >&2
   exit 2
 fi
 check_sql_delimiters "${sql_sequence[@]}" tests/sql/restricted-tls-fixture.sql
@@ -91,7 +91,8 @@ if [[ "${1:-}" == "--check-only" ]]; then
   exit 0
 fi
 tls=false
-if [[ "${1:-}" == "--tls" ]]; then tls=true; fi
+if [[ "${1:-}" == "--tls" || "${1:-}" == "--tls-node" ]]; then tls=true; fi
+if [[ "${1:-}" == "--tls-node" ]]; then command -v node >/dev/null || { echo "Missing Node" >&2; exit 2; }; fi
 if $tls; then command -v openssl >/dev/null || { echo "Missing openssl" >&2; exit 2; }; fi
 for cmd in initdb pg_ctl psql; do
   command -v "$cmd" >/dev/null || { echo "Missing local PostgreSQL tool: $cmd" >&2; exit 2; }
@@ -262,9 +263,33 @@ do $$begin
  if tw_identity.destination_charged_bytes('60000000-0000-4000-8000-000000000001')<>0 then raise exception 'Verified absence did not release capacity';end if;
 end $$;
 SQL
-  rm -f "$work/pgpass"
   echo "Restricted TLS API and cleanup worker fixture completed; provider absence was synthetic."
   # Reuse only this cluster and private admin socket for concurrent fixture checks.
   source scripts/disposable-concurrency.sh
   run_disposable_concurrency
+  if [[ "${1:-}" == "--tls-node" ]]; then
+    pg openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=untrusted \
+      -keyout "$work/untrusted.key" -out "$work/untrusted.crt" 2>/dev/null
+    pg node --experimental-strip-types --dns-result-order=ipv4first scripts/disposable-node-pg.ts "$work" api
+    reservation="$(admin -Atc "select id from tw_identity.attachment_reservations where request_key='92000000-0000-4000-8000-000000000002'")"
+    [[ "$reservation" =~ ^[0-9a-f-]{36}$ ]]
+    admin <<SQL
+begin;
+set local role authenticated;
+set local request.jwt.claims='{"sub":"00000000-0000-4000-8000-000000000002","session_id":"10000000-0000-4000-8000-000000000002"}';
+select public.tw_d2_request_attachment_removal('80000000-0000-4000-8000-000000000001','$reservation',3,true);
+commit;
+SQL
+    pg node --experimental-strip-types --dns-result-order=ipv4first scripts/disposable-node-pg.ts "$work" cleanup "$reservation"
+    admin <<'SQL'
+do $$begin
+ if tw_identity.destination_charged_bytes('60000000-0000-4000-8000-000000000001')<>601
+ or (select revision from tw_identity.data_submissions where id='80000000-0000-4000-8000-000000000001')<>5
+ or not exists(select 1 from tw_identity.attachment_reservations where request_key='92000000-0000-4000-8000-000000000002' and released_at is not null and release_reason='verified_absent')
+ then raise exception 'Node adapter cleanup accounting mismatch';end if;
+end $$;
+SQL
+    echo "Node pg adapter integration completed; provider evidence was synthetic."
+  fi
+  rm -f "$work/pgpass"
 fi
