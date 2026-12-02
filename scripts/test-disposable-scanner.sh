@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 variant="${1:-baseline}"
-[[ "$#" -le 1 && ( "$variant" == baseline || "$variant" == no-procfs-candidate || "$variant" == cvd-certs-candidate ) ]] || exit 2
+[[ "$#" -le 1 && ( "$variant" == baseline || "$variant" == no-procfs-candidate || "$variant" == cvd-certs-candidate || "$variant" == bounded-cvd-certs-candidate ) ]] || exit 2
 [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_OS:-}" == Linux && "$(id -u)" != 0 ]] || { echo "Requires disposable GitHub Linux runner" >&2; exit 2; }
 # Refuse to overwrite a pre-existing service/account or files.
 if getent passwd talaworks-scanner >/dev/null || [[ -e /opt/talaworks-scanner || -e /etc/talaworks || -e /etc/systemd/system/talaworks-scanner.service || -e /etc/systemd/system/talaworks-scanner.service.d ]]; then
@@ -26,7 +26,7 @@ sudo install -d -m 0755 /opt/talaworks-scanner
 sudo install -m 0644 scanner/service.py scanner/structure.py /opt/talaworks-scanner/
 if [[ "$variant" != baseline ]]; then
   /usr/bin/python3 scripts/build-disposable-scanner-candidate.py "$work/candidate-service.py" "$variant"
-  if [[ "$variant" == cvd-certs-candidate ]]; then
+  if [[ "$variant" == cvd-certs-candidate || "$variant" == bounded-cvd-certs-candidate ]]; then
     # Accept only package-owned public certificate files, not arbitrary config.
     /usr/bin/python3 - <<'PY_CERTS'
 import pathlib, stat, subprocess
