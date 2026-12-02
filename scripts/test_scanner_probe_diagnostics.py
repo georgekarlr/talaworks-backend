@@ -10,6 +10,8 @@ module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 classify_mount = module.classify_mount
 classify_engine = module.classify_engine
+summarize_scan = module.summarize_scan
+diagnostic_tags = module.diagnostic_tags
 
 
 class MountDiagnosticTests(unittest.TestCase):
@@ -54,6 +56,20 @@ class EngineDiagnosticTests(unittest.TestCase):
         self.assertEqual(classify_engine(b"/private/random-path: No such file"), "other-missing-dependency")
         self.assertEqual(classify_engine(b"x" * 512 + b"/proc/self/maps"), "other-engine-diagnostic")
         self.assertEqual(classify_engine(b""), "none")
+
+
+class ScanEvidenceTests(unittest.TestCase):
+    def test_complete_summary_and_missing_evidence(self):
+        raw = b"/work/input: OK\nKnown viruses: 123\nScanned files: 1\nInfected files: 0\n"
+        self.assertEqual(summarize_scan(raw), "scanned-one=yes,infected-zero=yes,fixture-ok=yes,signatures-loaded=yes,reported-error=no")
+        self.assertIn("scanned-one=no", summarize_scan(raw.replace(b"Scanned files: 1", b"Scanned files: 10")))
+        self.assertIn("reported-error=yes", summarize_scan(raw + b"Total errors: 2\n"))
+        self.assertEqual(summarize_scan(b"x" * 16385), "oversized")
+
+    def test_tags_are_bounded_and_redacted(self):
+        self.assertEqual(diagnostic_tags(b"LibClamAV Warning: bytecode interpreter"), "warning,bytecode,interpreter,engine")
+        self.assertEqual(diagnostic_tags(b"/private/unlisted/path"), "unclassified")
+        self.assertEqual(diagnostic_tags(b"x" * 2048 + b"warning"), "unclassified")
 
 
 if __name__ == "__main__":
