@@ -3,16 +3,13 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {createB2PrivateStore} from '../src/storage/b2-private-store.ts';
 import {transferAttachment,type TransferRepository,type TransferClaim} from '../src/storage/attachment-transfer.ts';
-import {createLocalContentScanner} from '../src/storage/content-scanner-client.ts';
 import type {PrivateObjectStore} from '../src/storage/private-object-store.ts';
-import type {ContentScanner} from '../src/storage/staged-object-verifier.ts';
 const id='10000000-0000-4000-8000-000000000001',destinationId='20000000-0000-4000-8000-000000000001',reservationId='30000000-0000-4000-8000-000000000001';
 const bytes=Buffer.from('%PDF-synthetic fixture');
 const digest=createHash('sha256').update(bytes).digest('hex'),sha1=createHash('sha1').update(bytes).digest('hex');
 const claim:TransferClaim={objectId:id,expectedBytes:bytes.length,expectedSha256:digest,expectedMime:'application/pdf',allowedMimeTypes:['application/pdf'],expiresAt:Date.now()+300000,reservationId,destinationId,draftRevision:1,attemptId:id};
 const name='fixture/'+destinationId+'/'+id;
 const generation='4_z_fixture';
-const clean:ContentScanner={async scan(_bytes,mime){return {status:'clean',mime};}};
 const receipt={attachmentId:id,submissionId:id,slotId:id,revision:2,bytes:bytes.length,mime:'application/pdf'};
 const config={destinationId,bucketId:'bucket123',keyId:'fixture-key',applicationKey:'fixture-secret',prefix:'fixture/'};
 function fakeProvider(options:{publicBucket?:boolean;wrongGeneration?:boolean;queryForm?:boolean;unsafeUrl?:boolean;wrongHash?:boolean;overbroad?:boolean}={}){
@@ -55,26 +52,13 @@ test('a mismatched object generation cannot be read back',async()=>{
  const ref=await f.store.put(claim,bytes,signal);
  await assert.rejects(async()=>{for await(const _ of f.store.reader(ref).read(id,bytes.length,signal)){}},/PRIVATE_STORAGE_UNAVAILABLE/);
 });
-test('transfer records exact generation before scan/commit; failed scan or lost response never auto-retries',async()=>{
- for(const scenario of ['clean','rejected','lost-write','lost-commit']){
+test('transfer records exact generation before integrity commit; failed readback or lost response never auto-retries',async()=>{
+ for(const scenario of ['stored','corrupt-read','lost-write','lost-commit']){
   const calls:string[]=[];
   const repo:TransferRepository={async claim(){calls.push('claim');return claim;},async recordStored(){calls.push('stored');},async commitVerified(_claim,ref,evidence){calls.push('commit');assert.equal(ref.generation,generation);assert.equal(evidence.sha256,digest);if(scenario==='lost-commit')throw Error('unknown');return receipt;}};
-  const store:PrivateObjectStore={destinationId,async put(){calls.push('put');if(scenario==='lost-write')throw Error('unknown');return {objectId:id,generation};},reader(){return {async *read(){calls.push('read');yield bytes;}};}};
-  const scanner:ContentScanner={async scan(_bytes,mime){calls.push('scan');return scenario==='rejected'?{status:'rejected'}:{status:'clean',mime};}};
-  const work=transferAttachment({reservationId,expectedRevision:1,bytes},repo,store,scanner);
-  if(scenario==='clean')assert.deepEqual(await work,receipt);else await assert.rejects(work,/ATTACHMENT_TRANSFER_UNCONFIRMED/);
-  assert.deepEqual(calls,scenario==='lost-write'?['claim','put']:scenario==='rejected'?['claim','put','stored','read','scan']:['claim','put','stored','read','scan','commit']);
- }
-});
-test('scanner client requires digest-bound structural and malware results; unknown fails closed',async()=>{
- for(const variant of ['clean','wrong-digest','wrong-mime','unknown','unavailable']){
-  const scanner=createLocalContentScanner({port:3322,token:'a'.repeat(43)},async(input,init)=>{
-   assert.equal(String(input),'http://127.0.0.1:3322/v1/scan');assert.equal(init?.redirect,'error');
-   const h=new Headers(init?.headers);assert.equal(h.get('X-Content-Sha256'),digest);
-   if(variant==='unavailable')return new Response(null,{status:503});
-   return Response.json({status:'clean',sha256:variant==='wrong-digest'?'x':digest,bytes:bytes.length,mime:variant==='wrong-mime'?'image/png':'application/pdf',structuralValidation:'passed',malwareScan:variant==='unknown'?'unknown':'clean'});
-  });
-  const r=await scanner.scan(bytes,'application/pdf',new AbortController().signal);
-  assert.equal(r.status,variant==='clean'?'clean':'unknown');
+  const store:PrivateObjectStore={destinationId,async put(){calls.push('put');if(scenario==='lost-write')throw Error('unknown');return {objectId:id,generation};},reader(){return {async *read(){calls.push('read');yield scenario==='corrupt-read'?Buffer.alloc(bytes.length):bytes;}};}};
+  const work=transferAttachment({reservationId,expectedRevision:1,bytes},repo,store);
+  if(scenario==='stored')assert.deepEqual(await work,receipt);else await assert.rejects(work,/ATTACHMENT_TRANSFER_UNCONFIRMED/);
+  assert.deepEqual(calls,scenario==='lost-write'?['claim','put']:scenario==='corrupt-read'?['claim','put','stored','read']:['claim','put','stored','read','commit']);
  }
 });
