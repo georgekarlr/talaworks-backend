@@ -86,6 +86,8 @@ jobs:
             variant: no-procfs-candidate
           - runner: ubuntu-26.04
             variant: cvd-certs-candidate
+          - runner: ubuntu-26.04
+            variant: bounded-cvd-certs-candidate
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
     steps:
