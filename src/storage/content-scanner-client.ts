@@ -1,6 +1,9 @@
 import {createHash} from 'node:crypto';
 import {isAttachmentMime} from './attachment-formats.ts';
-import {MAX_STAGED_BYTES,type ContentScanner} from './staged-object-verifier.ts';
+import {MAX_STAGED_BYTES,type StagedMime} from './staged-object-verifier.ts';
+// Historical standalone scanner experiment; not part of the attachment runtime.
+export interface ContentScanner {scan(bytes:Uint8Array,expectedMime:StagedMime,signal:AbortSignal):Promise<{status:'clean';mime:StagedMime}|{status:'rejected'|'unknown'}>;}
+
 // The service must actually perform independent parsing and malware scanning in a sandbox.
 // This client intentionally supports only a locally operated scanner; no user-selected URLs.
 export function createLocalContentScanner(config:{port:number;token:string},http:typeof fetch=fetch):ContentScanner{
