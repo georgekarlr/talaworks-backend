@@ -89,10 +89,10 @@ test('released download routes require both operations and reject wrong method, 
 test('runtime default and unconfigured service do not construct output handlers or contact dependencies',async()=>{
  const f=fixture();const pool:TransferPool={async connect(){throw Error('unexpected database access');}};
  const store:PrivateObjectStore={destinationId:uid(7),async put(){throw Error('unexpected write');},reader(){throw Error('unexpected read');}};
- const stores=new Map([[store.destinationId,store]]),scanner={async scan(){throw Error('unexpected scan');}};
- const service=createAttachmentService(pool,stores,scanner);
+ const stores=new Map([[store.destinationId,store]]);
+ const service=createAttachmentService(pool,stores);
  assert.equal(service.outputManagement,undefined);assert.equal(service.outputList,undefined);assert.equal(service.outputDownload,undefined);
- assert.throws(()=>createAttachmentService(pool,stores,scanner,false,undefined,{management:true,downloads:false}),/OUTPUT_RUNTIME_UNAVAILABLE/);
+ assert.throws(()=>createAttachmentService(pool,stores,false,undefined,{management:true,downloads:false}),/OUTPUT_RUNTIME_UNAVAILABLE/);
  assert.equal(await prepareAttachmentRuntime({},()=>{throw Error('unexpected pool');},f.provider),null);
  assert.equal(f.calls.length,0);
 });
