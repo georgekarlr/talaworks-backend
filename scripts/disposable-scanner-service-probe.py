@@ -108,6 +108,25 @@ def main():
         outcome = verdict.get("status")
         assert outcome in ("unknown", "rejected", "clean")
         emit(label + " verdict=" + outcome + " last-stage=" + stage)
+    # Diagnostic only: test engine startup with the same sandbox and read-only
+    # signature mount, without changing any scan options or verdict requirements.
+    from service import sandbox
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix="tw-engine-probe-") as directory:
+        p = pathlib.Path(directory) / "input"
+        p.write_bytes(b"Fixed benign dependency probe\n")
+        p.chmod(0o400)
+        for label, command in (
+            ("version", ["/usr/bin/clamscan", "--version"]),
+            ("help", ["/usr/bin/clamscan", "--help"]),
+        ):
+            emit("engine-" + label + " begin")
+            try:
+                with patch("service.subprocess.run", side_effect=observed_run):
+                    code, _ = sandbox(p, command, 8, malware=True)
+                emit("engine-" + label + " exit=" + str(code))
+            except Exception:
+                emit("engine-" + label + " unavailable")
     # Diagnostic only: actual unchanged HTTP integration remains the acceptance gate.
 
 
