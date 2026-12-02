@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import {verifyStagedObject,MAX_STAGED_BYTES,type StagedReservation,type ContentScanner} from './staged-object-verifier.ts';
+import {verifyStagedObject,MAX_STAGED_BYTES,type StagedReservation} from './staged-object-verifier.ts';
 import type {PrivateObjectStore,ObjectGeneration} from './private-object-store.ts';
 export type TransferClaim=StagedReservation&{reservationId:string;destinationId:string;draftRevision:number;attemptId:string};
 export type AttachmentReceipt={attachmentId:string;submissionId:string;slotId:string;revision:number;bytes:number;mime:string};
@@ -13,9 +13,9 @@ export interface TransferRepository<R extends AttachmentReceipt=AttachmentReceip
 export class TransferUnavailable extends Error{
  constructor(){super('ATTACHMENT_TRANSFER_UNCONFIRMED');}
 }
-// Internal orchestration only. No route, real repository implementation or scanner provisioned.
+// Internal orchestration only. Keep provider generation and integrity evidence bound to the authorized reservation.
 // Unknown write/commit outcomes keep capacity charged; no automatic retry or deletion.
-export async function transferAttachment<R extends AttachmentReceipt>(input:{reservationId:string;expectedRevision:number;bytes:Uint8Array},repo:TransferRepository<R>,storage:PrivateObjectStore|((destinationId:string)=>PrivateObjectStore|undefined),scanner:ContentScanner,signal=AbortSignal.timeout(45000)){
+export async function transferAttachment<R extends AttachmentReceipt>(input:{reservationId:string;expectedRevision:number;bytes:Uint8Array},repo:TransferRepository<R>,storage:PrivateObjectStore|((destinationId:string)=>PrivateObjectStore|undefined),signal=AbortSignal.timeout(45000)){
  try{
   if(signal.aborted||!Number.isInteger(input.expectedRevision)||input.expectedRevision<1||input.bytes.byteLength<1||input.bytes.byteLength>MAX_STAGED_BYTES)throw new TransferUnavailable();
   const bytes=Buffer.from(input.bytes);
@@ -26,9 +26,9 @@ export async function transferAttachment<R extends AttachmentReceipt>(input:{res
    createHash('sha256').update(bytes).digest('hex')!==claim.expectedSha256||Date.now()>=claim.expiresAt||signal.aborted)throw new TransferUnavailable();
   const ref=await store.put(claim,bytes,signal);
   if(ref.objectId!==claim.objectId||!ref.generation)throw new TransferUnavailable();
-  // Persist known provider generation before scanning, including after cancellation.
+  // Persist known provider generation before integrity verification, including after cancellation.
   await repo.recordStored(claim,ref);
-  const evidence=await verifyStagedObject(claim,store.reader(ref),scanner,Date.now,signal);
+  const evidence=await verifyStagedObject(claim,store.reader(ref),Date.now,signal);
   if(signal.aborted||Date.now()>=claim.expiresAt)throw new TransferUnavailable();
   return await repo.commitVerified(claim,ref,evidence);
  }catch{throw new TransferUnavailable();}
