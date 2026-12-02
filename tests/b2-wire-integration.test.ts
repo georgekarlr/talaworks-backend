@@ -5,7 +5,6 @@ import {createHash} from 'node:crypto';
 import {createB2PrivateStore,createB2RemovalStore,verifyManagedDestination,verifyRemovalDestination} from '../src/storage/b2-private-store.ts';
 import {reconcileAttachmentRemoval} from '../src/storage/attachment-cleanup.ts';
 import {transferAttachment,type TransferClaim,type TransferRepository} from '../src/storage/attachment-transfer.ts';
-import type {ContentScanner} from '../src/storage/staged-object-verifier.ts';
 
 // Stateful protocol fixture only. No provider credentials, DNS or external HTTP.
 // The injected transport accepts only exact synthetic B2 origins and maps them
@@ -115,10 +114,8 @@ test('B2 wire fixture: scoped transfer, streamed generation read and independent
    async recordStored(_c,ref){assert.deepEqual(ref,{objectId,generation});events.push('record');},
    async commitVerified(_c,ref,e){assert.equal(ref.generation,generation);assert.equal(e.sha256,sha256);events.push('commit');return receipt;},
   };
-  // Explicit synthetic scanner verdict; not malware or provider certification.
-  const scanner:ContentScanner={async scan(data,mime){assert.deepEqual(Buffer.from(data),bytes);events.push('scan');return {status:'clean',mime};}};
-  assert.deepEqual(await transferAttachment({reservationId,expectedRevision:1,bytes},repo,store,scanner,signal()),receipt);
-  assert.deepEqual(events,['claim','record','scan','commit']);assert.equal(f.writes(),1);assert.ok(f.present());
+  assert.deepEqual(await transferAttachment({reservationId,expectedRevision:1,bytes},repo,store,signal()),receipt);
+  assert.deepEqual(events,['claim','record','commit']);assert.equal(f.writes(),1);assert.ok(f.present());
   let finished=0;
   const cleanupRepo={async target(){return target;},async finish(t:typeof target){assert.deepEqual(t,target);assert.ok(!f.present());finished++;}};
   assert.deepEqual(await reconcileAttachmentRemoval(reservationId,cleanupRepo,()=>remover,signal()),{status:'released'});
