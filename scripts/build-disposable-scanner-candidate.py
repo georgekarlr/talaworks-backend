@@ -1,4 +1,4 @@
-"""Construct a disposable no-procfs scanner candidate; never modify the source tree."""
+"""Construct disposable scanner candidates; never modify the source tree."""
 import pathlib
 import sys
 
@@ -7,11 +7,20 @@ old = '"--proc", "/proc", "--dev", "/dev"'
 new = '"--dir", "/proc", "--dev", "/dev"'
 if source.count(old) != 1:
     raise SystemExit("Scanner candidate source changed; review required")
-if len(sys.argv) != 2:
-    raise SystemExit("Expected disposable candidate destination")
+if len(sys.argv) != 3 or sys.argv[2] not in ("no-procfs-candidate", "cvd-certs-candidate"):
+    raise SystemExit("Expected disposable candidate destination and variant")
 destination = pathlib.Path(sys.argv[1])
 if destination.name != "candidate-service.py" or destination.exists():
     raise SystemExit("Expected new disposable candidate file")
-# Retain all namespace, credential, read-only input and engine options.
-destination.write_text(source.replace(old, new, 1))
+source = source.replace(old, new, 1)
+if sys.argv[2] == "cvd-certs-candidate":
+    # Only ClamAV's package-provided public CVD verification certificates.
+    # No host /etc mount, private keys, or new environment configuration.
+    old = 'argv += ["--dir", "/var/lib", "--ro-bind", "/var/lib/clamav", "/var/lib/clamav"]'
+    new = 'argv += ["--dir", "/var/lib", "--ro-bind", "/var/lib/clamav", "/var/lib/clamav", "--dir", "/etc/clamav", "--ro-bind", "/etc/clamav/certs", "/etc/clamav/certs"]'
+    if source.count(old) != 1:
+        raise SystemExit("Scanner certificate candidate source changed; review required")
+    source = source.replace(old, new, 1)
+    print("Disposable candidate: add read-only public CVD certificates in malware sandbox only.")
+destination.write_text(source)
 print("Disposable candidate: empty process filesystem; namespace restrictions unchanged.")
