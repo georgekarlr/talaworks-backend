@@ -60,6 +60,27 @@ def observed_run(argv, **kwargs):
         emit(stage + " mount-operation=" + operation + " target=" + target + " errno=" + errno)
     if stage == "malware":
         emit(stage + " dependency=" + classify_engine(raw))
+        # Only fixed benign CI input reaches this probe. Match public package
+        # resources by explicit name; never print arbitrary engine text.
+        for label, token in (
+            ("clamav-config", b"clamav.conf"),
+            ("openssl-config", b"openssl.cnf"),
+            ("openssl-default-certificates", b"cert.pem"),
+            ("openssl-provider", b"ossl-modules"),
+            ("certificate-directory", b"certs"),
+            ("user-config-home", b"home"),
+            ("rust-runtime", b"rust"),
+            ("locale-data", b"locale"),
+            ("clamav-engine", b"libclamav"),
+            ("clamav-package-data", b"/usr/share/clamav"),
+            ("openssl-init", b"openssl"),
+            ("clamav-config-directory", b"/etc/clamav"),
+            ("memory-info", b"meminfo"),
+            ("system-config", b"/etc/"),
+            ("device-resource", b"/dev/"),
+        ):
+            if token in raw.lower():
+                emit(stage + " public-resource=" + label)
         output = kwargs["stdout"]
         output.seek(0)
         result_text = output.read(512)
