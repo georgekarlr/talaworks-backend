@@ -2,7 +2,7 @@ import {readFileSync,openSync,fstatSync,closeSync,constants} from 'node:fs';
 import {isAbsolute} from 'node:path';
 import {parseByosTransferConfig,buildDestinationManifest,type ByosTransferConfig} from './destination-manifest.ts';
 const fail=():never=>{throw Error('ATTACHMENT_RUNTIME_CONFIGURATION_INVALID');};
-export type RuntimeConfig={host:string;port:number;database:string;user:'tw_attachment_api_login';password:string;ca:string;scanner:{port:number;token:string};stores:ByosTransferConfig[];byosStores:ByosTransferConfig[]};
+export type RuntimeConfig={host:string;port:number;database:string;user:'tw_attachment_api_login';password:string;ca:string;stores:ByosTransferConfig[];byosStores:ByosTransferConfig[]};
 type Env=Record<string,string|undefined>;
 export function protectedFile(path:string,max:number){
  if(!isAbsolute(path))return fail();
@@ -26,9 +26,7 @@ export function attachmentRuntimeConfig(env:Env,read=protectedFile):RuntimeConfi
  const host='db.'+project.hostname;
  const password=read(env.TALAWORKS_ATTACHMENT_DB_PASSWORD_FILE??'',4096).trim();
  const ca=read(env.TALAWORKS_ATTACHMENT_DB_CA_FILE??'',65536);
- const token=read(env.TALAWORKS_SCANNER_TOKEN_FILE??'',256).trim();
- const scannerPort=Number(env.TALAWORKS_SCANNER_PORT??3322);
- if(password.length<20||/[\u0000-\u001f\u007f]/.test(password)||!ca.includes('-----BEGIN CERTIFICATE-----')||!/^[A-Za-z0-9_-]{43,128}$/.test(token)||!Number.isInteger(scannerPort)||scannerPort<1024||scannerPort>65535)return fail();
+ if(password.length<20||/[\u0000-\u001f\u007f]/.test(password)||!ca.includes('-----BEGIN CERTIFICATE-----'))return fail();
  const raw:unknown=JSON.parse(read(env.TALAWORKS_ATTACHMENT_DESTINATIONS_FILE??'',65536));
  if(!Array.isArray(raw)||raw.length>32)return fail();
  const stores=raw.map(parseByosTransferConfig);
@@ -41,5 +39,5 @@ export function attachmentRuntimeConfig(env:Env,read=protectedFile):RuntimeConfi
   byosStores=byosRaw.map(parseByosTransferConfig);
  }
  buildDestinationManifest(stores,byosStores);
- return {host,port:5432,database:'postgres',user:'tw_attachment_api_login',password,ca,scanner:{port:scannerPort,token},stores,byosStores};
+ return {host,port:5432,database:'postgres',user:'tw_attachment_api_login',password,ca,stores,byosStores};
 }
