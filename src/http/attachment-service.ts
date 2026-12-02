@@ -6,7 +6,7 @@ import {readCommittedAttachment} from '../storage/attachment-download.ts';
 import type {IncomingMessage,ServerResponse} from 'node:http';
 import {ApiError} from './gateway.ts';
 import {isAttachmentMime} from '../storage/attachment-formats.ts';
-import {MAX_STAGED_BYTES,type ContentScanner} from '../storage/staged-object-verifier.ts';
+import {MAX_STAGED_BYTES} from '../storage/staged-object-verifier.ts';
 import {transferAttachment} from '../storage/attachment-transfer.ts';
 import {createTransferRepository,type TransferPool,type VerifiedActor,type ReserveInput} from '../storage/transfer-repository.ts';
 import type {PrivateObjectStore} from '../storage/private-object-store.ts';
@@ -26,8 +26,8 @@ export interface AttachmentService {
  reserve(verify:()=>Promise<VerifiedActor>,submissionId:string,b:ReserveInput):Promise<unknown>;
  transfer(verify:()=>Promise<VerifiedActor>,submissionId:string,reservationId:string,req:IncomingMessage,res:ServerResponse):Promise<unknown>;
 }
-// Deliberate dependency injection; no default store, scanner, DB pool or production construction.
-export function createAttachmentService(pool:TransferPool,stores:ReadonlyMap<string,PrivateObjectStore>,scanner:ContentScanner,enableFileLifecycle=false,manifest?:readonly RuntimeDestination[],outputOptions={management:false,downloads:false}):AttachmentService{
+// Deliberate dependency injection; no default store, DB pool or production construction.
+export function createAttachmentService(pool:TransferPool,stores:ReadonlyMap<string,PrivateObjectStore>,enableFileLifecycle=false,manifest?:readonly RuntimeDestination[],outputOptions={management:false,downloads:false}):AttachmentService{
  if(!stores.size)throw new Error('ATTACHMENT_SERVICE_UNAVAILABLE');
  const configured=new Map(stores);
  if(manifest&&(manifest.length!==configured.size||new Set(manifest.map(x=>x.destinationId)).size!==manifest.length||manifest.some(x=>!configured.has(x.destinationId))))throw Error('ATTACHMENT_SERVICE_UNAVAILABLE');
@@ -89,7 +89,7 @@ export function createAttachmentService(pool:TransferPool,stores:ReadonlyMap<str
     }
     if(read!==bytes.length||controller.signal.aborted)throw new ApiError(400,'INVALID_REQUEST');
     const bound=async()=>{const current=await verify();if(current.principalId!==actor.principalId||current.sessionId!==actor.sessionId)throw new ApiError(401,'SIGN_IN_REQUIRED');return current;};
-    return await transferAttachment({reservationId,expectedRevision:Number(rev),bytes},createTransferRepository(pool,bound,submissionId,pinnedManifest),id=>configured.get(id),scanner,controller.signal);
+    return await transferAttachment({reservationId,expectedRevision:Number(rev),bytes},createTransferRepository(pool,bound,submissionId,pinnedManifest),id=>configured.get(id),controller.signal);
    }catch(e){if(e instanceof ApiError)throw e;throw new ApiError(409,'ATTACHMENT_TRANSFER_UNCONFIRMED');}
    finally{clearTimeout(timer);res.off('close',onClose);principals.delete(actor.principalId);active--;}
   }
