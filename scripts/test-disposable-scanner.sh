@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 variant="${1:-baseline}"
-[[ "$#" -le 1 && ( "$variant" == baseline || "$variant" == no-procfs-candidate ) ]] || exit 2
+[[ "$#" -le 1 && ( "$variant" == baseline || "$variant" == no-procfs-candidate || "$variant" == cvd-certs-candidate ) ]] || exit 2
 [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_OS:-}" == Linux && "$(id -u)" != 0 ]] || { echo "Requires disposable GitHub Linux runner" >&2; exit 2; }
 # Refuse to overwrite a pre-existing service/account or files.
 if getent passwd talaworks-scanner >/dev/null || [[ -e /opt/talaworks-scanner || -e /etc/talaworks || -e /etc/systemd/system/talaworks-scanner.service || -e /etc/systemd/system/talaworks-scanner.service.d ]]; then
@@ -24,8 +24,29 @@ trap cleanup EXIT
 sudo useradd --system --no-create-home --shell /usr/sbin/nologin talaworks-scanner
 sudo install -d -m 0755 /opt/talaworks-scanner
 sudo install -m 0644 scanner/service.py scanner/structure.py /opt/talaworks-scanner/
-if [[ "$variant" == no-procfs-candidate ]]; then
-  /usr/bin/python3 scripts/build-disposable-scanner-candidate.py "$work/candidate-service.py"
+if [[ "$variant" != baseline ]]; then
+  /usr/bin/python3 scripts/build-disposable-scanner-candidate.py "$work/candidate-service.py" "$variant"
+  if [[ "$variant" == cvd-certs-candidate ]]; then
+    # Accept only package-owned public certificate files, not arbitrary config.
+    /usr/bin/python3 - <<'PY_CERTS'
+import pathlib, stat, subprocess
+root = pathlib.Path("/etc/clamav/certs")
+for path in (root.parent, root):
+    s = path.lstat()
+    assert stat.S_ISDIR(s.st_mode) and s.st_uid == 0 and not s.st_mode & 0o022
+files = list(root.iterdir())
+assert 1 <= len(files) <= 32
+for p in files:
+    s = p.lstat()
+    assert stat.S_ISREG(s.st_mode) and s.st_uid == 0 and not s.st_mode & 0o022
+    assert 1 <= s.st_size <= 65536
+    owner = subprocess.check_output(["dpkg-query", "-S", str(p)], text=True).split(": ", 1)[0]
+    assert owner in ("clamav-freshclam", "clamav-base", "clamav", "libclamav12", "libclamav12:amd64")
+    data = p.read_bytes()
+    assert b"-----BEGIN CERTIFICATE-----" in data and b"PRIVATE KEY" not in data
+print("Package-owned public CVD certificate files verified.")
+PY_CERTS
+  fi
   sudo install -m 0644 "$work/candidate-service.py" /opt/talaworks-scanner/service.py
   sudo install -m 0644 scripts/disposable-scanner-isolation-probe.py /opt/talaworks-scanner/isolation-probe.py
 fi
@@ -33,7 +54,7 @@ sudo install -d -m 0700 /etc/talaworks
 (umask 077; openssl rand -hex 32 > "$work/token")
 sudo install -m 0600 "$work/token" /etc/talaworks/scanner-token
 sudo install -m 0644 scanner/talaworks-scanner.service /etc/systemd/system/talaworks-scanner.service
-if [[ "$variant" == no-procfs-candidate ]]; then
+if [[ "$variant" != baseline ]]; then
   sudo install -d -m 0755 /etc/systemd/system/talaworks-scanner.service.d
   printf '%s\n' '[Service]' 'ExecStartPre=/usr/bin/python3 -I /opt/talaworks-scanner/isolation-probe.py' | sudo tee /etc/systemd/system/talaworks-scanner.service.d/80-disposable-isolation.conf >/dev/null
 fi
@@ -91,7 +112,7 @@ sudo timeout 150s /usr/bin/freshclam --stdout
 # Readiness is an actual HTTP connection to the shipped systemd service.
 sudo systemctl start talaworks-scanner.service
 sudo systemctl is-active --quiet talaworks-scanner.service
-if [[ "$variant" == no-procfs-candidate ]]; then
+if [[ "$variant" != baseline ]]; then
   sudo journalctl -u talaworks-scanner.service --no-pager -o cat --grep='^TW_SCANNER_CANDIDATE isolation:' -n 1 | grep -F "immutable input and unreachable parent loopback passed"
 fi
 # Wait only for a bounded unauthenticated loopback response, not a clean verdict.
