@@ -78,3 +78,58 @@ def classify_engine(raw):
     if b"no such file" in text or b"not found" in text:
         return "other-missing-dependency"
     return "other-engine-diagnostic"
+
+
+def summarize_scan(raw):
+    """Bounded positive evidence only, never raw scan output."""
+    text = raw[:16385]
+    if len(text) > 16384:
+        return "oversized"
+    checks = (
+        ("scanned-one", rb"(?m)^Scanned files:[ \t]*1[ \t]*\r?$"),
+        ("infected-zero", rb"(?m)^Infected files:[ \t]*0[ \t]*\r?$"),
+        ("fixture-ok", rb"(?m)^/work/input: OK[ \t]*\r?$"),
+        ("signatures-loaded", rb"(?m)^Known viruses:[ \t]*[1-9][0-9]*[ \t]*\r?$"),
+        ("reported-error", rb"(?im)^(?:ERROR|WARNING|Total errors:[ \t]*[1-9])"),
+    )
+    return ",".join(label + "=" + ("yes" if re.search(pattern, text) else "no")
+                    for label, pattern in checks)
+
+
+def diagnostic_tags(raw):
+    """Only report known engine terms; unmatched diagnostics stay unidentified."""
+    text = raw[:2048].lower()
+    tags = (
+        ("warning", b"warning"),
+        ("error", b"error"),
+        ("bytecode", b"bytecode"),
+        ("jit", b"jit"),
+        ("interpreter", b"interpreter"),
+        ("memory-mapping", b"mapping"),
+        ("llvm", b"llvm"),
+        ("procfs", b"/proc"),
+        ("cpu", b"cpu"),
+        ("rlimit", b"rlimit"),
+        ("signature", b"signature"),
+        ("database", b"database"),
+        ("certificate", b"certificate"),
+        ("openssl", b"openssl"),
+        ("rar", b"rar"),
+        ("deprecated", b"deprecated"),
+        ("limit", b"limit"),
+        ("unavailable", b"unavailable"),
+        ("failed", b"failed"),
+        ("disabled", b"disabled"),
+        ("unsupported", b"unsupported"),
+        ("fallback", b"falling back"),
+        ("fips", b"fips"),
+        ("timestamp", b"timestamp"),
+        ("not-implemented", b"not implemented"),
+        ("permission-denied", b"permission denied"),
+        ("operation-not-permitted", b"operation not permitted"),
+        ("not-found", b"not found"),
+        ("no-such-file", b"no such file"),
+        ("read-only", b"read-only"),
+        ("engine", b"libclamav"),
+    )
+    return ",".join(label for label, token in tags if token in text) or "unclassified"
