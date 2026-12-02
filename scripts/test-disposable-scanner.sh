@@ -13,7 +13,7 @@ work="$(mktemp -d)"
 chmod 700 "$work"
 cleanup() {
   sudo systemctl stop talaworks-scanner.service >/dev/null 2>&1 || true
-  sudo rm -f /etc/systemd/system/talaworks-scanner.service /etc/systemd/system/talaworks-scanner.service.d/90-disposable-probe.conf /etc/systemd/system/talaworks-scanner.service.d/80-disposable-isolation.conf
+  sudo rm -f /etc/systemd/system/talaworks-scanner.service /etc/systemd/system/talaworks-scanner.service.d/90-disposable-probe.conf /etc/systemd/system/talaworks-scanner.service.d/80-disposable-isolation.conf /etc/systemd/system/talaworks-scanner.service.d/85-disposable-limit.conf
   sudo rmdir /etc/systemd/system/talaworks-scanner.service.d 2>/dev/null || true
   sudo systemctl daemon-reload
   sudo rm -rf /opt/talaworks-scanner /etc/talaworks
@@ -138,5 +138,22 @@ if ! node --experimental-strip-types scripts/disposable-scanner-client.ts "$work
   sudo journalctl -u talaworks-scanner.service --no-pager -o cat --grep='^TW_SCANNER_PROBE ' -n 32 --reverse || true
   # Diagnostic results cannot turn the original failed integration green.
   exit 1
+fi
+if [[ "$variant" == bounded-cvd-certs-candidate ]]; then
+  echo "== Extended fixed benign formats and upload boundary =="
+  /usr/bin/python3 scripts/disposable-scanner-formats.py "$work/formats"
+  format_ok=true
+  node --experimental-strip-types scripts/disposable-scanner-formats.ts "$work/token" "$work/formats" || format_ok=false
+  echo "== Actual engine limit regression under unchanged service restrictions =="
+  sudo systemctl stop talaworks-scanner.service
+  sudo install -m 0644 scripts/disposable-scanner-limit-probe.py /opt/talaworks-scanner/limit-probe.py
+  printf '%s\n' '[Service]' 'ExecStartPre=/usr/bin/python3 -I /opt/talaworks-scanner/limit-probe.py' | sudo tee /etc/systemd/system/talaworks-scanner.service.d/85-disposable-limit.conf >/dev/null
+  sudo systemctl daemon-reload
+  sudo systemd-analyze verify talaworks-scanner.service
+  limit_ok=true
+  sudo systemctl start talaworks-scanner.service || limit_ok=false
+  sudo journalctl -u talaworks-scanner.service --no-pager -o cat --grep='^TW_SCANNER_LIMIT ' -n 12 || true
+  sudo journalctl -u talaworks-scanner.service --no-pager -o cat --grep='^TW_SCANNER_LIMIT fixed benign diagnostic ceilings passed$' -n 1 | grep -F 'TW_SCANNER_LIMIT fixed benign diagnostic ceilings passed' || limit_ok=false
+  "$format_ok" && "$limit_ok" || exit 1
 fi
 echo "Disposable scanner integration completed; no production deployment or credentials used."
