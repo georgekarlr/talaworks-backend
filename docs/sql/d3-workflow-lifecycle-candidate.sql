@@ -239,5 +239,23 @@ language sql stable security definer set search_path='' as $$
  and not exists(select 1 from tw_identity.workflow_submission_units where visit_id=p_visit and step_instance_id=p_step and required and state<>'accepted')
  and not exists(select 1 from tw_identity.workflow_owner_deletions where visit_id=p_visit)
 $$;
+-- Scoped read-back after a lost command response. Staff may see the request
+-- state but not the applicant's unsubmitted draft answers. Later history
+-- projections will handle closed/transferred visits separately.
+create function tw_identity.workflow_unit_detail(p_org uuid,p_group uuid,p_application uuid,p_visit uuid,p_step uuid,p_unit uuid,p_access text) returns jsonb
+language plpgsql security definer set search_path='' as $$
+declare v tw_identity.workflow_visits%rowtype;s tw_identity.workflow_step_instances%rowtype;u tw_identity.workflow_submission_units%rowtype;f tw_identity.workflow_forms%rowtype;
+begin
+ v:=tw_identity.workflow_visit_context(p_org,p_group,p_application,p_visit,p_access);
+ select * into s from tw_identity.workflow_step_instances where visit_id=v.id and id=p_step;
+ if not found then raise exception 'Step unavailable' using errcode='42501';end if;
+ select * into u from tw_identity.workflow_submission_units where visit_id=v.id and step_instance_id=s.id and id=p_unit;
+ if not found then raise exception 'Submission unavailable' using errcode='42501';end if;
+ select * into strict f from tw_identity.workflow_forms where org_id=v.org_id and group_id=v.group_id and version=v.version and step_id=s.step_id and id=u.form_id and purpose=u.kind;
+ return jsonb_build_object('progress',tw_identity.workflow_unit_receipt(v,s,u),'form',f.definition,
+ 'answers',case when p_access='applicant' or u.state in ('submitted','accepted') then u.answers else null end,
+ 'requestInstructions',u.request_instructions,'readyToProceed',tw_identity.workflow_step_ready(v.id,s.id));
+end $$;
+revoke all on function tw_identity.workflow_unit_detail(uuid,uuid,uuid,uuid,uuid,uuid,text) from public,anon,authenticated,tw_attachment_service,tw_attachment_cleanup;
 revoke all on function tw_identity.workflow_require_lifecycle(),tw_identity.workflow_validate_answers(jsonb,jsonb,boolean),tw_identity.workflow_unit_receipt(tw_identity.workflow_visits,tw_identity.workflow_step_instances,tw_identity.workflow_submission_units),tw_identity.workflow_visit_context(uuid,uuid,uuid,uuid,text),tw_identity.workflow_open_step(tw_identity.workflow_visits,uuid,integer),tw_identity.workflow_start(uuid,uuid,integer,uuid),tw_identity.workflow_save_submission(uuid,uuid,uuid,uuid,uuid,uuid,integer,integer,jsonb,boolean),tw_identity.workflow_request_additional(uuid,uuid,uuid,uuid,uuid,integer,uuid,uuid,boolean,text),tw_identity.workflow_accept_submission(uuid,uuid,uuid,uuid,uuid,uuid,integer,integer),tw_identity.workflow_step_ready(uuid,uuid) from public,anon,authenticated,tw_attachment_service,tw_attachment_cleanup;
 commit;
