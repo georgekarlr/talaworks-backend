@@ -88,6 +88,7 @@ sql_sequence=(
   docs/sql/d2-released-output-page-service-candidate.sql
   docs/sql/d2-staff-output-readiness-candidate.sql
   docs/sql/d2-staff-output-page-candidate.sql
+  docs/sql/d2-staff-output-page-service-candidate.sql
   tests/sql/released-output-page-regression.sql
   docs/sql/d2-attachment-readiness-candidate.sql
   docs/sql/d2-draft-attachment-page-candidate.sql
@@ -358,6 +359,60 @@ SQL
 update tw_identity.data_intake_gate set released_output_pages_enabled=false,attachment_downloads_enabled=false,approval_output_downloads_enabled=false where singleton;
 SQL
   echo "Restricted TLS released page and target wrapper tests passed."
+  echo "== Restricted TLS bounded staff management wrappers =="
+  admin <<'SQL'
+insert into tw_identity.data_submissions(id,org_id,group_id,applicant_id,rule_version,creation_key,status,submitted_at,receipt_id)
+values ('80000000-0000-4000-8000-000000000003','20000000-0000-4000-8000-000000000001','30000000-0000-4000-8000-000000000001','00000000-0000-4000-8000-000000000002',1,gen_random_uuid(),'submitted',now(),gen_random_uuid());
+insert into tw_identity.data_case_workflow(submission_id,state) values ('80000000-0000-4000-8000-000000000003','in_review');
+SQL
+  api verify-full <<'SQL'
+begin;
+set local role tw_attachment_service;
+set local request.jwt.claims='{"sub":"00000000-0000-4000-8000-000000000001","session_id":"10000000-0000-4000-8000-000000000001"}';
+do $$begin
+ if not tw_identity.attachment_bind_runtime(jsonb_build_array(jsonb_build_object('destinationId','60000000-0000-4000-8000-000000000001','mode','talaworks_managed','fingerprint',repeat('a',64)))) then raise exception 'Expected manifest binding failed';end if;
+ begin perform tw_identity.service_staff_output_page('80000000-0000-4000-8000-000000000003',1,null,true,null,100);raise exception 'Default-off staff page accepted';exception when insufficient_privilege then null;end;
+end $$;
+rollback;
+SQL
+  admin <<'SQL'
+update tw_identity.data_intake_gate set staff_output_pages_enabled=true where singleton;
+SQL
+  api verify-full <<'SQL'
+begin;
+set local role tw_attachment_service;
+set local request.jwt.claims='{"sub":"00000000-0000-4000-8000-000000000001","session_id":"10000000-0000-4000-8000-000000000001"}';
+do $$
+declare s uuid:='80000000-0000-4000-8000-000000000003';p jsonb;d uuid;receipt jsonb;cmd jsonb;
+begin
+ begin perform tw_identity.service_staff_output_page(s,1,null,true,null,100);raise exception 'Unbound staff page accepted';exception when insufficient_privilege then null;end;
+ if not tw_identity.attachment_bind_runtime(jsonb_build_array(jsonb_build_object('destinationId','60000000-0000-4000-8000-000000000001','mode','talaworks_managed','fingerprint',repeat('a',64)))) then raise exception 'Expected manifest binding failed';end if;
+ p:=tw_identity.service_staff_output_page(s,1,null,true,null,100);
+ if p->'summary'->>'draftId' is not null or not (p->'allowedCommands' ? 'create') then raise exception 'Missing create action';end if;
+ receipt:=tw_identity.service_staff_output_command(s,1,'{"kind":"create","caseRevision":1}');
+ d:=(receipt->>'draftId')::uuid;
+ if d is null or receipt->>'revision' is distinct from '1' or receipt ? 'items' or receipt ? 'slots' then raise exception 'Unbounded or invalid create receipt';end if;
+ p:=tw_identity.service_staff_output_page(s,1,null,true,null,100);
+ if p->'summary'->>'draftId' is distinct from d::text or not (p->'allowedCommands' ? 'take_over') then raise exception 'Draft discovery failed';end if;
+ cmd:=jsonb_build_object('kind','take_over','draftId',d,'caseRevision',1,'revision',1,'confirm',true);
+ begin perform tw_identity.service_staff_output_command(s,2,cmd);raise exception 'Wrong case accepted';exception when invalid_parameter_value then null;end;
+ begin perform tw_identity.service_staff_output_command(s,1,cmd||'{"extra":true}');raise exception 'Unknown command field accepted';exception when invalid_parameter_value then null;end;
+ perform set_config('request.jwt.claims','{"sub":"00000000-0000-4000-8000-000000000003","session_id":"10000000-0000-4000-8000-000000000003"}',true);
+ receipt:=tw_identity.service_staff_output_command(s,1,cmd);
+ if receipt->>'revision' is distinct from '2' or receipt->>'kind' is distinct from 'take_over' then raise exception 'Takeover receipt mismatch';end if;
+ begin perform tw_identity.service_staff_output_page(s,1,1,false,null,100);raise exception 'Stale staff revision accepted';exception when serialization_failure then null;end;
+ begin perform tw_identity.service_staff_output_command(s,1,cmd);raise exception 'Stale command accepted';exception when serialization_failure then null;end;
+ begin perform tw_identity.service_staff_output_command(s,1,jsonb_build_object('kind','approve_release','draftId',d,'caseRevision',1,'revision',2,'reason','Reviewed','confirm',true));raise exception 'Missing required outputs accepted';exception when serialization_failure then null;end;
+ perform set_config('request.jwt.claims','{"sub":"00000000-0000-4000-8000-000000000002","session_id":"10000000-0000-4000-8000-000000000002"}',true);
+ begin perform tw_identity.service_staff_output_page(s,1,null,true,null,100);raise exception 'Applicant staff page accepted';exception when insufficient_privilege then null;end;
+ begin perform tw_identity.service_staff_output_command(s,1,'{"kind":"create","caseRevision":1}');raise exception 'Applicant command accepted';exception when insufficient_privilege then null;end;
+end $$;
+rollback;
+SQL
+  admin <<'SQL'
+update tw_identity.data_intake_gate set staff_output_pages_enabled=false where singleton;
+SQL
+  echo "Restricted TLS bounded staff management wrapper tests passed."
   admin <<'SQL'
 do $$begin
  if tw_identity.destination_charged_bytes('60000000-0000-4000-8000-000000000001')<>1025
