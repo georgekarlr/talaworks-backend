@@ -9,6 +9,7 @@ import { intakeInput } from './group-intake.ts';
 import { dataIntakeInput } from './data-intake.ts';
 import {dataProcessingInput} from './data-processing.ts';
 import {attachmentPlanInput,attachmentPublicationInput} from './attachment-plan.ts';
+import {attachmentPageRequest,attachmentPageProjection} from './attachment-page.ts';
 import {reserveInput,type AttachmentService} from './attachment-service.ts';
 
 function json(res: ServerResponse, status: number, body: unknown) {
@@ -61,6 +62,7 @@ export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch, 
   const dataEnabled=config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true;
   const filesEnabled=dataEnabled&&config?.dataProcessingEnabled===true&&config?.attachmentPlanningEnabled===true;
   // Use the same availability predicates for discovery and dispatch.
+  const attachmentPagesEnabled=()=>filesEnabled&&config?.attachmentPagesEnabled===true&&typeof attachmentService?.download==='function';
   const outputManagementEnabled=()=>filesEnabled&&typeof attachmentService?.outputManagement==='function';
   const outputDownloadsEnabled=()=>filesEnabled&&typeof attachmentService?.outputList==='function'&&typeof attachmentService?.outputDownload==='function';
   return createServer(async (req,res)=>{
@@ -124,7 +126,7 @@ export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch, 
       }
       if(path==='/api/v1/auth/session' && method==='GET') return json(res,200,await gateway.rpc('tw_c2_session',token));
       if(path==='/api/v1/capabilities' && method==='GET') {
-        return json(res,200,{contractVersion:'2026-11-30.v1',capabilities:{acceptedInvitationFlow:true,groupDirectory:config?.groupDirectoryEnabled===true,groupIntakeSettings:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true,dataIntake:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true,dataProcessing:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true,attachmentPlanning:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true&&config?.attachmentPlanningEnabled===true,attachmentDownload:Boolean(attachmentService?.download&&config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true&&config?.attachmentPlanningEnabled===true),fileLifecycle:Boolean(attachmentService?.fileLifecycle&&config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true&&config?.attachmentPlanningEnabled===true),approvalOutputManagement:outputManagementEnabled(),approvalOutputDownloads:outputDownloadsEnabled(),attachmentTransfer:Boolean(attachmentService&&config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true&&config?.attachmentPlanningEnabled===true)}});
+        return json(res,200,{contractVersion:'2026-11-30.v1',capabilities:{acceptedInvitationFlow:true,groupDirectory:config?.groupDirectoryEnabled===true,groupIntakeSettings:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true,dataIntake:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true,dataProcessing:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true,attachmentPlanning:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true&&config?.attachmentPlanningEnabled===true,attachmentDownload:Boolean(attachmentService?.download&&config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true&&config?.attachmentPlanningEnabled===true),fileLifecycle:Boolean(attachmentService?.fileLifecycle&&config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true&&config?.attachmentPlanningEnabled===true),attachmentPages:attachmentPagesEnabled(),approvalOutputManagement:outputManagementEnabled(),approvalOutputDownloads:outputDownloadsEnabled(),attachmentTransfer:Boolean(attachmentService&&config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true&&config?.attachmentPlanningEnabled===true)}});
       }
       const fileControl=path.match(/^\/api\/v1\/organizations\/([^/]+)\/group-directory\/([^/]+)\/file-intake-control$/);
       const fileIntake=path.match(/^\/api\/v1\/file-intake\/([^/]+)\/([^/]+)\/(form|drafts)$/);
@@ -176,6 +178,15 @@ export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch, 
           return json(res,200,await attachmentService.outputManagement(verify,submission,command));
         }
         throw new ApiError(405,'METHOD_NOT_ALLOWED');
+      }
+      const attachmentPage=path.match(/^\/api\/v1\/data-submissions\/([^/]+)\/submitted-attachment-pages$/);
+      if(attachmentPage){
+        if(!attachmentPagesEnabled())throw new ApiError(503,'SERVICE_UNAVAILABLE');
+        if(method!=='GET')throw new ApiError(405,'METHOD_NOT_ALLOWED');
+        const input=attachmentPageRequest(attachmentPage[1],parsed.searchParams);
+        throttle('attachment-read:'+req.socket.remoteAddress);
+        const raw=await gateway.rpc('tw_d2_submitted_attachment_page',token,{p_submission:input.submissionId,p_after:input.after,p_limit:input.limit});
+        return json(res,200,attachmentPageProjection(raw,input));
       }
       const downloads=path.match(/^\/api\/v1\/data-submissions\/([^/]+)\/submitted-attachments(?:\/([^/]+)\/download)?$/);
       if(downloads){
