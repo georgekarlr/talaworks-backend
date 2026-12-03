@@ -136,6 +136,17 @@ do \$\$declare r tw_identity.workflow_attachment_reservations%rowtype;collision 
 end \$\$;
 rollback;
 SQL
+  # Audit all three ledgers, including released historical objects, in this clone.
+  # The existing fixture assertions establish the expected per-destination counts.
+  local identity_audit identity_rows distinct_objects duplicate_objects cross_ledger cross_destination released_collisions
+  identity_audit="$(admin -At -F '|' -f tests/sql/workflow-object-identity-audit.sql)"
+  [[ "$identity_audit" =~ ^[0-9]+\|[0-9]+\|[0-9]+\|[0-9]+\|[0-9]+\|[0-9]+$ ]]
+  IFS='|' read -r identity_rows distinct_objects duplicate_objects cross_ledger cross_destination released_collisions <<< "$identity_audit"
+  if [[ "$identity_rows" == 0 || "$identity_rows" != "$distinct_objects" || "$duplicate_objects" != 0 || "$cross_ledger" != 0 || "$cross_destination" != 0 || "$released_collisions" != 0 ]]; then
+    echo 'Global object inventory audit failed (aggregate counts only).' >&2
+    return 1
+  fi
+  echo 'Global object inventory audit passed for the disposable clone.'
   echo 'Cross-ledger quota races and existing forward object collision checks completed.'
   echo 'Workflow reservation races completed; no storage provider was called.'
 )
