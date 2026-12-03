@@ -117,6 +117,8 @@ sql_sequence=(
   tests/sql/workflow-conditions-regression.sql
   docs/sql/d3-workflow-advanced-publication-candidate.sql
   tests/sql/workflow-advanced-publication-regression.sql
+  docs/sql/d3-workflow-conditional-submission-candidate.sql
+  tests/sql/workflow-conditional-submission-regression.sql
   tests/sql/workflow-transition-regression.sql
   tests/sql/workflow-guidance-regression.sql
   tests/sql/workflow-conversation-regression.sql
