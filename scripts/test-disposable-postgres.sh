@@ -123,6 +123,8 @@ sql_sequence=(
   tests/sql/workflow-conditional-routes-regression.sql
   docs/sql/d3-workflow-conditional-detail-candidate.sql
   tests/sql/workflow-conditional-detail-regression.sql
+  docs/sql/d3-workflow-conditional-guide-candidate.sql
+  tests/sql/workflow-conditional-guide-regression.sql
   tests/sql/workflow-transition-regression.sql
   tests/sql/workflow-guidance-regression.sql
   tests/sql/workflow-conversation-regression.sql
