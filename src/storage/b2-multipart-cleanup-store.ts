@@ -1,5 +1,5 @@
 import {boundedJson,createB2Access,type B2Config} from './b2-private-store.ts';
-import {validateMultipartGeometry} from './multipart-contract.ts';
+import {validateMultipartGeometry,parsePartIntent,verifyProviderPart,type PartIntent} from './multipart-contract.ts';
 import type {MultipartTarget} from './b2-multipart-store.ts';
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const opaque=/^[A-Za-z0-9._-]{1,512}$/;
@@ -50,6 +50,18 @@ export function createB2MultipartCleanupStore(config:B2Config,http:typeof fetch=
   // Observation alone is NOT evidence of quiescence, absence or release.
   async inspect(input:MultipartTarget,id:string|null,signal:AbortSignal):Promise<MultipartObservation>{
    try{const t=validate(input,id,signal);return await observe(t,await authorize(signal),id,signal);}catch{return fail();}
+  },
+  // Read-only recovery of a durable pending part intent, using the same
+  // exact unfinished identity checks. A missing/mismatched part is unknown.
+  async recoverPart(input:MultipartTarget,id:string,intent:PartIntent,signal:AbortSignal){
+   try{
+    if(!opaque.test(id))return fail();
+    const t=validate(input,id,signal),i=parsePartIntent(intent,t),a=await authorize(signal);
+    if((await observe(t,a,id,signal)).state!=='unfinished')return fail();
+    const p=await post(a,'b2_list_parts',{fileId:id,startPartNumber:i.partNumber,maxPartCount:1},signal);
+    if(!Array.isArray(p.parts)||p.parts.length!==1||p.nextPartNumber!==null||signal.aborted)return fail();
+    return verifyProviderPart(p.parts[0],id,i);
+   }catch{return fail();}
   },
   // Only call following an acknowledged, single-use cleanup intent for a
   // frozen and quiescent session. Never infer cancellation from an HTTP error.
