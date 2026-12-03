@@ -30,6 +30,8 @@ test('every option and every route must be covered without duplicates or foreign
 test('whole guide derives primary and if-requested file requirements from exact forms',()=>{
  const g=preparationGuide(parseGuidedWorkflow(def,config,group));
  assert.equal(g.overview,config.overview);
+ assert.deepEqual(g.steps[0].conditionOptions,select.options);
+ assert.deepEqual(g.steps[1].conditionOptions,[]);
  assert.deepEqual(g.steps[0].primaryRequirements,[file]);
  assert.deepEqual(g.steps[0].additionalTemplates[0].requirements,[file]);
  assert.equal(g.steps[0].additionalTemplates[0].when,'if_requested');
