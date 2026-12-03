@@ -28,6 +28,20 @@ export function parseCleanupWork(raw:unknown):CleanupWork{
 export function sameCleanupWork(a:CleanupWork,b:CleanupWork){
  return a.cleanupKey===b.cleanupKey&&a.cleanupKind===b.cleanupKind&&a.providerId===b.providerId&&a.transferAttemptId===b.transferAttemptId&&a.mode===b.mode&&a.fingerprint===b.fingerprint&&Object.entries(a.target).every(([k,v])=>b.target[k as keyof MultipartTarget]===v);
 }
+// Internal helper accepts an acknowledged ledger intent, not client evidence.
+// The caller must obtain it from the bound repository in the current invocation.
+export async function confirmMultipartAbsence(raw:CleanupWork,repo:Pick<MultipartCleanupRepository,'recordAbsent'>,store:ReturnType<typeof createB2MultipartCleanupStore>,signal:AbortSignal):Promise<CleanupWork>{
+ const w=parseCleanupWork(raw);
+ if(w.target.destinationId!==store.destinationId||signal.aborted||w.action==='recovery_required')return fail();
+ if(w.action==='confirmed')return w;
+ if(w.providerId===null||w.cleanupKind===null)return fail();
+ const outcome=w.action==='verify_absence'?await store.verifyAbsent(w.target,w.providerId,signal):await store.remove(w.target,w.providerId,w.cleanupKind,signal);
+ if(outcome!=='verified_absent')return fail();
+ // Persist acknowledged absence even if the original request was cancelled.
+ const saved=parseCleanupWork(await repo.recordAbsent(w));
+ if(saved.action!=='confirmed'||!sameCleanupWork(w,saved))return fail();
+ return saved;
+}
 // No capacity transition here. An unconfirmed removal is never retried
 // automatically; a subsequent explicit invocation can only verify absence.
 export async function reconcileMultipartCleanup(sessionId:string,repo:MultipartCleanupRepository,store:ReturnType<typeof createB2MultipartCleanupStore>,signal:AbortSignal){
@@ -39,13 +53,7 @@ export async function reconcileMultipartCleanup(sessionId:string,repo:MultipartC
    const observation=await store.inspect(w.target,w.providerId,signal);
    return {status:'recovery_required' as const,observation:observation.state,capacityReleased:false as const};
   }
-  if(w.action==='confirmed')return {status:'verified_absent' as const,capacityReleased:false as const};
-  if(w.providerId===null||w.cleanupKind===null)return fail();
-  const outcome=w.action==='verify_absence'?await store.verifyAbsent(w.target,w.providerId,signal):await store.remove(w.target,w.providerId,w.cleanupKind,signal);
-  if(outcome!=='verified_absent')return fail();
-  // Persist acknowledged absence even if the original request was cancelled.
-  const saved=parseCleanupWork(await repo.recordAbsent(w));
-  if(saved.action!=='confirmed'||!sameCleanupWork(w,saved))return fail();
+  await confirmMultipartAbsence(w,repo,store,signal);
   return {status:'verified_absent' as const,capacityReleased:false as const};
  }catch{return fail();}
 }
