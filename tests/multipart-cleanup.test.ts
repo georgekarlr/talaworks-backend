@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {createB2MultipartCleanupStore} from '../src/storage/b2-multipart-cleanup-store.ts';
 import {parseCleanupWork,reconcileMultipartCleanup,type CleanupWork,type MultipartCleanupRepository} from '../src/storage/multipart-cleanup.ts';
 import {createMultipartCleanupRepository} from '../src/storage/multipart-cleanup-repository.ts';
-import {planMultipart} from '../src/storage/multipart-contract.ts';
+import {planMultipart,partGeometry} from '../src/storage/multipart-contract.ts';
 import type {TransferPool} from '../src/storage/transfer-repository.ts';
 const uid=(n:number)=>'10000000-0000-4000-8000-'+String(n).padStart(12,'0');
 const destinationId=uid(1),sessionId=uid(2),objectId=uid(3),transferAttemptId=uid(4),cleanupKey=uid(5),providerId='fixture-b2-id',fingerprint='a'.repeat(64);
@@ -11,6 +11,7 @@ const target={...planMultipart(5000001),destinationId,sessionId,objectId,sha256:
 const name='fixture/'+destinationId+'/'+objectId;
 const work:CleanupWork={action:'cancel',cleanupKind:'cancel',cleanupKey,providerId,transferAttemptId,fingerprint,mode:'talaworks_managed',target};
 const sig=()=>new AbortController().signal;
+const recoveryIntent={...partGeometry(target,1),sha1:'c'.repeat(40),sha256:'d'.repeat(64)};
 function fixture(initial:'start'|'upload'|'absent',fault?:string){
  let state=initial;const calls:string[]=[];
  const row=()=>({accountId:'account',bucketId:'bucket123',fileName:fault==='suffix'?name+'extra':name,fileId:fault==='foreign-id'?'other':providerId,action:state,contentType:'application/octet-stream',contentLength:state==='start'?0:target.bytes,contentSha1:'none',fileInfo:{tw_session_id:fault==='wrong-session'?uid(99):sessionId,tw_sha256:target.sha256}});
@@ -22,6 +23,10 @@ function fixture(initial:'start'|'upload'|'absent',fault?:string){
   const b=JSON.parse(String(init?.body));
   if(method==='b2_list_unfinished_large_files'){assert.equal(b.namePrefix,name);return Response.json({files:state==='start'?[row()]:[],nextFileId:fault==='paginated'?'next':null});}
   if(method==='b2_list_file_versions'){assert.equal(b.prefix,name);return Response.json({files:state==='absent'?[]:fault==='duplicate'?[row(),row()]:[row()],nextFileName:null,nextFileId:null});}
+  if(method==='b2_list_parts'){
+   assert.equal(b.fileId,providerId);assert.equal(b.startPartNumber,1);assert.equal(b.maxPartCount,1);
+   return Response.json({parts:fault==='missing-part'?[]:[{fileId:providerId,partNumber:1,contentLength:recoveryIntent.bytes,contentSha1:fault==='wrong-part-hash'?'0'.repeat(40):recoveryIntent.sha1}],nextPartNumber:fault==='extra-part'?2:null});
+  }
   if(method==='b2_cancel_large_file'||method==='b2_delete_file_version'){
    assert.equal(b.fileId,providerId);assert.equal(state,method==='b2_cancel_large_file'?'start':'upload');if(method==='b2_delete_file_version')assert.equal(b.fileName,name);
    if(fault!=='still-present')state='absent';
@@ -82,4 +87,15 @@ test('cleanup repository pins binding and waits for transaction commit',async()=
  const repo=createMultipartCleanupRepository(pool,{destinationId,fingerprint,mode:'talaworks_managed'});
  await assert.rejects(repo.begin(sessionId));assert.ok(calls.includes('ROLLBACK'));wrong=true;await assert.rejects(repo.begin(sessionId));wrong=false;
  const w=await repo.begin(sessionId);assert.equal((await repo.recordAbsent(w)).action,'confirmed');assert.ok(calls.includes('SET LOCAL ROLE tw_attachment_cleanup'));
+});
+
+test('pending part recovery uses exact scoped B2 listing and never mutates storage',async()=>{
+ const f=fixture('start');
+ assert.deepEqual(await f.store.recoverPart(target,providerId,recoveryIntent,sig()),{partNumber:1,bytes:recoveryIntent.bytes,sha1:recoveryIntent.sha1,sha256:recoveryIntent.sha256});
+ for(const fault of ['missing-part','wrong-part-hash','extra-part','foreign-id']){
+  const x=fixture('start',fault);
+  await assert.rejects(x.store.recoverPart(target,providerId,recoveryIntent,sig()));
+  assert.ok(!x.calls.includes('b2_cancel_large_file'));assert.ok(!x.calls.includes('b2_upload_part'));
+ }
+ assert.ok(f.calls.includes('b2_list_parts'));assert.ok(!f.calls.includes('b2_upload_part'));
 });
