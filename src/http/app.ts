@@ -13,7 +13,8 @@ import {attachmentPlanInput,attachmentPublicationInput} from './attachment-plan.
 import {parseReleasedOutputPage} from '../storage/released-output-repository.ts';
 import {draftPageRequest,draftPageProjection} from './draft-attachment-page.ts';
 import {attachmentPageRequest,attachmentPageProjection} from './attachment-page.ts';
-import {reserveInput,type AttachmentService} from './attachment-service.ts';
+import {parseOutputReservation,parseOutputReceipt} from '../storage/output-transfer-repository.ts';
+import {reserveInput,transferHeaders,type AttachmentService} from './attachment-service.ts';
 
 function json(res: ServerResponse, status: number, body: unknown) {
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
@@ -172,8 +173,14 @@ export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch, 
         if([...parsed.searchParams.keys()].length)throw new ApiError(400,'INVALID_REQUEST');
         const submission=id(staffTransfer[1]),draft=id(staffTransfer[2]),verify=()=>gateway.verifiedTransferActor(token);
         throttle('attachment:'+req.socket.remoteAddress);
-        if(staffTransfer[3])return json(res,200,await attachmentService.transferOutput(verify,submission,draft,id(staffTransfer[3]),req,res));
-        return json(res,201,await attachmentService.reserveOutput(verify,submission,draft,reserveInput(await body(req))));
+        if(staffTransfer[3]){
+          const reservation=id(staffTransfer[3]),headers=transferHeaders(req);
+          const raw=await attachmentService.transferOutput(verify,submission,draft,reservation,req,res);
+          try{return json(res,200,parseOutputReceipt(raw,submission,draft,headers.revision,headers.length));}catch{throw new ApiError(503,'SERVICE_UNAVAILABLE');}
+        }
+        const input=reserveInput(await body(req));
+        const raw=await attachmentService.reserveOutput(verify,submission,draft,input);
+        try{return json(res,201,parseOutputReservation(raw,submission,draft,input));}catch{throw new ApiError(503,'SERVICE_UNAVAILABLE');}
       }
       const staffOutput=path.match(/^\/api\/v1\/data-submissions\/([^/]+)\/(staff-output-pages|staff-output-commands)$/);
       if(staffOutput){
