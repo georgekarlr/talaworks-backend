@@ -158,11 +158,11 @@ language sql stable security definer set search_path='' as $$
  select p_draft is not null and p_destination is not null and p_slots is not null and jsonb_typeof(p_slots)='array' and jsonb_array_length(p_slots)>0 and not exists(
  select 1 from tw_identity.approval_output_reservations r where r.draft_id=p_draft and r.released_at is null and
  (r.cleanup_key is not null or r.committed_at is null or r.attachment_id is null or r.generation is null or r.destination_id<>p_destination or
- not exists(select 1 from jsonb_array_elements(p_slots) s where (s->>'slotId')::uuid=r.slot_id and r.expected_bytes<=(s->>'maxBytes')::bigint and (s->'allowedMimeTypes' ? r.expected_mime))))
+ not exists(select 1 from jsonb_array_elements(p_slots) s where (s->>'slotId')::uuid=r.slot_id and r.expected_bytes<=coalesce((s->>'maxBytes')::bigint,9223372036854775807::bigint) and (s->'allowedMimeTypes' ? r.expected_mime))))
  and not exists(
  select 1 from jsonb_array_elements(p_slots) s where
  (select count(*) from tw_identity.approval_output_reservations r where r.draft_id=p_draft and r.slot_id=(s->>'slotId')::uuid and r.released_at is null)
- not between (s->>'minFiles')::int and (s->>'maxFiles')::int)
+ not between (s->>'minFiles')::bigint and coalesce((s->>'maxFiles')::bigint,9223372036854775807::bigint))
 $$;
 -- Defend the immutable release record itself, not just its caller.
 create function tw_identity.guard_output_release_insert() returns trigger language plpgsql security definer set search_path='' as $$
