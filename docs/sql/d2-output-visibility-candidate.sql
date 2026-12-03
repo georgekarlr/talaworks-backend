@@ -33,7 +33,7 @@ language sql stable set search_path='' as $$
  cross join lateral jsonb_array_elements(v.slots) f(value)
  where s.id=p_submission and s.status='submitted' and s.revision>l.case_revision
  and r.released_at is null and r.cleanup_key is null and r.committed_at is not null and r.attachment_id is not null and r.generation is not null
- and (f.value->>'slotId')::uuid=r.slot_id and r.expected_bytes<=(f.value->>'maxBytes')::bigint and f.value->'allowedMimeTypes' ? r.expected_mime
+ and (f.value->>'slotId')::uuid=r.slot_id and r.expected_bytes<=coalesce((f.value->>'maxBytes')::bigint,9223372036854775807::bigint) and f.value->'allowedMimeTypes' ? r.expected_mime
 $$;
 create function tw_identity.released_output_list(p_submission uuid) returns jsonb
 language plpgsql stable security definer set search_path='' as $$
