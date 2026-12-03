@@ -98,13 +98,13 @@ create index workflow_units_visit on tw_identity.workflow_submission_units(visit
 create table tw_identity.workflow_chat_entries(
  id uuid primary key default gen_random_uuid(),org_id uuid not null,visit_id uuid not null,
  sender_id uuid references tw_identity.principals(id),
- kind text not null check(kind in ('message','submission_requested','submission_received','status_changed','step_changed','group_changed')),
+ kind text not null check(kind in ('message','submission_requested','submission_received','submission_accepted','status_changed','step_changed','group_changed')),
  body text,submission_unit_id uuid,official_status text,
  created_at timestamptz not null default now(),
  foreign key(org_id,visit_id) references tw_identity.workflow_visits(org_id,id),
  foreign key(visit_id,submission_unit_id) references tw_identity.workflow_submission_units(visit_id,id),
  check((kind='message' and sender_id is not null and body is not null and length(btrim(body)) between 1 and 2000 and submission_unit_id is null and official_status is null)
- or (kind in ('submission_requested','submission_received') and body is null and submission_unit_id is not null and official_status is null)
+ or (kind in ('submission_requested','submission_received','submission_accepted') and body is null and submission_unit_id is not null and official_status is null)
  or (kind in ('status_changed','step_changed','group_changed') and body is null and submission_unit_id is null and official_status is not null and official_status in ('awaiting_submission','in_review','completed','transferred','approved','rejected')))
 );
 create index workflow_chat_page on tw_identity.workflow_chat_entries(visit_id,created_at,id);
