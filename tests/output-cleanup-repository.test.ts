@@ -18,6 +18,9 @@ test('output cleanup completes only through output-specific bound functions afte
  assert.deepEqual(f.calls.find(c=>c.sql.includes('bound_output_cleanup_target'))?.params,[reservationId,destinationId,fingerprint,'talaworks_managed']);
  assert.deepEqual(f.calls.find(c=>c.sql.includes('finish_bound_output_cleanup'))?.params,[reservationId,cleanupKey,objectId,'generation',destinationId,fingerprint,'talaworks_managed']);
  assert.equal(f.calls.some(c=>c.sql.includes('bound_storage_cleanup')),false);
+ assert.equal(f.calls.some(c=>/tw_identity\.(bound_output_cleanup_target|finish_bound_output_cleanup)\(/.test(c.sql)),false);
+ assert.ok(f.calls.some(c=>c.sql.includes('service_bound_output_cleanup_target')));
+ assert.ok(f.calls.some(c=>c.sql.includes('service_finish_bound_output_cleanup')));
 });
 test('unknown provider absence never releases quota',async()=>{
  const f=fixture(target);
