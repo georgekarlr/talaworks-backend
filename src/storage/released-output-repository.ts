@@ -38,6 +38,16 @@ export function parseReleasedOutputPage(value:unknown,request:AttachmentPageRequ
 export function createReleasedOutputRepository(pool:TransferPool,verify:()=>Promise<VerifiedActor>,submissionId:string,manifest:readonly RuntimeDestination[]){
  if(!id(submissionId)||manifest.length===0)return fail();
  const bound=manifest.map(x=>({...x}));
+  const downloadTarget=(attachmentId:string,viaPage=false)=>{
+   if(!id(attachmentId))return fail();
+   return transferTransaction(pool,verify,true,async c=>{
+    const r=await c.query(viaPage?'SELECT tw_identity.service_released_output_target($1::uuid,$2::uuid) AS value':'SELECT tw_identity.service_output_read_target($1::uuid,$2::uuid) AS value',[submissionId,attachmentId]);
+    if(r.rows.length!==1)return fail();
+    const t=parseDownloadTarget(r.rows[0].value,submissionId,attachmentId);
+    if(!bound.some(x=>x.destinationId===t.destinationId))return fail();
+    return t;
+   },bound);
+  };
  return {
   list:()=>transferTransaction(pool,verify,true,async c=>{
    const r=await c.query('SELECT tw_identity.released_output_list($1::uuid) AS value',[submissionId]);
@@ -48,15 +58,7 @@ export function createReleasedOutputRepository(pool:TransferPool,verify:()=>Prom
    const r=await c.query('SELECT tw_identity.service_released_output_page($1::uuid,$2::uuid,$3::integer) AS value',[submissionId,after,limit]);
    if(r.rows.length!==1)return fail();return parseReleasedOutputPage(r.rows[0].value,{submissionId,after,limit});
   },bound),
-  read:(attachmentId:string,resolve:(id:string)=>PrivateObjectStore|undefined,signal:AbortSignal,viaPage=false)=>{
-   if(!id(attachmentId))return fail();
-   return readCommittedAttachment(()=>transferTransaction(pool,verify,true,async c=>{
-    const r=await c.query(viaPage?'SELECT tw_identity.service_released_output_target($1::uuid,$2::uuid) AS value':'SELECT tw_identity.service_output_read_target($1::uuid,$2::uuid) AS value',[submissionId,attachmentId]);
-    if(r.rows.length!==1)return fail();
-    const t=parseDownloadTarget(r.rows[0].value,submissionId,attachmentId);
-    if(!bound.some(x=>x.destinationId===t.destinationId))return fail();
-    return t;
-   },bound),resolve,signal);
-  }
+  downloadTarget,
+  read:(attachmentId:string,resolve:(id:string)=>PrivateObjectStore|undefined,signal:AbortSignal,viaPage=false)=>readCommittedAttachment(()=>downloadTarget(attachmentId,viaPage),resolve,signal)
  };
 }
