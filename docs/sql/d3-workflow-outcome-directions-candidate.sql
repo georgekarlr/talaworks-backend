@@ -130,5 +130,33 @@ language sql stable set search_path='' as $$
  'submissionId',e.submission_unit_id,'officialStatus',e.official_status,'createdAt',e.created_at)
  || case when e.outcome_directions is not null then jsonb_build_object('directions',e.outcome_directions) else '{}'::jsonb end
 $$;
-revoke all on function tw_identity.workflow_require_outcome_directions(),tw_identity.workflow_validate_direction_request(text,text),tw_identity.workflow_transition(uuid,uuid,uuid,uuid,uuid,uuid,integer,integer,uuid,boolean,text,text),tw_identity.workflow_transition(uuid,uuid,uuid,uuid,uuid,uuid,integer,integer,uuid,boolean),tw_identity.workflow_chat_projection(tw_identity.workflow_chat_entries,uuid) from public,anon,authenticated,tw_attachment_service,tw_attachment_cleanup;
+create or replace function tw_identity.workflow_available_routes(p_org uuid,p_group uuid,p_application uuid,p_visit uuid,p_step uuid) returns jsonb
+language plpgsql security definer set search_path='' as $$
+declare v tw_identity.workflow_visits%rowtype;s tw_identity.workflow_step_instances%rowtype;j tw_identity.workflow_applications%rowtype;r tw_identity.workflow_routes%rowtype;
+ a uuid:=tw_identity.actor();role_name text;items jsonb:='[]';optional_count bigint;ready boolean;w tw_identity.workflow_versions%rowtype;rg jsonb;
+begin
+ v:=tw_identity.workflow_visit_context(p_org,p_group,p_application,p_visit,'staff');
+ perform 1 from tw_identity.data_intake_gate where singleton and workflow_transitions_enabled for share;
+ if not found then raise exception 'Transitions unavailable' using errcode='42501';end if;
+ select * into strict j from tw_identity.workflow_applications where id=v.application_id and org_id=v.org_id;
+ select * into s from tw_identity.workflow_step_instances where visit_id=v.id and id=p_step for update;
+ if not found or s.state<>'in_review' then raise exception 'Step unavailable' using errcode='42501';end if;
+ perform tw_identity.workflow_require_staff_step(v,s);
+ role_name:=tw_identity.data_staff_role(p_org,p_group,a);
+ select * into strict w from tw_identity.workflow_versions where org_id=v.org_id and group_id=v.group_id and version=v.version and sealed_at is not null;
+ if w.guidance_definition is not null then perform tw_identity.workflow_require_guidance();end if;
+ select count(*) into optional_count from tw_identity.workflow_submission_units where visit_id=v.id and step_instance_id=s.id and kind='additional' and not required and state in ('awaiting_submission','draft','submitted');
+ ready:=tw_identity.workflow_step_ready(v.id,s.id) and greatest(v.revision,s.revision)<2147483647;
+ if ready and not exists(select 1 from tw_identity.workflow_submission_units where visit_id=v.id and step_instance_id=s.id and kind='additional' and not required and state in ('awaiting_submission','draft') and revision>=2147483647) then
+  for r in select * from tw_identity.workflow_routes where org_id=v.org_id and group_id=v.group_id and version=v.version and step_id=s.step_id order by id loop
+   if tw_identity.workflow_route_operational(v,s,r,j.applicant_id,role_name) is distinct from true then continue;end if;
+   select z.value into rg from jsonb_array_elements(coalesce(w.guidance_definition->'steps','[]'::jsonb)) g cross join lateral jsonb_array_elements(g.value->'routes') z where g.value->>'stepId'=s.step_id::text and z.value->>'routeId'=r.id::text;
+   items:=items||jsonb_build_array(jsonb_build_object('routeId',r.id,'kind',r.kind,'targetGroupId',r.target_group_id,'targetVersion',r.target_version,'targetStepId',r.target_step_id,
+    'defaultDirections',coalesce(rg->'directions','""'::jsonb),'allowDocuments',coalesce(rg->'allowDocuments','false'::jsonb)));
+
+  end loop;
+ end if;
+ return jsonb_build_object('applicationId',v.application_id,'visitId',v.id,'stepInstanceId',s.id,'visitRevision',v.revision,'stepRevision',s.revision,'ready',ready,'optionalOpen',optional_count,'outcomeDocumentsAvailable',false,'outcomeDirectionsAvailable',exists(select 1 from tw_identity.data_intake_gate where singleton and workflow_outcome_directions_enabled),'routes',items);
+end $$;
+revoke all on function tw_identity.workflow_require_outcome_directions(),tw_identity.workflow_validate_direction_request(text,text),tw_identity.workflow_transition(uuid,uuid,uuid,uuid,uuid,uuid,integer,integer,uuid,boolean,text,text),tw_identity.workflow_transition(uuid,uuid,uuid,uuid,uuid,uuid,integer,integer,uuid,boolean),tw_identity.workflow_chat_projection(tw_identity.workflow_chat_entries,uuid),tw_identity.workflow_available_routes(uuid,uuid,uuid,uuid,uuid) from public,anon,authenticated,tw_attachment_service,tw_attachment_cleanup;
 commit;
