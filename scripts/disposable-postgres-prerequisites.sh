@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Sourced by the local disposable runner. Never starts a cluster, installs a
+# dependency or opens a connection. Report all detectable blockers together.
+check_disposable_postgres_prerequisites() {
+  local mode="${1:-}" cmd version uid failed=0
+  for cmd in initdb pg_ctl psql; do
+    if ! command -v "$cmd" >/dev/null; then
+      printf 'Missing local PostgreSQL tool: %s\n' "$cmd" >&2
+      failed=1
+    elif ! version="$(env -i PATH="$PATH" LANG=C "$cmd" --version 2>/dev/null)" ||
+      [[ ! "$version" =~ ^${cmd}[[:space:]]+\(PostgreSQL\)[[:space:]]+16\.[0-9]+([[:space:]]|$) ]]; then
+      printf 'Expected PostgreSQL 16 for %s (check PATH).\n' "$cmd" >&2
+      failed=1
+    fi
+  done
+  if [[ "$mode" == --tls || "$mode" == --tls-node ]]; then
+    if ! command -v openssl >/dev/null; then
+      echo 'Missing openssl' >&2
+      failed=1
+    fi
+  fi
+  if [[ "$mode" == --tls-node ]]; then
+    if ! command -v node >/dev/null; then
+      echo 'Missing Node.js (requires >=22.18.0).' >&2
+      failed=1
+    elif ! env -i PATH="$PATH" LANG=C node --input-type=commonjs -e 'const [major,minor]=process.versions.node.split(".").map(Number);process.exit(major>22||(major===22&&minor>=18)?0:1)' >/dev/null 2>&1; then
+      echo 'Node.js >=22.18.0 required for --tls-node.' >&2
+      failed=1
+    elif ! env -i PATH="$PATH" LANG=C node --input-type=commonjs -e 'const r=require("node:module").createRequire(require("node:path").resolve("scripts/disposable-node-pg.ts"));process.exit(r("pg/package.json").version==="8.23.1"?0:1)' >/dev/null 2>&1; then
+      echo 'Diagnostic pg@8.23.1 is missing or mismatched; prepare the locked scripts/pg-validation dependency and local link before --tls-node.' >&2
+      failed=1
+    fi
+  fi
+  if ! uid="$(id -u)" || [[ ! "$uid" =~ ^[0-9]+$ ]]; then
+    echo 'Unable to verify an unprivileged local account.' >&2
+    failed=1
+  elif [[ "$uid" == 0 ]]; then
+    echo 'Run as an unprivileged local account, not root.' >&2
+    failed=1
+  fi
+  if (( failed )); then return 2; fi
+}

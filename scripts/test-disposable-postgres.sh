@@ -138,22 +138,15 @@ if [[ $# -gt 1 || ($# -eq 1 && "$1" != "--check-only" && "$1" != "--tls" && "$1"
   echo "Usage: bash scripts/test-disposable-postgres.sh [--check-only|--tls|--tls-node]" >&2
   exit 2
 fi
-check_sql_delimiters "${sql_sequence[@]}" tests/sql/restricted-tls-fixture.sql tests/sql/restricted-output-denials.sql tests/sql/multipart-fixture.sql tests/sql/workflow-attachment-race-fixture.sql
+check_sql_delimiters "${sql_sequence[@]}" tests/sql/restricted-tls-fixture.sql tests/sql/restricted-output-denials.sql tests/sql/multipart-fixture.sql tests/sql/workflow-attachment-race-fixture.sql tests/sql/workflow-object-identity-audit.sql
 if [[ "${1:-}" == "--check-only" ]]; then
   echo "Static delimiter check passed; SQL has NOT been executed."
   exit 0
 fi
 tls=false
 if [[ "${1:-}" == "--tls" || "${1:-}" == "--tls-node" ]]; then tls=true; fi
-if [[ "${1:-}" == "--tls-node" ]]; then command -v node >/dev/null || { echo "Missing Node" >&2; exit 2; }; fi
-if $tls; then command -v openssl >/dev/null || { echo "Missing openssl" >&2; exit 2; }; fi
-for cmd in initdb pg_ctl psql; do
-  command -v "$cmd" >/dev/null || { echo "Missing local PostgreSQL tool: $cmd" >&2; exit 2; }
-done
-if [[ "$(id -u)" == 0 ]]; then
-  echo "Run as an unprivileged local account, not root." >&2
-  exit 2
-fi
+source scripts/disposable-postgres-prerequisites.sh
+check_disposable_postgres_prerequisites "${1:-}"
 work="$(mktemp -d /tmp/talaworks-db.XXXXXXXX)"
 chmod 700 "$work"
 mkdir "$work/socket"
