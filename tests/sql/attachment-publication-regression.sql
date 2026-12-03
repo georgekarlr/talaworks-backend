@@ -71,9 +71,9 @@ begin
  perform tw_identity.reserve_attachment(id,1,slot,'90000000-0000-4000-8000-000000000005',300,'application/pdf',hash);
  begin perform tw_identity.reserve_attachment(id,1,slot,'90000000-0000-4000-8000-000000000006',1,'application/pdf',hash);raise exception 'Slot count exceeded';exception when serialization_failure then null;end;
  if (select sum(expected_bytes) from tw_identity.attachment_reservations)<>1000 then raise exception 'Reservation accounting mismatch';end if;
-end $;
+end $$;
 -- The unlimited slot has no configured count cap; actual shared quota still applies.
-do $
+do $$
 declare id uuid:='80000000-0000-4000-8000-000000000001'; slot uuid:='70000000-0000-4000-8000-000000000002'; i integer;
 begin
  for i in 1..6 loop
@@ -82,5 +82,5 @@ begin
  if (select count(*) from tw_identity.attachment_reservations where slot_id=slot)<>6 then raise exception 'Unlimited slot count failed';end if;
  begin perform tw_identity.reserve_attachment(id,1,slot,gen_random_uuid(),1,'application/pdf',repeat('a',64));raise exception 'Unlimited slot bypassed quota';exception when serialization_failure then null;end;
  if (select sum(expected_bytes) from tw_identity.attachment_reservations)<>1024 then raise exception 'Unlimited slot accounting mismatch';end if;
-end $;
+end $$;
 rollback;
