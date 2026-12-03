@@ -122,7 +122,7 @@ if [[ $# -gt 1 || ($# -eq 1 && "$1" != "--check-only" && "$1" != "--tls" && "$1"
   echo "Usage: bash scripts/test-disposable-postgres.sh [--check-only|--tls|--tls-node]" >&2
   exit 2
 fi
-check_sql_delimiters "${sql_sequence[@]}" tests/sql/restricted-tls-fixture.sql tests/sql/restricted-output-denials.sql
+check_sql_delimiters "${sql_sequence[@]}" tests/sql/restricted-tls-fixture.sql tests/sql/restricted-output-denials.sql tests/sql/multipart-fixture.sql
 if [[ "${1:-}" == "--check-only" ]]; then
   echo "Static delimiter check passed; SQL has NOT been executed."
   exit 0
@@ -178,6 +178,17 @@ run() {
 }
 for file in "${sql_sequence[@]}"; do
   run "$file"
+  if [[ "$file" == tests/sql/multipart-ledger-regression.sql ]]; then
+    # Clone the clean migration checkpoint, so races cannot contaminate later fixtures.
+    pg psql -X -v ON_ERROR_STOP=1 -h "$work/socket" -p 55432 -U fixture -d postgres -c "CREATE DATABASE multipart_races TEMPLATE postgres"
+    (
+      admin() { pg psql -X -q -v ON_ERROR_STOP=1 -h "$work/socket" -p 55432 -U fixture -d multipart_races "$@"; }
+      source scripts/disposable-concurrency.sh
+      source scripts/disposable-multipart-concurrency.sh
+      run_disposable_multipart_concurrency
+    )
+    pg psql -X -v ON_ERROR_STOP=1 -h "$work/socket" -p 55432 -U fixture -d postgres -c "DROP DATABASE multipart_races"
+  fi
 done
 echo "Disposable SQL sequence completed; provider and concurrency verification remain separate."
 
