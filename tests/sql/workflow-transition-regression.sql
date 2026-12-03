@@ -129,10 +129,13 @@ begin
  update tw_identity.group_grants set preset='Processor' where group_id=g and principal_id=manager;
  begin perform tw_identity.workflow_transition(org,g,journey,visit,second_instance,group_route,vr,sr,group_key,true);raise exception 'Processor transferred group';exception when insufficient_privilege then null;end;
  update tw_identity.group_grants set preset='Manager' where group_id=g and principal_id=manager;
- p:=tw_identity.workflow_transition(org,g,journey,visit,second_instance,group_route,vr,sr,group_key,true);
+ update tw_identity.data_intake_gate set workflow_outcome_directions_enabled=true,workflow_history_enabled=true,workflow_chat_enabled=true where singleton;
+ p:=tw_identity.workflow_transition(org,g,journey,visit,second_instance,group_route,vr,sr,group_key,true,'custom','Continue in the assessment group.');
+ if not exists(select 1 from tw_identity.workflow_transition_receipts t join tw_identity.workflow_chat_entries e on (e.visit_id,e.step_instance_id,e.id)=(t.visit_id,t.step_instance_id,t.outcome_event_id) where t.visit_id=visit and t.request_key=group_key and e.kind='group_changed' and e.outcome_directions='Continue in the assessment group.') then raise exception 'Transfer directions not linked';end if;
  if p->>'visitState' is distinct from 'transferred' or p->'next' is distinct from 'null'::jsonb then raise exception 'Transfer receipt leaked or wrong';end if;
- if tw_identity.workflow_transition(org,g,journey,visit,second_instance,group_route,vr,sr,group_key,true) is distinct from p then raise exception 'Transfer replay changed';end if;
+ if tw_identity.workflow_transition(org,g,journey,visit,second_instance,group_route,vr,sr,group_key,true,'custom','Continue in the assessment group.') is distinct from p then raise exception 'Transfer replay changed';end if;
  select id into strict dest_visit from tw_identity.workflow_visits where application_id=journey and group_id=other and state='active' and visit_number=2;
+ if exists(select 1 from tw_identity.workflow_chat_entries where visit_id=dest_visit and outcome_directions is not null) then raise exception 'Source directions copied into destination';end if;
  select id into strict dest_instance from tw_identity.workflow_step_instances where visit_id=dest_visit and step_id=target_step;
  select id into strict dest_unit from tw_identity.workflow_submission_units where visit_id=dest_visit and step_instance_id=dest_instance and kind='primary';
  begin perform tw_identity.workflow_unit_detail(org,other,journey,dest_visit,dest_instance,dest_unit,'staff');raise exception 'Source staff saw destination';exception when insufficient_privilege then null;end;
@@ -140,9 +143,10 @@ begin
  p:=tw_identity.workflow_save_submission(org,other,journey,dest_visit,dest_instance,dest_unit,1,1,answers,true);
  perform set_config('request.jwt.claims',jsonb_build_object('sub',stranger,'session_id','10000000-0000-4000-8000-000000000004')::text,true);
  p:=tw_identity.workflow_accept_submission(org,other,journey,dest_visit,dest_instance,dest_unit,2,2);
- p:=tw_identity.workflow_transition(org,other,journey,dest_visit,dest_instance,approve_route,3,3,done_key,false);
+ p:=tw_identity.workflow_transition(org,other,journey,dest_visit,dest_instance,approve_route,3,3,done_key,false,'custom','Follow the certificate claiming instructions.');
+ if not exists(select 1 from tw_identity.workflow_chat_entries where visit_id=dest_visit and step_instance_id=dest_instance and official_status='approved' and outcome_directions='Follow the certificate claiming instructions.') then raise exception 'Approval directions missing';end if;
  if p->>'visitState' is distinct from 'approved' or p->'next' is distinct from 'null'::jsonb or exists(select 1 from tw_identity.workflow_visits where application_id=journey and state='active') then raise exception 'Approval did not close journey';end if;
- if tw_identity.workflow_transition(org,other,journey,dest_visit,dest_instance,approve_route,3,3,done_key,false) is distinct from p then raise exception 'Approval replay changed';end if;
+ if tw_identity.workflow_transition(org,other,journey,dest_visit,dest_instance,approve_route,3,3,done_key,false,'custom','Follow the certificate claiming instructions.') is distinct from p then raise exception 'Approval replay changed';end if;
  -- Independently exercise rejection of a ready application.
  insert into tw_identity.group_applicants(org_id,group_id,principal_id,added_by) values(org,other,manager,stranger);
  perform set_config('request.jwt.claims',jsonb_build_object('sub',manager,'session_id','10000000-0000-4000-8000-000000000003')::text,true);
@@ -152,5 +156,6 @@ begin
  perform tw_identity.workflow_accept_submission(org,other,journey,dest_visit,dest_instance,dest_unit,2,2);
  p:=tw_identity.workflow_transition(org,other,journey,dest_visit,dest_instance,reject_route,3,3,gen_random_uuid(),false);
  if p->>'visitState' is distinct from 'rejected' or p->>'stepState' is distinct from 'rejected' then raise exception 'Rejection state wrong';end if;
+ if exists(select 1 from tw_identity.workflow_chat_entries where visit_id=dest_visit and outcome_directions is not null) then raise exception 'Legacy no-directions transition unexpectedly delivered text';end if;
 end $$;
 rollback;
