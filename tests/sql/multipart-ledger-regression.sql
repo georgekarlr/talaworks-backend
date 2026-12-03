@@ -1,7 +1,7 @@
 -- Disposable synthetic provider evidence. No actual upload or cleanup.
 begin;
 do $$declare f record;r text;begin
- if exists(select 1 from tw_identity.data_intake_gate where multipart_sessions_enabled or multipart_cleanup_enabled) then raise exception 'Multipart unexpectedly enabled';end if;
+ if exists(select 1 from tw_identity.data_intake_gate where multipart_sessions_enabled or multipart_cleanup_enabled or multipart_commit_enabled) then raise exception 'Multipart unexpectedly enabled';end if;
  for f in select p.oid,p.proname from pg_catalog.pg_proc p join pg_catalog.pg_namespace n on n.oid=p.pronamespace where n.nspname='tw_identity' and (p.proname like 'multipart_%' or p.proname='require_multipart_ledger') loop
   foreach r in array array['anon','authenticated','tw_attachment_service','tw_attachment_cleanup'] loop
    if pg_catalog.has_function_privilege(r,f.oid,'EXECUTE') then raise exception 'Multipart function exposed: %',f.proname;end if;
@@ -125,6 +125,61 @@ begin
  if v->>'action' is distinct from 'finished' or v->>'finished' is distinct from 'true' then raise exception 'Finished marker not durable';end if;
  if exists(select 1 from tw_identity.attachment_transfer_attempts where reservation_id=res and state<>'claimed') then raise exception 'Canonical attempt changed';end if;
  if exists(select 1 from tw_identity.committed_attachments where reservation_id=res) then raise exception 'Ledger committed attachment prematurely';end if;
+ -- Exercise commit in a rolled-back subtransaction; preserve the original
+ -- unfinished cleanup/recovery cases below. All digests are synthetic.
+ begin
+  declare ledger tw_identity.multipart_upload_sessions%rowtype; receipt jsonb; replay_receipt jsonb;
+  begin
+   select * into strict ledger from tw_identity.multipart_upload_sessions where id=sid;
+   begin
+    perform tw_identity.multipart_commit_verified(s1,null,res,1,1,sid,ledger.transfer_attempt_id,ledger.object_id,dst,repeat('a',64),'talaworks_managed','fixture-applicant-upload',5000001,digest,floor(extract(epoch from ledger.expires_at)*1000)::bigint);
+    raise exception 'Disabled commit accepted';exception when insufficient_privilege then null;
+   end;
+   update tw_identity.data_intake_gate set multipart_commit_enabled=true where singleton;
+   begin
+    perform tw_identity.multipart_commit_verified(s1,null,res,1,1,sid,ledger.transfer_attempt_id,ledger.object_id,dst,repeat('a',64),'talaworks_managed','fixture-applicant-upload',5000001,repeat('d',64),floor(extract(epoch from ledger.expires_at)*1000)::bigint);
+    raise exception 'Mismatched readback accepted';exception when insufficient_privilege then null;
+   end;
+   begin
+    perform tw_identity.multipart_commit_verified(s1,null,res,1,1,sid,ledger.transfer_attempt_id,ledger.object_id,dst,repeat('a',64),'talaworks_managed','other',5000001,digest,floor(extract(epoch from ledger.expires_at)*1000)::bigint);
+    raise exception 'Wrong immutable generation accepted';exception when insufficient_privilege then null;
+   end;
+   perform set_config('request.jwt.claims',owner_claim,true);
+   begin
+    perform tw_identity.multipart_commit_verified(s1,null,res,1,1,sid,ledger.transfer_attempt_id,ledger.object_id,dst,repeat('a',64),'talaworks_managed','fixture-applicant-upload',5000001,digest,floor(extract(epoch from ledger.expires_at)*1000)::bigint);
+    raise exception 'Other principal committed applicant attachment';exception when insufficient_privilege then null;
+   end;
+   perform set_config('request.jwt.claims',applicant_claim,true);
+   -- Cleanup and commit exclude one another under the same ledger lock.
+   begin
+    update tw_identity.attachment_reservations set cleanup_requested_at=clock_timestamp(),cleanup_key=gen_random_uuid() where id=res;
+    perform tw_identity.multipart_begin_cleanup(sid,dst,repeat('a',64),'talaworks_managed');
+    begin
+     perform tw_identity.multipart_commit_verified(s1,null,res,1,1,sid,ledger.transfer_attempt_id,ledger.object_id,dst,repeat('a',64),'talaworks_managed','fixture-applicant-upload',5000001,digest,floor(extract(epoch from ledger.expires_at)*1000)::bigint);
+     raise exception 'Frozen applicant commit accepted';exception when serialization_failure or insufficient_privilege then null;
+    end;
+    raise sqlstate 'TW001';
+   exception when sqlstate 'TW001' then null;
+   end;
+   receipt:=tw_identity.multipart_commit_verified(s1,null,res,1,1,sid,ledger.transfer_attempt_id,ledger.object_id,dst,repeat('a',64),'talaworks_managed','fixture-applicant-upload',5000001,digest,floor(extract(epoch from ledger.expires_at)*1000)::bigint);
+   if receipt->>'revision' is distinct from '2' or receipt->>'attachmentId' is null or receipt ? 'generation' or receipt ? 'sha256' or receipt ? 'objectId' or receipt ? 'draftId' then raise exception 'Invalid applicant commit receipt';end if;
+   if not exists(select 1 from tw_identity.committed_attachments c join tw_identity.attachment_transfer_attempts t on t.reservation_id=c.reservation_id join tw_identity.multipart_upload_sessions m on m.applicant_reservation_id=c.reservation_id where c.reservation_id=res and c.id=(receipt->>'attachmentId')::uuid and t.state='committed' and t.generation='fixture-applicant-upload' and m.canonical_attachment_id=c.id and t.committed_at=m.canonical_committed_at)
+    or (select revision from tw_identity.data_submissions where id=s1)<>2 or tw_identity.destination_charged_bytes(dst)<>5000001 then raise exception 'Applicant atomic commitment mismatch';end if;
+   replay_receipt:=tw_identity.multipart_commit_verified(s1,null,res,1,1,sid,ledger.transfer_attempt_id,ledger.object_id,dst,repeat('a',64),'talaworks_managed','fixture-applicant-upload',5000001,digest,floor(extract(epoch from ledger.expires_at)*1000)::bigint);
+   if replay_receipt is distinct from receipt or (select revision from tw_identity.data_submissions where id=s1)<>2 then raise exception 'Applicant commit replay changed state';end if;
+   begin
+    perform tw_identity.multipart_commit_verified(s1,null,res,1,1,sid,ledger.transfer_attempt_id,ledger.object_id,dst,repeat('a',64),'talaworks_managed','fixture-applicant-upload',5000001,repeat('d',64),floor(extract(epoch from ledger.expires_at)*1000)::bigint);
+    raise exception 'Changed replay accepted';exception when insufficient_privilege then null;
+   end;
+   begin
+    perform tw_identity.multipart_begin_cleanup(sid,dst,repeat('a',64),'talaworks_managed');
+    raise exception 'Committed upload admitted to uncommitted cleanup';exception when insufficient_privilege then null;
+   end;
+   raise sqlstate 'TW001';
+  end;
+ exception when sqlstate 'TW001' then null;
+ end;
+
  perform set_config('request.jwt.claims',owner_claim,true);
  begin perform tw_identity.multipart_status(sid);raise exception 'Different actor accessed applicant session';exception when insufficient_privilege then null;end;
  v:=tw_identity.reserve_output_attachment(d,1,'70000000-0000-4000-8000-000000000002',gen_random_uuid(),5000001,'application/pdf',digest);
@@ -139,6 +194,36 @@ begin
  perform tw_identity.multipart_record_started(outsid,'fixture-staff-upload');
  p:=tw_identity.multipart_claim_part(outsid,1,0,5000000,hash1,digest);
  if p->>'action' is distinct from 'write' then raise exception 'Staff part missing';end if;
+ -- Verify staff commitment and exact replay in a separate rollback scope.
+ begin
+  declare ledger tw_identity.multipart_upload_sessions%rowtype; receipt jsonb; work jsonb;
+  begin
+   select * into strict ledger from tw_identity.multipart_upload_sessions where id=outsid;
+   update tw_identity.data_intake_gate set multipart_commit_enabled=true where singleton;
+   begin
+    perform tw_identity.multipart_commit_verified(s2,d,outres,1,1,outsid,ledger.transfer_attempt_id,ledger.object_id,dst,repeat('a',64),'talaworks_managed','fixture-staff-upload',5000001,digest,floor(extract(epoch from ledger.expires_at)*1000)::bigint);
+    raise exception 'Unfinished staff multipart committed';exception when insufficient_privilege then null;
+   end;
+   perform tw_identity.multipart_confirm_part(outsid,(p->>'partAttemptId')::uuid,'fixture-staff-upload',1,5000000,hash1);
+   work:=tw_identity.multipart_claim_part(outsid,2,5000000,1,hash2,digest);
+   perform tw_identity.multipart_confirm_part(outsid,(work->>'partAttemptId')::uuid,'fixture-staff-upload',2,1,hash2);
+   perform tw_identity.multipart_begin_finalize(outsid);
+   perform tw_identity.multipart_record_evidence(outsid,ledger.transfer_attempt_id,ledger.object_id,dst,repeat('a',64),'talaworks_managed','finish','fixture-staff-upload',null,null,5000001,null,digest);
+   receipt:=tw_identity.multipart_commit_verified(s2,d,outres,1,1,outsid,ledger.transfer_attempt_id,ledger.object_id,dst,repeat('a',64),'talaworks_managed','fixture-staff-upload',5000001,digest,floor(extract(epoch from ledger.expires_at)*1000)::bigint);
+   if receipt->>'revision' is distinct from '2' or receipt->>'draftId' is distinct from d::text or receipt->>'attachmentId' is null or receipt ? 'generation' or receipt ? 'sha256' then raise exception 'Invalid staff commit receipt';end if;
+   if not exists(select 1 from tw_identity.approval_output_reservations o join tw_identity.multipart_upload_sessions m on m.output_reservation_id=o.id where o.id=outres and o.attachment_id=(receipt->>'attachmentId')::uuid and o.generation='fixture-staff-upload' and o.committed_at=m.canonical_committed_at and o.attachment_id=m.canonical_attachment_id)
+    or (select revision from tw_identity.approval_output_drafts where id=d)<>2 or (select revision from tw_identity.data_submissions where id=s2)<>1 or tw_identity.destination_charged_bytes(dst)<>10000002 then raise exception 'Staff atomic commitment mismatch';end if;
+   if tw_identity.multipart_commit_verified(s2,d,outres,1,1,outsid,ledger.transfer_attempt_id,ledger.object_id,dst,repeat('a',64),'talaworks_managed','fixture-staff-upload',5000001,digest,floor(extract(epoch from ledger.expires_at)*1000)::bigint) is distinct from receipt then raise exception 'Staff replay mismatch';end if;
+   perform set_config('request.jwt.claims',applicant_claim,true);
+   begin
+    perform tw_identity.multipart_commit_verified(s2,d,outres,1,1,outsid,ledger.transfer_attempt_id,ledger.object_id,dst,repeat('a',64),'talaworks_managed','fixture-staff-upload',5000001,digest,floor(extract(epoch from ledger.expires_at)*1000)::bigint);
+    raise exception 'Applicant replayed staff receipt';exception when insufficient_privilege then null;
+   end;
+   raise sqlstate 'TW001';
+  end;
+ exception when sqlstate 'TW001' then null;
+ end;
+
  perform set_config('request.jwt.claims',applicant_claim,true);
  begin perform tw_identity.multipart_status(outsid);raise exception 'Applicant accessed staff session';exception when insufficient_privilege then null;end;
  perform set_config('request.jwt.claims',owner_claim,true);
