@@ -27,7 +27,7 @@ create table tw_identity.workflow_forms(
  org_id uuid not null,group_id uuid not null,version integer not null,step_id uuid not null,
  id uuid not null,purpose text not null check(purpose in ('primary','additional')),
  definition jsonb not null check(jsonb_typeof(definition)='object' and octet_length(definition::text)<=65536),
- primary key(org_id,group_id,version,step_id,id),
+ primary key(org_id,group_id,version,step_id,id),unique(org_id,group_id,version,step_id,id,purpose),
  foreign key(org_id,group_id,version,step_id) references tw_identity.workflow_steps(org_id,group_id,version,id)
 );
 create unique index workflow_one_primary_form on tw_identity.workflow_forms(org_id,group_id,version,step_id) where purpose='primary';
@@ -87,7 +87,7 @@ create table tw_identity.workflow_submission_units(
  created_at timestamptz not null default now(),submitted_at timestamptz,
  unique(visit_id,id),unique(step_instance_id,request_key),
  foreign key(org_id,group_id,version,visit_id,step_id,step_instance_id) references tw_identity.workflow_step_instances(org_id,group_id,version,visit_id,step_id,id),
- foreign key(org_id,group_id,version,step_id,form_id) references tw_identity.workflow_forms(org_id,group_id,version,step_id,id),
+ foreign key(org_id,group_id,version,step_id,form_id,kind) references tw_identity.workflow_forms(org_id,group_id,version,step_id,id,purpose),
  check((kind='primary' and required and requested_by is null) or (kind='additional' and requested_by is not null)),
  check((state in ('submitted','accepted') and submitted_at is not null) or (state in ('awaiting_submission','draft','cancelled') and submitted_at is null))
 );
@@ -137,7 +137,9 @@ create function tw_identity.workflow_guard_child() returns trigger
 language plpgsql security definer set search_path='' as $$
 begin
  if tg_op='UPDATE' then
-  if new.visit_id is distinct from old.visit_id or new.id is distinct from old.id then raise exception 'Workflow scope immutable' using errcode='42501';end if;
+  if new.visit_id is distinct from old.visit_id or new.id is distinct from old.id or new.org_id is distinct from old.org_id then raise exception 'Workflow scope immutable' using errcode='42501';end if;
+  if tg_table_name='workflow_step_instances' and (to_jsonb(new)-array['revision','state']) is distinct from (to_jsonb(old)-array['revision','state']) then raise exception 'Step scope immutable' using errcode='42501';end if;
+  if tg_table_name='workflow_submission_units' and (to_jsonb(new)-array['revision','state','answers','submitted_at']) is distinct from (to_jsonb(old)-array['revision','state','answers','submitted_at']) then raise exception 'Submission scope immutable' using errcode='42501';end if;
  end if;
  perform tw_identity.workflow_require_visit_mutable(new.visit_id);
  return new;
@@ -145,6 +147,14 @@ end $$;
 create trigger workflow_step_write_guard before insert or update on tw_identity.workflow_step_instances for each row execute function tw_identity.workflow_guard_child();
 create trigger workflow_unit_write_guard before insert or update on tw_identity.workflow_submission_units for each row execute function tw_identity.workflow_guard_child();
 create trigger workflow_chat_write_guard before insert on tw_identity.workflow_chat_entries for each row execute function tw_identity.workflow_guard_child();
+create function tw_identity.workflow_guard_visit() returns trigger
+language plpgsql security definer set search_path='' as $
+begin
+ if tg_op='DELETE' then raise exception 'Dedicated deletion required' using errcode='42501';end if;
+ if (to_jsonb(new)-array['revision','state']) is distinct from (to_jsonb(old)-array['revision','state']) or exists(select 1 from tw_identity.workflow_owner_deletions where visit_id=old.id) then raise exception 'Workflow visit immutable or frozen' using errcode='42501';end if;
+ return new;
+end $;
+create trigger workflow_visit_guard before update or delete on tw_identity.workflow_visits for each row execute function tw_identity.workflow_guard_visit();
 create function tw_identity.workflow_immutable_record() returns trigger language plpgsql set search_path='' as $$
 begin raise exception 'Workflow record immutable' using errcode='42501';end $$;
 create trigger workflow_version_immutable before update or delete on tw_identity.workflow_versions for each row execute function tw_identity.workflow_immutable_record();
@@ -172,12 +182,12 @@ begin
   if d.requested_by is distinct from a or d.request_key is distinct from p_key or d.requested_revision is distinct from p_revision then raise exception 'Deletion already requested' using errcode='40001';end if;
  else
   if v.revision is distinct from p_revision or v.revision>=2147483647 then raise exception 'Revision conflict' using errcode='40001';end if;
+  update tw_identity.workflow_visits set revision=revision+1 where id=v.id;
   insert into tw_identity.workflow_owner_deletions(org_id,group_id,version,visit_id,requested_by,request_key,requested_revision)
    values(v.org_id,v.group_id,v.version,v.id,a,p_key,p_revision) returning * into d;
-  update tw_identity.workflow_visits set revision=revision+1 where id=v.id;
   insert into tw_identity.audit(actor_id,org_id,event,target_id) values(a,p_org,'workflow_owner_deletion_requested',v.id);
  end if;
  return jsonb_build_object('visitId',v.id,'requestId',d.id,'state','deletion_pending','revision',d.requested_revision+1);
 end $$;
-revoke all on function tw_identity.workflow_require_visit_mutable(uuid),tw_identity.workflow_guard_child(),tw_identity.workflow_immutable_record(),tw_identity.workflow_request_owner_deletion(uuid,uuid,uuid,integer,uuid,boolean) from public,anon,authenticated,tw_attachment_service,tw_attachment_cleanup;
+revoke all on function tw_identity.workflow_require_visit_mutable(uuid),tw_identity.workflow_guard_child(),tw_identity.workflow_guard_visit(),tw_identity.workflow_immutable_record(),tw_identity.workflow_request_owner_deletion(uuid,uuid,uuid,integer,uuid,boolean) from public,anon,authenticated,tw_attachment_service,tw_attachment_cleanup;
 commit;
