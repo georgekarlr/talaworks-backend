@@ -136,6 +136,11 @@ begin
     raise exception 'Disabled commit accepted';exception when insufficient_privilege then null;
    end;
    update tw_identity.data_intake_gate set multipart_commit_enabled=true where singleton;
+   if tw_identity.multipart_lookup_commit(s1,null,res,1,1,sid) is not null then raise exception 'Uncommitted lookup returned receipt';end if;
+   if exists(select 1 from tw_identity.committed_attachments where reservation_id=res) then raise exception 'Receipt lookup committed attachment';end if;
+   begin
+    perform tw_identity.multipart_lookup_commit(s2,null,res,1,1,sid);raise exception 'Wrong lookup scope accepted';exception when insufficient_privilege then null;
+   end;
    begin
     perform tw_identity.multipart_commit_verified(s1,null,res,1,1,sid,ledger.transfer_attempt_id,ledger.object_id,dst,repeat('a',64),'talaworks_managed','fixture-applicant-upload',5000001,repeat('d',64),floor(extract(epoch from ledger.expires_at)*1000)::bigint);
     raise exception 'Mismatched readback accepted';exception when insufficient_privilege then null;
@@ -165,6 +170,11 @@ begin
    if receipt->>'revision' is distinct from '2' or receipt->>'attachmentId' is null or receipt ? 'generation' or receipt ? 'sha256' or receipt ? 'objectId' or receipt ? 'draftId' then raise exception 'Invalid applicant commit receipt';end if;
    if not exists(select 1 from tw_identity.committed_attachments c join tw_identity.attachment_transfer_attempts t on t.reservation_id=c.reservation_id join tw_identity.multipart_upload_sessions m on m.applicant_reservation_id=c.reservation_id where c.reservation_id=res and c.id=(receipt->>'attachmentId')::uuid and t.state='committed' and t.generation='fixture-applicant-upload' and m.canonical_attachment_id=c.id and t.committed_at=m.canonical_committed_at)
     or (select revision from tw_identity.data_submissions where id=s1)<>2 or tw_identity.destination_charged_bytes(dst)<>5000001 then raise exception 'Applicant atomic commitment mismatch';end if;
+   if tw_identity.multipart_lookup_commit(s1,null,res,1,1,sid) is distinct from receipt then raise exception 'Applicant receipt lookup mismatch';end if;
+   if (select revision from tw_identity.data_submissions where id=s1)<>2 then raise exception 'Receipt lookup changed revision';end if;
+   perform set_config('request.jwt.claims',owner_claim,true);
+   begin perform tw_identity.multipart_lookup_commit(s1,null,res,1,1,sid);raise exception 'Other principal recovered applicant receipt';exception when insufficient_privilege then null;end;
+   perform set_config('request.jwt.claims',applicant_claim,true);
    replay_receipt:=tw_identity.multipart_commit_verified(s1,null,res,1,1,sid,ledger.transfer_attempt_id,ledger.object_id,dst,repeat('a',64),'talaworks_managed','fixture-applicant-upload',5000001,digest,floor(extract(epoch from ledger.expires_at)*1000)::bigint);
    if replay_receipt is distinct from receipt or (select revision from tw_identity.data_submissions where id=s1)<>2 then raise exception 'Applicant commit replay changed state';end if;
    begin
@@ -213,6 +223,7 @@ begin
    if receipt->>'revision' is distinct from '2' or receipt->>'draftId' is distinct from d::text or receipt->>'attachmentId' is null or receipt ? 'generation' or receipt ? 'sha256' then raise exception 'Invalid staff commit receipt';end if;
    if not exists(select 1 from tw_identity.approval_output_reservations o join tw_identity.multipart_upload_sessions m on m.output_reservation_id=o.id where o.id=outres and o.attachment_id=(receipt->>'attachmentId')::uuid and o.generation='fixture-staff-upload' and o.committed_at=m.canonical_committed_at and o.attachment_id=m.canonical_attachment_id)
     or (select revision from tw_identity.approval_output_drafts where id=d)<>2 or (select revision from tw_identity.data_submissions where id=s2)<>1 or tw_identity.destination_charged_bytes(dst)<>10000002 then raise exception 'Staff atomic commitment mismatch';end if;
+   if tw_identity.multipart_lookup_commit(s2,d,outres,1,1,outsid) is distinct from receipt then raise exception 'Staff receipt lookup mismatch';end if;
    if tw_identity.multipart_commit_verified(s2,d,outres,1,1,outsid,ledger.transfer_attempt_id,ledger.object_id,dst,repeat('a',64),'talaworks_managed','fixture-staff-upload',5000001,digest,floor(extract(epoch from ledger.expires_at)*1000)::bigint) is distinct from receipt then raise exception 'Staff replay mismatch';end if;
    perform set_config('request.jwt.claims',applicant_claim,true);
    begin

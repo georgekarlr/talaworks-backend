@@ -99,6 +99,7 @@ sql_sequence=(
   docs/sql/d2-multipart-cleanup-candidate.sql
   docs/sql/d2-multipart-recovery-release-candidate.sql
   docs/sql/d2-multipart-commit-candidate.sql
+  docs/sql/d2-multipart-receipt-lookup-candidate.sql
   tests/sql/multipart-ledger-regression.sql
   docs/sql/d3-workflow-foundation-candidate.sql
   tests/sql/workflow-foundation-regression.sql
