@@ -81,5 +81,5 @@ export function preparationGuide(config:GuidedWorkflow){
  steps:config.definition.steps.map((s,i)=>({stepId:s.id,title:s.title,instructions:config.guidance.steps[i].instructions,
  referenceIds:[...config.guidance.steps[i].referenceIds],formInstructions:s.primary.definition.instructions,primaryRequirements:files(s.primary.definition.fields),
  additionalTemplates:s.additional.map(f=>({templateId:f.id,title:f.definition.title,when:'if_requested' as const,instructions:f.definition.instructions,requirements:files(f.definition.fields)})),
- condition:config.guidance.steps[i].condition,routes:s.routes.map((r,j)=>({...r,...config.guidance.steps[i].routes[j]}))}))};
+ condition:config.guidance.steps[i].condition,conditionOptions:s.primary.definition.fields.flatMap(f=>f.type==='select'&&f.id===config.guidance.steps[i].condition?.fieldId?f.options.map(o=>({...o})):[]),routes:s.routes.map((r,j)=>({...r,...config.guidance.steps[i].routes[j]}))}))};
 }
