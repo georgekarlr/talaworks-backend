@@ -25,7 +25,7 @@ do $$
 declare org uuid:='20000000-0000-4000-8000-000000000001'; grp uuid:='30000000-0000-4000-8000-000000000001'; r jsonb;
  owner_claim text:='{"sub":"00000000-0000-4000-8000-000000000001","session_id":"10000000-0000-4000-8000-000000000001"}';
  manager_claim text:='{"sub":"00000000-0000-4000-8000-000000000003","session_id":"10000000-0000-4000-8000-000000000003"}';
- plan jsonb:='{"confirm":true,"mode":"talaworks_managed","destinationId":"60000000-0000-4000-8000-000000000001","slots":[{"slotId":"70000000-0000-4000-8000-000000000001","label":"Supporting document","minFiles":1,"maxFiles":2,"maxBytes":1024,"allowedMimeTypes":["application/pdf","image/webp","application/vnd.openxmlformats-officedocument.wordprocessingml.document","text/plain"]}]}';
+ plan jsonb:='{"confirm":true,"mode":"talaworks_managed","destinationId":"60000000-0000-4000-8000-000000000001","slots":[{"slotId":"70000000-0000-4000-8000-000000000001","label":"Supporting document","minFiles":1,"maxFiles":5,"maxBytes":null,"allowedMimeTypes":["application/pdf","image/webp","application/vnd.openxmlformats-officedocument.wordprocessingml.document","text/plain"]}]}';
 begin
  perform set_config('request.jwt.claims',owner_claim,true);
  perform public.tw_d1_publish_rules(org,grp,1,'no_repeat');
@@ -60,13 +60,16 @@ update tw_identity.data_intake_gate set attachment_reservations_enabled=true whe
 do $$
 declare id uuid:='80000000-0000-4000-8000-000000000001'; slot uuid:='70000000-0000-4000-8000-000000000001'; key uuid:='90000000-0000-4000-8000-000000000001'; hash text:=repeat('a',64); r tw_identity.attachment_reservations%rowtype; replay tw_identity.attachment_reservations%rowtype;
 begin
- r:=tw_identity.reserve_attachment(id,1,slot,key,700,'application/pdf',hash);
- replay:=tw_identity.reserve_attachment(id,1,slot,key,700,'application/pdf',hash);
+ r:=tw_identity.reserve_attachment(id,1,slot,key,400,'application/pdf',hash);
+ replay:=tw_identity.reserve_attachment(id,1,slot,key,400,'application/pdf',hash);
  if r.id<>replay.id then raise exception 'Replay duplicated reservation';end if;
- begin perform tw_identity.reserve_attachment(id,1,slot,key,701,'application/pdf',hash);raise exception 'Changed replay accepted';exception when serialization_failure then null;end;
- begin perform tw_identity.reserve_attachment(id,1,slot,'90000000-0000-4000-8000-000000000002',400,'text/plain',hash);raise exception 'Quota exceeded';exception when serialization_failure then null;end;
- perform tw_identity.reserve_attachment(id,1,slot,'90000000-0000-4000-8000-000000000002',324,'text/plain',hash);
- begin perform tw_identity.reserve_attachment(id,1,slot,'90000000-0000-4000-8000-000000000003',1,'application/pdf',hash);raise exception 'Slot count exceeded';exception when serialization_failure then null;end;
+ begin perform tw_identity.reserve_attachment(id,1,slot,key,401,'application/pdf',hash);raise exception 'Changed replay accepted';exception when serialization_failure then null;end;
+ begin perform tw_identity.reserve_attachment(id,1,slot,'90000000-0000-4000-8000-000000000002',625,'text/plain',hash);raise exception 'Quota exceeded';exception when serialization_failure then null;end;
+ perform tw_identity.reserve_attachment(id,1,slot,'90000000-0000-4000-8000-000000000002',100,'text/plain',hash);
+ perform tw_identity.reserve_attachment(id,1,slot,'90000000-0000-4000-8000-000000000003',100,'application/pdf',hash);
+ perform tw_identity.reserve_attachment(id,1,slot,'90000000-0000-4000-8000-000000000004',100,'application/pdf',hash);
+ perform tw_identity.reserve_attachment(id,1,slot,'90000000-0000-4000-8000-000000000005',324,'application/pdf',hash);
+ begin perform tw_identity.reserve_attachment(id,1,slot,'90000000-0000-4000-8000-000000000006',1,'application/pdf',hash);raise exception 'Slot count exceeded';exception when serialization_failure then null;end;
  if (select sum(expected_bytes) from tw_identity.attachment_reservations)<>1024 then raise exception 'Reservation accounting mismatch';end if;
 end $$;
 rollback;
