@@ -29,6 +29,6 @@ export async function prepareAttachmentRuntime(env:Record<string,string|undefine
   const adapterConfigs=[...config.stores,...config.byosStores].map(byosTransferAdapterConfig);
   for(const store of adapterConfigs)await verifyManagedDestination(store,deadline,http);
   const stores=new Map(adapterConfigs.map(x=>[x.destinationId,createB2PrivateStore(x,http)]));
-  return {service:createAttachmentService(pool,stores,env.TALAWORKS_FILE_LIFECYCLE_ENABLED==='true',manifest,{management:env.TALAWORKS_APPROVAL_OUTPUT_MANAGEMENT_ENABLED==='true',downloads:env.TALAWORKS_APPROVAL_OUTPUT_DOWNLOADS_ENABLED==='true',pages:env.TALAWORKS_RELEASED_OUTPUT_PAGES_ENABLED==='true',staffPages:env.TALAWORKS_STAFF_OUTPUT_PAGES_ENABLED==='true'}),close:()=>pool!.end()};
+  return {service:createAttachmentService(pool,stores,env.TALAWORKS_FILE_LIFECYCLE_ENABLED==='true',manifest,{management:env.TALAWORKS_APPROVAL_OUTPUT_MANAGEMENT_ENABLED==='true',downloads:env.TALAWORKS_APPROVAL_OUTPUT_DOWNLOADS_ENABLED==='true',pages:env.TALAWORKS_RELEASED_OUTPUT_PAGES_ENABLED==='true',staffPages:env.TALAWORKS_STAFF_OUTPUT_PAGES_ENABLED==='true',staffTransfers:env.TALAWORKS_STAFF_OUTPUT_TRANSFERS_ENABLED==='true'&&env.TALAWORKS_STAFF_OUTPUT_TRANSFERS_REVIEWED==='true'}),close:()=>pool!.end()};
  }catch{if(pool)await pool.end().catch(()=>{});return fail();}
 }
