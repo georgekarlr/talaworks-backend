@@ -60,6 +60,14 @@ declare s uuid:='80000000-0000-4000-8000-000000000001'; p jsonb; last_id uuid:='
 begin
  p:=tw_identity.my_attachment_readiness(s);
  if p->>'activeCount' is distinct from '102' or p->>'blockingCount' is distinct from '1' or p->'slotCounts'->0->>'committedCount' is distinct from '101' or p->>'attachmentRequirementsMet' is distinct from 'false' then raise exception 'Unresolved attachment outside first page was ignored';end if;
+ begin perform tw_identity.my_attachment_page(s,1,null,100);raise exception 'Default-off page accepted';exception when insufficient_privilege then null;end;
+ update tw_identity.data_intake_gate set draft_attachment_pages_enabled=true where singleton;
+ p:=tw_identity.my_attachment_page(s,1,null,100);
+ if jsonb_array_length(p->'items')<>100 or p->>'nextCursor' is distinct from '90000000-0000-4000-8000-000000000100' or p->'summary'->>'blockingCount' is distinct from '1' then raise exception 'First page ignored global blocker';end if;
+ p:=tw_identity.my_attachment_page(s,1,(p->>'nextCursor')::uuid,100);
+ if jsonb_array_length(p->'items')<>2 or p->>'nextCursor' is not null or p->'summary'->>'activeCount' is distinct from '102' then raise exception 'Tail page or count invalid';end if;
+ begin perform tw_identity.my_attachment_page(s,2,null,100);raise exception 'Stale revision accepted';exception when serialization_failure then null;end;
+ begin perform tw_identity.my_attachment_page(s,1,null,101);raise exception 'Oversize page accepted';exception when invalid_parameter_value then null;end;
  insert into tw_identity.attachment_transfer_attempts(reservation_id,draft_revision,state,generation,stored_at,committed_at) values(last_id,1,'committed','fixture-generation',now(),now());
  insert into tw_identity.committed_attachments(reservation_id) values(last_id);
  p:=tw_identity.my_attachment_readiness(s);
@@ -80,5 +88,18 @@ begin
  begin perform tw_identity.my_attachment_readiness(s);raise exception 'Staff accessed applicant draft readiness';exception when insufficient_privilege then null;end;
  perform set_config('request.jwt.claims','{"sub":"00000000-0000-4000-8000-000000000004","session_id":"10000000-0000-4000-8000-000000000004"}',true);
  begin perform tw_identity.my_attachment_readiness(s);raise exception 'Other applicant accessed draft readiness';exception when insufficient_privilege then null;end;
+end $$;
+
+set local role authenticated;
+select set_config('request.jwt.claims','{"sub":"00000000-0000-4000-8000-000000000002","session_id":"10000000-0000-4000-8000-000000000002"}',true);
+do $$declare p jsonb;begin
+ p:=public.tw_d2_my_attachment_page('80000000-0000-4000-8000-000000000001',1,null,100);
+ if jsonb_array_length(p->'items')<>100 or p->'summary'->>'canUpload' is distinct from 'false' then raise exception 'Owned revoked status mismatch';end if;
+ perform set_config('request.jwt.claims','{"sub":"00000000-0000-4000-8000-000000000003","session_id":"10000000-0000-4000-8000-000000000003"}',true);
+ begin perform public.tw_d2_my_attachment_page('80000000-0000-4000-8000-000000000001',1,null,100);raise exception 'Staff read applicant page';exception when insufficient_privilege then null;end;
+end $$;
+reset role;
+do $$begin
+ if has_function_privilege('anon','public.tw_d2_my_attachment_page(uuid,integer,uuid,integer)','EXECUTE') or has_function_privilege('tw_attachment_service','tw_identity.my_attachment_page(uuid,integer,uuid,integer)','EXECUTE') or has_function_privilege('tw_attachment_cleanup','tw_identity.my_attachment_page(uuid,integer,uuid,integer)','EXECUTE') then raise exception 'Unexpected page grant';end if;
 end $$;
 rollback;
