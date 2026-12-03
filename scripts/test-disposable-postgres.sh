@@ -109,6 +109,7 @@ sql_sequence=(
   docs/sql/d3-workflow-guidance-candidate.sql
   docs/sql/d3-workflow-conversation-candidate.sql
   docs/sql/d3-workflow-step-access-candidate.sql
+  docs/sql/d3-workflow-outcome-directions-candidate.sql
   tests/sql/workflow-transition-regression.sql
   tests/sql/workflow-guidance-regression.sql
   tests/sql/workflow-conversation-regression.sql
