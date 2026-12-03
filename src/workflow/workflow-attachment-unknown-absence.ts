@@ -26,7 +26,9 @@ export interface WorkflowUnknownAbsenceStore{
  verifyNamespaceAbsent(target:WorkflowCleanupUnknownTarget,signal:AbortSignal):Promise<unknown>;
 }
 export type WorkflowUnknownAbsenceBinding={destinationId:string;mode:'talaworks_managed'|'byos';fingerprint:string;store:WorkflowUnknownAbsenceStore};
-function marker(raw:unknown,target:WorkflowCleanupUnknownTarget){
+// Validate only the distinct unknown-generation marker, not current state.
+export function parseWorkflowUnknownAbsenceMarker(raw:unknown,target:WorkflowCleanupUnknownTarget){
+ target=parseWorkflowCleanupUnknownTarget(target,target.scope,target.reservationId);
  const p=obj(raw,'state,target');
  if(p.state!=='verified_absent_without_generation'||JSON.stringify(parseWorkflowCleanupUnknownTarget(p.target,target.scope,target.reservationId))!==JSON.stringify(target))return fail();
  return Object.freeze({status:'verified_absent_without_generation' as const,capacityReleased:false as const});
@@ -54,14 +56,14 @@ export function createWorkflowUnknownAbsenceConfirmation(repo:WorkflowUnknownAbs
     active(signal);const proof=obj(await bound.store.verifyNamespaceAbsent(pinned,signal),'objectId,state,transferAttemptId');active(signal);
     if(proof.state!=='verified_namespace_absent'||proof.objectId!==pinned.objectId||proof.transferAttemptId!==pinned.transferAttemptId)return fail();
     if(JSON.stringify(await read())!==JSON.stringify(pinned))return fail();
-    active(signal);const ack=await repo.recordUnknownAbsent(pinned);active(signal);return marker(ack,pinned);
+    active(signal);const ack=await repo.recordUnknownAbsent(pinned);active(signal);return parseWorkflowUnknownAbsenceMarker(ack,pinned);
    }catch{return fail();}
   },
   // Trusted historical target only; lookup never verifies again or writes.
   async recover(raw:WorkflowCleanupUnknownTarget,signal:AbortSignal){
    try{
     active(signal);const pinned=bind(parseWorkflowCleanupUnknownTarget(raw,raw.scope,raw.reservationId));
-    const ack=await repo.lookupUnknownAbsent(pinned);active(signal);return ack===null?null:marker(ack,pinned);
+    const ack=await repo.lookupUnknownAbsent(pinned);active(signal);return ack===null?null:parseWorkflowUnknownAbsenceMarker(ack,pinned);
    }catch{return fail();}
   }
  };
