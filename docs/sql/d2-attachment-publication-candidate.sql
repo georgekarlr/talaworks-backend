@@ -102,7 +102,7 @@ begin
  select * into v from tw_identity.attachment_rule_versions where org_id=org and group_id=grp and rule_version=draft.rule_version;
  if not found or not exists(select 1 from tw_identity.group_attachment_plans p where p.org_id=org and p.group_id=grp and p.mode=v.mode and p.destination_id=v.destination_id and p.slots=v.slots) then raise exception 'File rules unavailable' using errcode='42501';end if;
  select f into slot from jsonb_array_elements(v.slots) f where (f->>'slotId')::uuid=p_slot;
- if not found or p_bytes>(slot->>'maxBytes')::bigint or not (slot->'allowedMimeTypes' ? p_mime) then raise exception 'Slot constraints' using errcode='22023';end if;
+ if not found or p_bytes>coalesce((slot->>'maxBytes')::bigint,9223372036854775807::bigint) or not (slot->'allowedMimeTypes' ? p_mime) then raise exception 'Slot constraints' using errcode='22023';end if;
  select * into dst from tw_identity.attachment_destinations where org_id=org and group_id=grp and id=v.destination_id and mode=v.mode and enabled and verified_at is not null for update;
  if not found then raise exception 'Destination unavailable' using errcode='42501';end if;
  select * into prior from tw_identity.attachment_reservations where submission_id=p_submission and request_key=p_key;
@@ -111,7 +111,7 @@ begin
   return prior;
  end if;
  select count(*) into n from tw_identity.attachment_reservations where submission_id=p_submission and slot_id=p_slot;
- if n>=(slot->>'maxFiles')::integer then raise exception 'Slot capacity exceeded' using errcode='40001';end if;
+ if n>=coalesce((slot->>'maxFiles')::bigint,9223372036854775807::bigint) then raise exception 'Slot capacity exceeded' using errcode='40001';end if;
  select coalesce(sum(expected_bytes),0) into used from tw_identity.attachment_reservations where destination_id=dst.id;
  if used+p_bytes>dst.quota_bytes then raise exception 'Storage capacity exceeded' using errcode='40001';end if;
  insert into tw_identity.attachment_reservations(org_id,group_id,rule_version,destination_id,submission_id,applicant_id,slot_id,request_key,expected_bytes,expected_sha256,expected_mime,expires_at)
