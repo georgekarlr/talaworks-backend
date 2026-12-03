@@ -47,7 +47,11 @@ begin
  perform set_config('request.jwt.claims',owner_claim,true);
  begin perform public.tw_d2_save_attachment_plan(org,grp,1,plan);raise exception 'Stale plan saved';exception when serialization_failure then null;end;
  begin perform public.tw_d2_save_attachment_plan(org,grp,2,jsonb_set(plan,'{destinationId}','"60000000-0000-4000-8000-000000000002"'));raise exception 'Unknown destination selected';exception when insufficient_privilege then null;end;
+ begin perform public.tw_d2_save_attachment_plan(org,grp,2,jsonb_set(plan,'{slots,0,maxFiles}','0'));raise exception 'Zero maximum accepted';exception when invalid_parameter_value then null;end;
+ begin perform public.tw_d2_save_attachment_plan(org,grp,2,jsonb_set(plan,'{slots,0,maxBytes}','-1'));raise exception 'Negative size accepted';exception when invalid_parameter_value then null;end;
+ plan:=jsonb_set(jsonb_set(jsonb_set(plan,'{slots,0,minFiles}','6'),'{slots,0,maxFiles}','null'),'{slots,0,maxBytes}','null');
  r:=public.tw_d2_save_attachment_plan(org,grp,2,plan);
+ if r->'slots'->0->'maxFiles' is distinct from 'null'::jsonb or r->'slots'->0->'maxBytes' is distinct from 'null'::jsonb or (r->'slots'->0->>'minFiles')::bigint<>6 then raise exception 'Unlimited plan round trip failed';end if;
  if (r->>'revision')::integer<>3 or r->>'mode'<>'talaworks_managed' or (r->>'uploadsAvailable')::boolean then raise exception 'File plan failed';end if;
  if (public.tw_d1_intake_control(org,grp)->>'canOpen')::boolean then raise exception 'File plan bypass';end if;
  begin perform public.tw_d1_set_intake(org,grp,3,'open',true);raise exception 'File plan opened data-only intake';exception when insufficient_privilege then null;end;
