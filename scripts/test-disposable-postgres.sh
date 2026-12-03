@@ -103,6 +103,8 @@ sql_sequence=(
   tests/sql/workflow-foundation-regression.sql
   docs/sql/d3-workflow-publication-candidate.sql
   tests/sql/workflow-publication-regression.sql
+  docs/sql/d3-workflow-lifecycle-candidate.sql
+  tests/sql/workflow-lifecycle-regression.sql
 )
 if [[ $# -gt 1 || ($# -eq 1 && "$1" != "--check-only" && "$1" != "--tls" && "$1" != "--tls-node") ]]; then
   echo "Usage: bash scripts/test-disposable-postgres.sh [--check-only|--tls|--tls-node]" >&2
