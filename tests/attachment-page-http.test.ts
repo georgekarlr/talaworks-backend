@@ -1,0 +1,50 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {once} from 'node:events';
+import type {AddressInfo} from 'node:net';
+import {createApp} from '../src/http/app.ts';
+import type {OnlineConfig} from '../src/http/gateway.ts';
+import type {AttachmentService} from '../src/http/attachment-service.ts';
+const uid=(n:number)=>'10000000-0000-4000-8000-'+String(n).padStart(12,'0');
+const submission=uid(1),a=uid(2),b=uid(3),slot=uid(4),token='fixture-access-token-0000000';
+const path='/api/v1/data-submissions/'+submission+'/submitted-attachment-pages';
+const config:OnlineConfig={url:'https://example.invalid',publishableKey:'sb_publishable_fixture',groupDirectoryEnabled:true,groupIntakeSettingsEnabled:true,dataIntakeEnabled:true,dataProcessingEnabled:true,attachmentPlanningEnabled:true,attachmentPagesEnabled:true};
+const item={attachmentId:a,slotId:slot,label:'Document',bytes:20,mime:'application/pdf'};
+const good={submissionId:submission,items:[item,{...item,attachmentId:b}],nextCursor:b};
+const service:AttachmentService={async reserve(){throw Error('unexpected reserve');},async transfer(){throw Error('unexpected transfer');},async download(){throw Error('unexpected download');}};
+async function withApp(c:OnlineConfig,s:AttachmentService|undefined,work:(request:(suffix:string,init?:RequestInit)=>Promise<Response>,calls:unknown[],setReply:(x:unknown)=>void)=>Promise<void>){
+ const calls:unknown[]=[];let reply:unknown=good;
+ const provider:typeof fetch=async(input,init)=>{
+  const url=new URL(String(input));assert.equal(new Headers(init?.headers).get('authorization'),'Bearer '+token);
+  if(url.pathname==='/auth/v1/user')return Response.json({id:uid(9),email:'fixture@example.invalid',email_confirmed_at:'2026-01-01'});
+  assert.equal(url.pathname,'/rest/v1/rpc/tw_d2_submitted_attachment_page');
+  calls.push(JSON.parse(String(init?.body)));return Response.json(reply);
+ };
+ const app=createApp(c,provider,s);app.listen(0,'127.0.0.1');await once(app,'listening');
+ const base='http://127.0.0.1:'+(app.address() as AddressInfo).port;
+ try{await work((suffix,init)=>fetch(base+suffix,{...init,headers:{authorization:'Bearer '+token,...init?.headers},signal:AbortSignal.timeout(5000)}),calls,x=>{reply=x;});}
+ finally{app.closeAllConnections();await new Promise<void>(resolve=>app.close(()=>resolve()));}
+}
+test('attachment page is disabled by default or missing prerequisites',async()=>{
+ for(const flag of ['attachmentPagesEnabled','attachmentPlanningEnabled','dataProcessingEnabled','dataIntakeEnabled','groupIntakeSettingsEnabled','groupDirectoryEnabled'] as const){
+  await withApp({...config,[flag]:false},service,async(request,calls)=>{
+   const c=await (await request('/api/v1/capabilities')).json();assert.equal(c.capabilities.attachmentPages,false);
+   assert.equal((await request(path+'?limit=2')).status,503);assert.equal(calls.length,0);
+  });
+ }
+ await withApp(config,undefined,async(request,calls)=>{assert.equal((await request(path+'?limit=2')).status,503);assert.equal(calls.length,0);});
+});
+test('attachment page request and response boundary rejects malformed or private projections',async()=>{
+ await withApp(config,service,async(request,calls,setReply)=>{
+  const c=await (await request('/api/v1/capabilities')).json();assert.equal(c.capabilities.attachmentPages,true);
+  for(const suffix of ['','?limit=0','?limit=101','?limit=1.5','?limit=02','?limit=2&limit=2','?limit=2&after=invalid','?limit=2&after='+a+'&after='+b,'?limit=2&other=1'])assert.equal((await request(path+suffix)).status,400);
+  assert.equal((await request(path+'?limit=2',{method:'POST'})).status,405);assert.equal(calls.length,0);
+  const ok=await request(path+'?limit=2');assert.equal(ok.status,200);assert.equal(ok.headers.get('cache-control'),'no-store');assert.deepEqual(await ok.json(),good);
+  assert.deepEqual(calls[0],{p_submission:submission,p_after:null,p_limit:2});
+  for(const bad of [{...good,submissionId:a},{...good,items:[item,item]},{...good,nextCursor:a},{...good,items:[{...item,filename:'private.pdf'},good.items[1]]},{...good,items:[item]}]){
+   setReply(bad);assert.equal((await request(path+'?limit=2')).status,503);
+  }
+  setReply(good);assert.equal((await request(path+'?limit=2&after='+a)).status,503);
+  setReply({submissionId:submission,items:[],nextCursor:null});const end=await request(path+'?limit=2&after='+b);assert.equal(end.status,200);assert.deepEqual(await end.json(),{submissionId:submission,items:[],nextCursor:null});
+ });
+});
