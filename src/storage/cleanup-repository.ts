@@ -7,8 +7,8 @@ const fail=():never=>{throw Error('CLEANUP_REPOSITORY_UNAVAILABLE');};
 type CleanupKind='applicant'|'output';
 export function createCleanupRepository(pool:TransferPool,binding:CleanupBinding,kind:CleanupKind='applicant'):CleanupRepository{
  if(kind!=='applicant'&&kind!=='output')return fail();
- const targetSql=kind==='output'?'SELECT tw_identity.bound_output_cleanup_target($1::uuid,$2::uuid,$3::text,$4::text) AS value':'SELECT tw_identity.bound_storage_cleanup_target($1::uuid,$2::uuid,$3::text,$4::text) AS value';
- const finishSql=kind==='output'?'SELECT tw_identity.finish_bound_output_cleanup($1::uuid,$2::uuid,$3::uuid,$4::text,$5::uuid,$6::text,$7::text)':'SELECT tw_identity.finish_bound_storage_cleanup($1::uuid,$2::uuid,$3::uuid,$4::text,$5::uuid,$6::text,$7::text)';
+ const targetSql=kind==='output'?'SELECT tw_identity.service_bound_output_cleanup_target($1::uuid,$2::uuid,$3::text,$4::text) AS value':'SELECT tw_identity.bound_storage_cleanup_target($1::uuid,$2::uuid,$3::text,$4::text) AS value';
+ const finishSql=kind==='output'?'SELECT tw_identity.service_finish_bound_output_cleanup($1::uuid,$2::uuid,$3::uuid,$4::text,$5::uuid,$6::text,$7::text)':'SELECT tw_identity.finish_bound_storage_cleanup($1::uuid,$2::uuid,$3::uuid,$4::text,$5::uuid,$6::text,$7::text)';
  if(!id(binding.destinationId)||typeof binding.fingerprint!=='string'||!/^[a-f0-9]{64}$/.test(binding.fingerprint))return fail();
  const {destinationId,fingerprint,mode}=binding;
  if(mode!=='byos'&&mode!=='talaworks_managed')return fail();
