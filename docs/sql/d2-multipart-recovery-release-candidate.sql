@@ -20,6 +20,32 @@ alter table tw_identity.approval_output_reservations
 alter table tw_identity.attachment_reservations add constraint applicant_multipart_release_shape check(multipart_cleanup_session_id is null or
  (released_at is not null and release_reason='verified_absent' and cleanup_key is not null));
 
+-- Confirmed release can be read again after a lost response. No new mutation.
+create or replace function tw_identity.multipart_cleanup_context(p_session uuid,p_destination uuid,p_fingerprint text,p_mode text) returns tw_identity.multipart_upload_sessions
+language plpgsql security definer set search_path='' as $$
+declare s tw_identity.multipart_upload_sessions%rowtype;
+begin
+ perform 1 from tw_identity.data_intake_gate where singleton and multipart_cleanup_enabled and attachment_cleanup_enabled
+ and ((p_mode='byos' and byos_cleanup_worker_enabled) or (p_mode='talaworks_managed' and managed_cleanup_worker_enabled)) for share;
+ if not found then raise exception 'Multipart cleanup unavailable' using errcode='42501';end if;
+ -- Only session lock; no canonical row updates. Avoid reversing upload lock
+ -- order. Existing legacy guards forbid canonical release during this phase.
+ select * into s from tw_identity.multipart_upload_sessions where id=p_session for update;
+ if not found or s.destination_id is distinct from p_destination or s.binding_fingerprint is distinct from p_fingerprint or s.binding_mode is distinct from p_mode
+ or not coalesce(tw_identity.physical_binding_matches(p_destination,p_mode,p_fingerprint),false) then raise exception 'Multipart cleanup binding mismatch' using errcode='42501';end if;
+ if s.applicant_reservation_id is not null then
+  if not exists(select 1 from tw_identity.attachment_reservations r join tw_identity.attachment_transfer_attempts t on t.reservation_id=r.id
+   where r.id=s.applicant_reservation_id and r.object_id=s.object_id and r.destination_id=s.destination_id and ((r.released_at is null and s.capacity_released_at is null) or (r.released_at=s.capacity_released_at and r.multipart_cleanup_session_id=s.id))
+   and t.attempt_id=s.transfer_attempt_id and t.state='claimed'
+   and (r.cleanup_requested_at is not null or s.expires_at<=clock_timestamp())) then raise exception 'Multipart cleanup not requested or expired' using errcode='42501';end if;
+ else
+  if not exists(select 1 from tw_identity.data_intake_gate where singleton and staff_output_cleanup_worker_enabled) then raise exception 'Output cleanup unavailable' using errcode='42501';end if;
+  if not exists(select 1 from tw_identity.approval_output_reservations r where r.id=s.output_reservation_id and r.object_id=s.object_id and r.destination_id=s.destination_id and r.attempt_id=s.transfer_attempt_id
+   and ((r.released_at is null and s.capacity_released_at is null) or (r.released_at=s.capacity_released_at and r.multipart_cleanup_session_id=s.id)) and r.committed_at is null and (r.cleanup_requested_at is not null or s.expires_at<=clock_timestamp())) then raise exception 'Multipart cleanup not requested or expired' using errcode='42501';end if;
+ end if;
+ return s;
+end $$;
+
 -- Durable positive recovery. No mutation permission, no empty-list inference.
 -- Reuse cleanup context so revoked/expired actors need not authenticate.
 create function tw_identity.multipart_recovery_target(p_session uuid,p_destination uuid,p_fingerprint text,p_mode text) returns jsonb
