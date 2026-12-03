@@ -28,7 +28,7 @@ function uploadUrl(value:unknown,bucket:string){
  if(!pathForm&&!queryForm)return fail();
  return u.toString();
 }
-async function boundedJson(r:Response){
+export async function boundedJson(r:Response){
  if(!r.ok||!r.body){await r.body?.cancel().catch(()=>{});return fail();}
  const reader=r.body.getReader(),parts:Uint8Array[]=[];let size=0;
  try{
@@ -36,7 +36,8 @@ async function boundedJson(r:Response){
   return JSON.parse(Buffer.concat(parts).toString('utf8'));
  }finally{await reader.cancel().catch(()=>{});reader.releaseLock();}
 }
-function createB2Access(config:B2Config,http:Fetch,cleanup:boolean){
+// Internal server-only access shared by the multipart candidate; never pass to a browser.
+export function createB2Access(config:B2Config,http:Fetch,cleanup:boolean,requireList=false){
  const {destinationId,bucketId,keyId,applicationKey,prefix,expectedAccountId}=config;
  if((expectedAccountId!==undefined&&!opaque.test(expectedAccountId))||!uuid.test(destinationId)||!opaque.test(bucketId)||!opaque.test(keyId)||!token(applicationKey)||!/^[a-z0-9-]{1,40}\/$/.test(prefix))fail();
  const objectName=(id:string)=>{if(!uuid.test(id))return fail();return prefix+destinationId+'/'+id;};
@@ -50,12 +51,12 @@ function createB2Access(config:B2Config,http:Fetch,cleanup:boolean){
   if(!token(data?.authorizationToken)||!opaqueString(data?.accountId)||(expectedAccountId!==undefined&&data.accountId!==expectedAccountId)||!Array.isArray(allowed?.buckets)||allowed.buckets.length!==1||allowed.buckets[0]?.id!==bucketId||
    allowed.namePrefix!==prefix+destinationId+'/'||!Array.isArray(allowed.capabilities)||
    !(cleanup?['listFiles','deleteFiles','listBuckets']:['readFiles','writeFiles','listBuckets']).every(x=>allowed.capabilities.includes(x))||
-   allowed.capabilities.some((x:unknown)=>typeof x!=='string'||!(cleanup?['listFiles','deleteFiles','listBuckets','listAllBucketNames']:['readFiles','writeFiles','listBuckets','listFiles','listAllBucketNames']).includes(x))||new Set(allowed.capabilities).size!==allowed.capabilities.length)return fail();
+   (requireList&&!allowed.capabilities.includes('listFiles'))||allowed.capabilities.some((x:unknown)=>typeof x!=='string'||!(cleanup?['listFiles','deleteFiles','listBuckets','listAllBucketNames']:['readFiles','writeFiles','listBuckets','listFiles','listAllBucketNames']).includes(x))||new Set(allowed.capabilities).size!==allowed.capabilities.length)return fail();
   const api=origin(a.apiUrl,'api'),download=origin(a.downloadUrl,'download'),auth=data.authorizationToken;
   // Read actual bucket privacy, do not infer it from app-key scope.
   const buckets=await boundedJson(await request(api+'/b2api/v4/b2_list_buckets',{method:'POST',headers:{Authorization:auth,'Content-Type':'application/json'},body:JSON.stringify({accountId:data.accountId,bucketId})},signal));
   if(!Array.isArray(buckets?.buckets)||buckets.buckets.length!==1||buckets.buckets[0]?.bucketId!==bucketId||buckets.buckets[0]?.bucketType!=='allPrivate')return fail();
-  return {api,download,auth};
+  return {api,download,auth,accountId:data.accountId as string};
  }
  return {destinationId,bucketId,objectName,request,authorize};
 }
