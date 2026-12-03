@@ -17,7 +17,7 @@ async function withApp(c:OnlineConfig,s:AttachmentService|undefined,work:(reques
  const provider:typeof fetch=async(input,init)=>{
   const url=new URL(String(input));assert.equal(new Headers(init?.headers).get('authorization'),'Bearer '+token);
   if(url.pathname==='/auth/v1/user')return Response.json({id:uid(9),email:'fixture@example.invalid',email_confirmed_at:'2026-01-01'});
-  assert.equal(url.pathname,'/rest/v1/rpc/tw_d2_submitted_attachment_page');
+  assert.ok(['/rest/v1/rpc/tw_d2_submitted_attachment_page','/rest/v1/rpc/tw_d2_my_attachment_page'].includes(url.pathname));
   calls.push(JSON.parse(String(init?.body)));return Response.json(reply);
  };
  const app=createApp(c,provider,s);app.listen(0,'127.0.0.1');await once(app,'listening');
@@ -46,5 +46,25 @@ test('attachment page request and response boundary rejects malformed or private
   }
   setReply(good);assert.equal((await request(path+'?limit=2&after='+a)).status,503);
   setReply({submissionId:submission,items:[],nextCursor:null});const end=await request(path+'?limit=2&after='+b);assert.equal(end.status,200);assert.deepEqual(await end.json(),{submissionId:submission,items:[],nextCursor:null});
+ });
+});
+
+test('draft page route requires separate opt-in and binds caller revision',async()=>{
+ const draftPath='/api/v1/data-submissions/'+submission+'/draft-attachment-pages';
+ const query='?revision=7&limit=2';
+ await withApp(config,service,async(request,calls)=>{
+  const c=await (await request('/api/v1/capabilities')).json();assert.equal(c.capabilities.draftAttachmentPages,false);
+  assert.equal((await request(draftPath+query)).status,503);assert.equal(calls.length,0);
+ });
+ await withApp({...config,draftAttachmentPagesEnabled:true},service,async(request,calls,setReply)=>{
+  const c=await (await request('/api/v1/capabilities')).json();assert.equal(c.capabilities.draftAttachmentPages,true);
+  const slotPolicy={slotId:slot,label:'Document',minFiles:1,maxFiles:null,maxBytes:null,allowedMimeTypes:['application/pdf']};
+  const response={summary:{submissionId:submission,revision:7,ruleVersion:1,canUpload:true,allocationWithinQuota:true,activeCount:0,blockingCount:0,attachmentRequirementsMet:false,slotCounts:[{slotId:slot,activeCount:0,committedCount:0}]},slots:[slotPolicy],cleanupAvailable:true,items:[],nextCursor:null};
+  setReply(response);
+  assert.equal((await request(draftPath+'?revision=0&limit=2')).status,400);
+  assert.equal((await request(draftPath+query,{method:'POST'})).status,405);assert.equal(calls.length,0);
+  const ok=await request(draftPath+query);assert.equal(ok.status,200);assert.deepEqual(await ok.json(),response);
+  assert.deepEqual(calls[0],{p_submission:submission,p_revision:7,p_after:null,p_limit:2});
+  setReply({...response,summary:{...response.summary,revision:8}});assert.equal((await request(draftPath+query)).status,503);
  });
 });
