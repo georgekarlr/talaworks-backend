@@ -61,7 +61,7 @@ begin
  select * into v from tw_identity.attachment_rule_versions where org_id=org and group_id=grp and rule_version=draft.rule_version;
  if not found or not exists(select 1 from tw_identity.group_attachment_plans p where p.org_id=org and p.group_id=grp and p.mode=v.mode and p.destination_id=v.destination_id and p.slots=v.slots) then raise exception 'File rules unavailable' using errcode='42501';end if;
  select f into slot from jsonb_array_elements(v.slots) f where (f->>'slotId')::uuid=p_slot;
- if not found or p_bytes>(slot->>'maxBytes')::bigint or not (slot->'allowedMimeTypes' ? p_mime) then raise exception 'Slot constraints' using errcode='22023';end if;
+ if not found or p_bytes>coalesce((slot->>'maxBytes')::bigint,9223372036854775807::bigint) or not (slot->'allowedMimeTypes' ? p_mime) then raise exception 'Slot constraints' using errcode='22023';end if;
  select * into dst from tw_identity.attachment_destinations where org_id=org and group_id=grp and id=v.destination_id and mode=v.mode and enabled and verified_at is not null for update;
  if not found then raise exception 'Destination unavailable' using errcode='42501';end if;
  select * into prior from tw_identity.attachment_reservations where submission_id=p_submission and request_key=p_key;
@@ -70,7 +70,7 @@ begin
   return prior;
  end if;
  select count(*) into n from tw_identity.attachment_reservations where submission_id=p_submission and slot_id=p_slot and released_at is null;
- if n>=(slot->>'maxFiles')::integer then raise exception 'Slot capacity exceeded' using errcode='40001';end if;
+ if n>=coalesce((slot->>'maxFiles')::bigint,9223372036854775807::bigint) then raise exception 'Slot capacity exceeded' using errcode='40001';end if;
  used:=tw_identity.destination_charged_bytes(dst.id);
  if used+p_bytes>dst.quota_bytes then raise exception 'Storage capacity exceeded' using errcode='40001';end if;
  insert into tw_identity.attachment_reservations(org_id,group_id,rule_version,destination_id,submission_id,applicant_id,slot_id,request_key,expected_bytes,expected_sha256,expected_mime,expires_at)
@@ -172,14 +172,14 @@ begin
  d:=tw_identity.output_draft_context(p_draft,p_revision);
  select v0.* into strict v from tw_identity.approval_output_rule_versions v0 join tw_identity.data_submissions s on s.org_id=v0.org_id and s.group_id=v0.group_id and s.rule_version=v0.rule_version where s.id=d.submission_id;
  select f into slot from jsonb_array_elements(v.slots) f where (f->>'slotId')::uuid=p_slot;
- if not found or p_bytes>(slot->>'maxBytes')::bigint or not (slot->'allowedMimeTypes' ? p_mime) then raise exception 'Slot constraints' using errcode='22023';end if;
+ if not found or p_bytes>coalesce((slot->>'maxBytes')::bigint,9223372036854775807::bigint) or not (slot->'allowedMimeTypes' ? p_mime) then raise exception 'Slot constraints' using errcode='22023';end if;
  select * into dst from tw_identity.attachment_destinations where id=v.destination_id and org_id=v.org_id and group_id=v.group_id for update;
  if not found or not tw_identity.configured_destination_accepts_new_files(dst.id) then raise exception 'Output destination unavailable' using errcode='42501';end if;
  select * into r from tw_identity.approval_output_reservations where draft_id=d.id and request_key=p_key;
  if found then
   if r.released_at is not null or r.attempt_id is not null or r.expires_at<=clock_timestamp() or r.slot_id<>p_slot or r.expected_bytes<>p_bytes or r.expected_mime<>p_mime or r.expected_sha256<>p_sha256 then raise exception 'Output reservation conflict' using errcode='40001';end if;
  else
-  if (select count(*) from tw_identity.approval_output_reservations where draft_id=d.id and slot_id=p_slot and released_at is null)>=(slot->>'maxFiles')::int or tw_identity.destination_charged_bytes(dst.id)+p_bytes>dst.quota_bytes then raise exception 'Output capacity exceeded' using errcode='40001';end if;
+  if (select count(*) from tw_identity.approval_output_reservations where draft_id=d.id and slot_id=p_slot and released_at is null)>=coalesce((slot->>'maxFiles')::bigint,9223372036854775807::bigint) or tw_identity.destination_charged_bytes(dst.id)+p_bytes>dst.quota_bytes then raise exception 'Output capacity exceeded' using errcode='40001';end if;
   insert into tw_identity.approval_output_reservations(draft_id,destination_id,slot_id,request_key,expected_bytes,expected_mime,expected_sha256,expires_at)
   values(d.id,dst.id,p_slot,p_key,p_bytes,p_mime,p_sha256,clock_timestamp()+interval '5 minutes') returning * into r;
  end if;
