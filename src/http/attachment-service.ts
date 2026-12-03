@@ -20,6 +20,11 @@ export function reserveInput(b:Record<string,unknown>):ReserveInput{
  if(Object.keys(b).sort().join(',')!=='bytes,expectedRevision,idempotencyKey,mime,sha256,slotId'||!integer(b.expectedRevision,1,2147483646)||!id(b.slotId)||!id(b.idempotencyKey)||!integer(b.bytes,1,MAX_STAGED_BYTES)||!isAttachmentMime(b.mime)||typeof b.sha256!=='string'||!/^[0-9a-f]{64}$/.test(b.sha256))throw new ApiError(400,'INVALID_REQUEST');
  return {expectedRevision:b.expectedRevision,slotId:b.slotId,idempotencyKey:b.idempotencyKey,bytes:b.bytes,mime:b.mime,sha256:b.sha256};
 }
+export function transferHeaders(req:Pick<IncomingMessage,'headers'>){
+   const length=req.headers['content-length'],rev=req.headers['x-talaworks-draft-revision'];
+   if(req.headers['content-type']!=='application/octet-stream'||req.headers['transfer-encoding']||req.headers['content-encoding']||typeof length!=='string'||!/^\d{1,8}$/.test(length)||!integer(Number(length),1,MAX_STAGED_BYTES)||typeof rev!=='string'||!/^\d{1,10}$/.test(rev)||!integer(Number(rev),1,2147483646))throw new ApiError(400,'INVALID_REQUEST');
+ return {length:Number(length),revision:Number(rev)};
+}
 function staffError(e:unknown){if(e instanceof ApiError)return e;const code=(e as {code?:string})?.code;return new ApiError(code==='42501'?403:code==='22023'?400:code==='40001'||code==='23505'?409:503,code==='42501'?'ACCESS_DENIED':code==='22023'?'INVALID_REQUEST':code==='40001'||code==='23505'?'REVISION_CONFLICT':'SERVICE_UNAVAILABLE');}
 export interface AttachmentService {
  reserveOutput?(verify:()=>Promise<VerifiedActor>,submissionId:string,draftId:string,b:ReserveInput):Promise<unknown>;
@@ -63,8 +68,7 @@ export function createAttachmentService(pool:TransferPool,stores:ReadonlyMap<str
  }
 
  async function transfer(verify:()=>Promise<VerifiedActor>,submissionId:string,reservationId:string,req:IncomingMessage,res:ServerResponse,draftId?:string){
-   const length=req.headers['content-length'],rev=req.headers['x-talaworks-draft-revision'];
-   if(req.headers['content-type']!=='application/octet-stream'||req.headers['transfer-encoding']||req.headers['content-encoding']||typeof length!=='string'||!/^\d{1,8}$/.test(length)||!integer(Number(length),1,MAX_STAGED_BYTES)||typeof rev!=='string'||!/^\d{1,10}$/.test(rev)||!integer(Number(rev),1,2147483646))throw new ApiError(400,'INVALID_REQUEST');
+   const {length,revision:rev}=transferHeaders(req);
    const actor=await verify();
    if(active>=2||principals.has(actor.principalId))throw new ApiError(429,'TRY_AGAIN_LATER');
    active++;principals.add(actor.principalId);
