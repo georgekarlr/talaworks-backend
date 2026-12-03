@@ -22,9 +22,12 @@ test('output transfer uses only output functions and pinned receipt scope',async
  const f=fixture(),p=await f.repo.claim(reservationId,1);
  await f.repo.recordStored(p,ref);
  assert.deepEqual(await f.repo.commitVerified(p,ref,evidence),result);
- assert.deepEqual(f.calls.find(x=>x.sql.includes('claim_output_attachment'))?.params,[draftId,reservationId,1]);
+ assert.deepEqual(f.calls.find(x=>x.sql.includes('claim_output_attachment'))?.params,[submissionId,draftId,reservationId,1]);
  assert.equal(f.calls.filter(x=>x.sql.includes('attachment_bind_runtime')).length,2);
  assert.equal(f.calls.some(x=>x.sql.includes('commit_verified_attachment')),false);
+ assert.deepEqual(f.calls.find(x=>x.sql.includes('service_record_output_stored'))?.params,[submissionId,draftId,reservationId,attemptId,objectId,'version-1']);
+ assert.deepEqual(f.calls.find(x=>x.sql.includes('service_commit_verified_output'))?.params,[submissionId,draftId,reservationId,attemptId,1,objectId,'version-1',10,claim.expectedSha256,'text/plain']);
+ assert.equal(f.calls.some(x=>/tw_identity\.(reserve_output_attachment|claim_output_attachment|record_output_stored|commit_verified_output)\(/.test(x.sql)),false);
 });
 test('wrong case, draft or destination fails before accepting claim',async()=>{
  for(const bad of [{...claim,submissionId:uid(99)},{...claim,draftId:uid(99)},{...claim,destinationId:uid(99)}]){
@@ -44,7 +47,7 @@ test('mismatched evidence or receipt cannot commit',async()=>{
 test('candidate reservation is bound to exact case, draft, slot and safe DTO',async()=>{
  const f=fixture();
  assert.deepEqual(await f.repo.reserve(reserveInput),reservation);
- assert.deepEqual(f.calls.find(x=>x.sql.includes('reserve_output_attachment'))?.params,[draftId,1,slotId,uid(11),10,'text/plain',claim.expectedSha256]);
+ assert.deepEqual(f.calls.find(x=>x.sql.includes('reserve_output_attachment'))?.params,[submissionId,draftId,1,slotId,uid(11),10,'text/plain',claim.expectedSha256]);
  for(const bad of [{...reservation,submissionId:uid(99)},{...reservation,draftId:uid(99)},{...reservation,slotId:uid(99)},{...reservation,bytes:11},{...reservation,filename:'hidden'}]){
   const g=fixture(claim,result,bad);await assert.rejects(g.repo.reserve(reserveInput));assert.equal(g.calls.at(-1)?.sql,'ROLLBACK');
  }
