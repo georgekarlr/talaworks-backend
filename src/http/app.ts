@@ -68,6 +68,7 @@ export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch, 
   const draftAttachmentPagesEnabled=()=>filesEnabled&&config?.draftAttachmentPagesEnabled===true&&!!attachmentService;
   const attachmentPagesEnabled=()=>filesEnabled&&config?.attachmentPagesEnabled===true&&typeof attachmentService?.download==='function';
   const staffOutputPagesEnabled=()=>filesEnabled&&typeof attachmentService?.staffOutputPage==='function'&&typeof attachmentService?.staffOutputCommand==='function';
+  const staffOutputTransfersEnabled=()=>staffOutputPagesEnabled()&&typeof attachmentService?.reserveOutput==='function'&&typeof attachmentService?.transferOutput==='function';
   const outputManagementEnabled=()=>filesEnabled&&typeof attachmentService?.outputManagement==='function';
   const outputPagesEnabled=()=>filesEnabled&&typeof attachmentService?.outputPage==='function'&&typeof attachmentService?.outputDownload==='function';
   const outputDownloadsEnabled=()=>filesEnabled&&typeof attachmentService?.outputList==='function'&&typeof attachmentService?.outputDownload==='function';
@@ -132,7 +133,7 @@ export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch, 
       }
       if(path==='/api/v1/auth/session' && method==='GET') return json(res,200,await gateway.rpc('tw_c2_session',token));
       if(path==='/api/v1/capabilities' && method==='GET') {
-        return json(res,200,{contractVersion:'2026-11-30.v1',capabilities:{acceptedInvitationFlow:true,groupDirectory:config?.groupDirectoryEnabled===true,groupIntakeSettings:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true,dataIntake:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true,dataProcessing:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true,attachmentPlanning:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true&&config?.attachmentPlanningEnabled===true,attachmentDownload:Boolean(attachmentService?.download&&config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true&&config?.attachmentPlanningEnabled===true),fileLifecycle:Boolean(attachmentService?.fileLifecycle&&config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true&&config?.attachmentPlanningEnabled===true),attachmentPages:attachmentPagesEnabled(),draftAttachmentPages:draftAttachmentPagesEnabled(),approvalOutputManagement:outputManagementEnabled(),staffOutputPages:staffOutputPagesEnabled(),approvalOutputDownloads:outputDownloadsEnabled(),releasedOutputPages:outputPagesEnabled(),attachmentTransfer:Boolean(attachmentService&&config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true&&config?.attachmentPlanningEnabled===true)}});
+        return json(res,200,{contractVersion:'2026-11-30.v1',capabilities:{acceptedInvitationFlow:true,groupDirectory:config?.groupDirectoryEnabled===true,groupIntakeSettings:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true,dataIntake:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true,dataProcessing:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true,attachmentPlanning:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true&&config?.attachmentPlanningEnabled===true,attachmentDownload:Boolean(attachmentService?.download&&config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true&&config?.attachmentPlanningEnabled===true),fileLifecycle:Boolean(attachmentService?.fileLifecycle&&config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true&&config?.attachmentPlanningEnabled===true),attachmentPages:attachmentPagesEnabled(),draftAttachmentPages:draftAttachmentPagesEnabled(),approvalOutputManagement:outputManagementEnabled(),staffOutputPages:staffOutputPagesEnabled(),staffOutputTransfers:staffOutputTransfersEnabled(),approvalOutputDownloads:outputDownloadsEnabled(),releasedOutputPages:outputPagesEnabled(),attachmentTransfer:Boolean(attachmentService&&config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true&&config?.attachmentPlanningEnabled===true)}});
       }
       const fileControl=path.match(/^\/api\/v1\/organizations\/([^/]+)\/group-directory\/([^/]+)\/file-intake-control$/);
       const fileIntake=path.match(/^\/api\/v1\/file-intake\/([^/]+)\/([^/]+)\/(form|drafts)$/);
@@ -163,6 +164,16 @@ export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch, 
           return json(res,200,await attachmentService.fileLifecycle(verify,{kind:'command',submissionId:id(fileCommand[1]),revision:b.p_revision!,command:b.p_command,values:b.p_values??null}));
         }
         throw new ApiError(405,'METHOD_NOT_ALLOWED');
+      }
+      const staffTransfer=path.match(/^\/api\/v1\/data-submissions\/([^/]+)\/output-drafts\/([^/]+)\/output-reservations(?:\/([^/]+)\/transfer)?$/);
+      if(staffTransfer){
+        if(!staffOutputTransfersEnabled()||!attachmentService?.reserveOutput||!attachmentService.transferOutput)throw new ApiError(503,'SERVICE_UNAVAILABLE');
+        if(method!=='POST')throw new ApiError(405,'METHOD_NOT_ALLOWED');
+        if([...parsed.searchParams.keys()].length)throw new ApiError(400,'INVALID_REQUEST');
+        const submission=id(staffTransfer[1]),draft=id(staffTransfer[2]),verify=()=>gateway.verifiedTransferActor(token);
+        throttle('attachment:'+req.socket.remoteAddress);
+        if(staffTransfer[3])return json(res,200,await attachmentService.transferOutput(verify,submission,draft,id(staffTransfer[3]),req,res));
+        return json(res,201,await attachmentService.reserveOutput(verify,submission,draft,reserveInput(await body(req))));
       }
       const staffOutput=path.match(/^\/api\/v1\/data-submissions\/([^/]+)\/(staff-output-pages|staff-output-commands)$/);
       if(staffOutput){
