@@ -89,6 +89,7 @@ sql_sequence=(
   docs/sql/d2-staff-output-readiness-candidate.sql
   docs/sql/d2-staff-output-page-candidate.sql
   docs/sql/d2-staff-output-page-service-candidate.sql
+  docs/sql/d2-staff-output-transfer-service-candidate.sql
   tests/sql/released-output-page-regression.sql
   docs/sql/d2-attachment-readiness-candidate.sql
   docs/sql/d2-draft-attachment-page-candidate.sql
@@ -452,6 +453,83 @@ do $$begin
 end $$;
 rollback;
 SQL
+  echo "== Restricted TLS staff transfer and independent cleanup wrappers =="
+  api verify-full <<'SQL'
+begin;
+set local role tw_attachment_service;
+set local request.jwt.claims='{"sub":"00000000-0000-4000-8000-000000000001","session_id":"10000000-0000-4000-8000-000000000001"}';
+do $$
+declare s uuid:='80000000-0000-4000-8000-000000000003';d uuid:='a0000000-0000-4000-8000-000000000003';slot uuid:='70000000-0000-4000-8000-000000000002';
+begin
+ if not tw_identity.attachment_bind_runtime(jsonb_build_array(jsonb_build_object('destinationId','60000000-0000-4000-8000-000000000001','mode','talaworks_managed','fingerprint',repeat('a',64)))) then raise exception 'Manifest rejected';end if;
+ begin perform tw_identity.service_reserve_output_attachment(s,d,1,slot,gen_random_uuid(),10,'application/pdf',repeat('c',64));raise exception 'Default-off transfer accepted';exception when insufficient_privilege then null;end;
+end $$;
+rollback;
+SQL
+  admin <<'SQL'
+update tw_identity.data_intake_gate set staff_output_transfers_enabled=true,staff_output_cleanup_worker_enabled=true where singleton;
+SQL
+  api verify-full <<'SQL'
+begin;
+set local role tw_attachment_service;
+set local request.jwt.claims='{"sub":"00000000-0000-4000-8000-000000000001","session_id":"10000000-0000-4000-8000-000000000001"}';
+do $$
+declare s uuid:='80000000-0000-4000-8000-000000000003';d uuid:='a0000000-0000-4000-8000-000000000003';slot uuid:='70000000-0000-4000-8000-000000000002';r uuid;attempt uuid;obj uuid;reserved jsonb;claim jsonb;receipt jsonb;k uuid:=gen_random_uuid();
+begin
+ begin perform tw_identity.service_reserve_output_attachment(s,d,1,slot,k,10,'application/pdf',repeat('c',64));raise exception 'Unbound transfer accepted';exception when insufficient_privilege then null;end;
+ if not tw_identity.attachment_bind_runtime(jsonb_build_array(jsonb_build_object('destinationId','60000000-0000-4000-8000-000000000001','mode','talaworks_managed','fingerprint',repeat('a',64)))) then raise exception 'Manifest rejected';end if;
+ perform tw_identity.service_staff_output_command(s,1,jsonb_build_object('kind','remove','draftId',d,'reservationId','c0000000-0000-4000-8000-000000000001','revision',1,'confirm',true));
+ begin perform tw_identity.service_reserve_output_attachment(gen_random_uuid(),d,2,slot,k,10,'application/pdf',repeat('c',64));raise exception 'Wrong submission accepted';exception when insufficient_privilege then null;end;
+ reserved:=tw_identity.service_reserve_output_attachment(s,d,2,slot,k,10,'application/pdf',repeat('c',64));
+ r:=(reserved->>'reservationId')::uuid;
+ if r is null or reserved->>'submissionId' is distinct from s::text or reserved->>'draftId' is distinct from d::text or reserved ? 'objectId' then raise exception 'Reservation projection mismatch';end if;
+ if reserved is distinct from tw_identity.service_reserve_output_attachment(s,d,2,slot,k,10,'application/pdf',repeat('c',64)) then raise exception 'Reservation replay mismatch';end if;
+ claim:=tw_identity.service_claim_output_attachment(s,d,r,2);
+ attempt:=(claim->>'attemptId')::uuid;obj:=(claim->>'objectId')::uuid;
+ if attempt is null or obj is null or claim->>'submissionId' is distinct from s::text then raise exception 'Claim scope mismatch';end if;
+ begin perform tw_identity.service_claim_output_attachment(s,d,r,2);raise exception 'Duplicate claim accepted';exception when serialization_failure then null;end;
+ -- Marker has no actor or manifest, but only an existing exact claim is writable.
+ perform set_config('request.jwt.claims','{}',true);
+ perform set_config('tw.runtime_destinations','[]',true);
+ begin perform tw_identity.service_record_output_stored(s,d,r,gen_random_uuid(),obj,'fixture-output-upload');raise exception 'Wrong attempt accepted';exception when insufficient_privilege then null;end;
+ perform tw_identity.service_record_output_stored(s,d,r,attempt,obj,'fixture-output-upload');
+ perform tw_identity.service_record_output_stored(s,d,r,attempt,obj,'fixture-output-upload');
+ begin perform tw_identity.service_record_output_stored(s,d,r,attempt,obj,'another-generation');raise exception 'Generation changed';exception when serialization_failure then null;end;
+ perform set_config('request.jwt.claims','{"sub":"00000000-0000-4000-8000-000000000001","session_id":"10000000-0000-4000-8000-000000000001"}',true);
+ if not tw_identity.attachment_bind_runtime(jsonb_build_array(jsonb_build_object('destinationId','60000000-0000-4000-8000-000000000001','mode','talaworks_managed','fingerprint',repeat('a',64)))) then raise exception 'Manifest rejected';end if;
+ begin perform tw_identity.service_commit_verified_output(s,d,r,attempt,2,obj,'fixture-output-upload',11,repeat('c',64),'application/pdf');raise exception 'Wrong bytes accepted';exception when insufficient_privilege then null;end;
+ receipt:=tw_identity.service_commit_verified_output(s,d,r,attempt,2,obj,'fixture-output-upload',10,repeat('c',64),'application/pdf');
+ if receipt->>'revision' is distinct from '3' or receipt->>'draftId' is distinct from d::text or receipt ? 'generation' then raise exception 'Receipt mismatch';end if;
+ begin perform tw_identity.service_bound_output_cleanup_target(r,'60000000-0000-4000-8000-000000000001',repeat('a',64),'talaworks_managed');raise exception 'API cleanup target accepted';exception when insufficient_privilege then null;end;
+end $$;
+rollback;
+SQL
+  # Fixture-only known generation; do not call any provider.
+  admin <<'SQL'
+update tw_identity.approval_output_reservations set cleanup_key='d0000000-0000-4000-8000-000000000003',cleanup_requested_at=clock_timestamp()
+where id='c0000000-0000-4000-8000-000000000002';
+update tw_identity.data_intake_gate set staff_output_pages_enabled=false,staff_output_transfers_enabled=false where singleton;
+SQL
+  worker verify-full <<'SQL'
+begin;
+set local role tw_attachment_cleanup;
+do $$
+declare r uuid:='c0000000-0000-4000-8000-000000000002';dst uuid:='60000000-0000-4000-8000-000000000001';t jsonb;
+begin
+ begin perform tw_identity.service_claim_output_attachment('80000000-0000-4000-8000-000000000003','a0000000-0000-4000-8000-000000000003',r,1);raise exception 'Worker upload accepted';exception when insufficient_privilege then null;end;
+ begin perform tw_identity.service_bound_output_cleanup_target(r,dst,repeat('b',64),'talaworks_managed');raise exception 'Wrong binding accepted';exception when insufficient_privilege then null;end;
+ t:=tw_identity.service_bound_output_cleanup_target(r,dst,repeat('a',64),'talaworks_managed');
+ if t->>'generation' is distinct from 'fixture-staff-generation' or t->>'cleanupKey' is distinct from 'd0000000-0000-4000-8000-000000000003' then raise exception 'Cleanup target mismatch';end if;
+ begin perform tw_identity.service_finish_bound_output_cleanup(r,(t->>'cleanupKey')::uuid,(t->>'objectId')::uuid,'wrong',dst,repeat('a',64),'talaworks_managed');raise exception 'Wrong generation accepted';exception when insufficient_privilege then null;end;
+ perform tw_identity.service_finish_bound_output_cleanup(r,(t->>'cleanupKey')::uuid,(t->>'objectId')::uuid,t->>'generation',dst,repeat('a',64),'talaworks_managed');
+ perform tw_identity.service_finish_bound_output_cleanup(r,(t->>'cleanupKey')::uuid,(t->>'objectId')::uuid,t->>'generation',dst,repeat('a',64),'talaworks_managed');
+end $$;
+rollback;
+SQL
+  admin <<'SQL'
+update tw_identity.data_intake_gate set staff_output_cleanup_worker_enabled=false where singleton;
+SQL
+  echo "Restricted staff transfer and cleanup wrapper checks completed (synthetic provider evidence)."
   admin <<'SQL'
 begin;
 delete from tw_identity.approval_output_reservations where draft_id='a0000000-0000-4000-8000-000000000003';
