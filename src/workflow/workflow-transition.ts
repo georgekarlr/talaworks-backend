@@ -16,10 +16,10 @@ export function parseTransitionReceipt(raw:unknown,expected:TransitionScope):Tra
  const outcome=p.outcome as Outcome,visitState=({next_step:'active',next_group:'transferred',approve:'approved',reject:'rejected'} as const)[outcome],stepState=outcome==='reject'?'rejected':'completed';
  if(p.visitState!==visitState||p.stepState!==stepState)return fail();
  let next:WorkflowProgress|null=null;
- if(outcome==='next_step'){
+ if(outcome==='next_step'&&p.next!==null){
   next=parseWorkflowProgress(p.next);
   if(next.applicationId!==p.applicationId||next.visitId!==p.visitId||next.visitRevision!==p.visitRevision||next.stepInstanceId===p.stepInstanceId||
    next.stepRevision!==1||next.submissionRevision!==1||next.kind!=='primary'||!next.required||next.stepState!=='awaiting_submission'||next.submissionState!=='awaiting_submission')return fail();
- }else if(p.next!==null)return fail(); // No destination IDs in source receipt.
+ }else if(p.next!==null)return fail(); // Next-step details may be redacted by current staff assignment.
  return {applicationId:p.applicationId,visitId:p.visitId,stepInstanceId:p.stepInstanceId,routeId:p.routeId,visitRevision:p.visitRevision,stepRevision:p.stepRevision,outcome,visitState,stepState,optionalClosed:p.optionalClosed,next};
 }
