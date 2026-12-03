@@ -90,3 +90,26 @@ test('released page capability is independent of legacy list and preserves verif
   assert.equal((await request(legacyPath+'/'+item.attachmentId+'/download')).status,200);assert.equal(downloaded,1);
  });
 });
+
+test('staff paged commands are independently gated and return only bounded receipts',async()=>{
+ const pagePath='/api/v1/data-submissions/'+submission+'/staff-output-pages',commandPath='/api/v1/data-submissions/'+submission+'/staff-output-commands';
+ const query='?caseRevision=7&limit=1',command={caseRevision:7,command:{kind:'create',caseRevision:7}};
+ const page={summary:{submissionId:submission,caseRevision:7,policy:'required_files',draftId:null,revision:null,released:false,activeCount:0,blockingCount:0,slotCounts:[{slotId:slot,activeCount:0,committedCount:0}],outputRequirementsMet:false,canReviewRelease:false},slots:[{slotId:slot,label:'Document',minFiles:1,maxFiles:null,maxBytes:null,allowedMimeTypes:['application/pdf']}],items:[],allowedCommands:['create'],nextCursor:null};
+ const receipt={kind:'create',submissionId:submission,caseRevision:7,draftId:a,revision:1,released:false};
+ let calls=0;let response:unknown=receipt;
+ const staff:AttachmentService={...service,async staffOutputPage(_verify,r){assert.equal(r.discover,true);assert.equal(r.caseRevision,7);calls++;return page;},async staffOutputCommand(_verify,s,rev,c){assert.equal(s,submission);assert.equal(rev,7);assert.deepEqual(c,command.command);calls++;return response;}};
+ const post=(body:unknown):RequestInit=>({method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
+ await withApp(config,service,async request=>{
+  assert.equal((await (await request('/api/v1/capabilities')).json()).capabilities.staffOutputPages,false);
+  assert.equal((await request(pagePath+query)).status,503);assert.equal((await request(commandPath,post(command))).status,503);
+ });
+ await withApp(config,staff,async request=>{
+  const c=await (await request('/api/v1/capabilities')).json();assert.equal(c.capabilities.staffOutputPages,true);assert.equal(c.capabilities.approvalOutputManagement,false);
+  assert.equal((await request(pagePath+'?limit=1')).status,400);
+  assert.equal((await request(commandPath,post({...command,caseRevision:8}))).status,400);
+  assert.equal(calls,0);
+  const p=await request(pagePath+query);assert.equal(p.status,200);assert.deepEqual(await p.json(),page);
+  const result=await request(commandPath,post(command));assert.equal(result.status,200);assert.deepEqual(await result.json(),receipt);
+  response={...receipt,items:[]};assert.equal((await request(commandPath,post(command))).status,503);
+ });
+});
