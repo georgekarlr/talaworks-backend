@@ -81,9 +81,10 @@ begin
  p:=tw_identity.workflow_accept_submission(org,g,journey,visit,step_instance,unit_id,2,2);
  vr:=(p->>'visitRevision')::integer;sr:=(p->>'stepRevision')::integer;
  q:=tw_identity.workflow_available_routes(org,g,journey,visit,step_instance);
- if q->>'ready' is distinct from 'true' or jsonb_array_length(q->'routes')<>1 or q#>>'{routes,0,routeId}' is distinct from r1::text then raise exception 'Wrong permitted route';end if;
+ if q->>'ready' is distinct from 'true' or jsonb_array_length(q->'routes')<>1 or q#>>'{routes,0,routeId}' is distinct from r1::text or q#>>'{routes,0,defaultDirections}' is distinct from 'Prepare for assessment' or q#>>'{routes,0,allowDocuments}' is distinct from 'true' or q->>'outcomeDocumentsAvailable' is distinct from 'false' then raise exception 'Wrong permitted route';end if;
  begin perform tw_identity.workflow_transition(org,g,journey,visit,step_instance,r2,vr,sr,transition_key,false);raise exception 'Direct conditional bypass';exception when insufficient_privilege then null;end;
  update tw_identity.data_intake_gate set workflow_guidance_enabled=false where singleton;
+ begin perform tw_identity.workflow_available_routes(org,g,journey,visit,step_instance);raise exception 'Disabled guided preview';exception when insufficient_privilege then null;end;
  begin perform tw_identity.workflow_transition(org,g,journey,visit,step_instance,r1,vr,sr,transition_key,false);raise exception 'Disabled condition bypass';exception when insufficient_privilege then null;end;
  update tw_identity.data_intake_gate set workflow_guidance_enabled=true where singleton;
  p:=tw_identity.workflow_transition(org,g,journey,visit,step_instance,r1,vr,sr,transition_key,false);
