@@ -85,6 +85,7 @@ sql_sequence=(
   docs/sql/d2-submitted-attachment-page-api-candidate.sql
   tests/sql/submitted-attachment-page-regression.sql
   docs/sql/d2-released-output-page-candidate.sql
+  docs/sql/d2-released-output-page-service-candidate.sql
   docs/sql/d2-staff-output-readiness-candidate.sql
   tests/sql/released-output-page-regression.sql
   docs/sql/d2-attachment-readiness-candidate.sql
@@ -304,6 +305,58 @@ SQL
   }
   output_denials tw_attachment_service | api verify-full
   output_denials tw_attachment_cleanup | worker verify-full
+  echo "== Restricted TLS released output read wrappers =="
+  # Scope checks use the committed synthetic release from concurrency, not real storage.
+  admin <<'SQL'
+update tw_identity.data_intake_gate set attachment_downloads_enabled=true,approval_output_downloads_enabled=true where singleton;
+SQL
+  api verify-full <<'SQL'
+begin;
+set local role tw_attachment_service;
+set local request.jwt.claims='{"sub":"00000000-0000-4000-8000-000000000002","session_id":"10000000-0000-4000-8000-000000000002"}';
+do $$begin
+ if not tw_identity.attachment_bind_runtime(jsonb_build_array(jsonb_build_object('destinationId','60000000-0000-4000-8000-000000000001','mode','talaworks_managed','fingerprint',repeat('a',64)))) then raise exception 'Expected manifest binding failed';end if;
+ begin perform tw_identity.service_released_output_page('80000000-0000-4000-8000-000000000002',null,100);raise exception 'Default-off released page accepted';exception when insufficient_privilege then null;end;
+end $$;
+rollback;
+SQL
+  admin <<'SQL'
+update tw_identity.data_intake_gate set released_output_pages_enabled=true where singleton;
+SQL
+  {
+    printf '%s\n' 'begin;' 'set local role tw_attachment_service;' "set local tw.test_output_attachment='$out_att';"
+    cat <<'SQL'
+set local request.jwt.claims='{"sub":"00000000-0000-4000-8000-000000000002","session_id":"10000000-0000-4000-8000-000000000002"}';
+do $$
+declare s uuid:='80000000-0000-4000-8000-000000000002';a uuid:=current_setting('tw.test_output_attachment')::uuid;p jsonb;t jsonb;
+begin
+ begin perform tw_identity.service_released_output_page(s,null,100);raise exception 'Unbound page accepted';exception when insufficient_privilege then null;end;
+ if not tw_identity.attachment_bind_runtime(jsonb_build_array(jsonb_build_object('destinationId','60000000-0000-4000-8000-000000000001','mode','talaworks_managed','fingerprint',repeat('a',64)))) then raise exception 'Expected manifest binding failed';end if;
+ p:=tw_identity.service_released_output_page(s,null,100);
+ if jsonb_array_length(p->'items')<>1 or p->'items'->0->>'attachmentId' is distinct from a::text or p->>'nextCursor' is not null then raise exception 'Released page fixture mismatch';end if;
+ t:=tw_identity.service_released_output_target(s,a);
+ if t->>'attachmentId' is distinct from a::text or t->>'generation' is distinct from 'fixture-race-generation' then raise exception 'Wrong released target';end if;
+ begin perform tw_identity.service_released_output_target(s,'90000000-0000-4000-8000-000000000001');raise exception 'Wrong attachment accepted';exception when insufficient_privilege then null;end;
+ perform set_config('request.jwt.claims','{"sub":"00000000-0000-4000-8000-000000000003","session_id":"10000000-0000-4000-8000-000000000003"}',true);
+ if jsonb_array_length(tw_identity.service_released_output_page(s,null,100)->'items')<>1 then raise exception 'Scoped manager denied';end if;
+ perform set_config('request.jwt.claims','{}',true);
+ begin perform tw_identity.service_released_output_page(s,null,100);raise exception 'Missing actor accepted';exception when insufficient_privilege then null;end;
+end $$;
+rollback;
+SQL
+  } | api verify-full
+  worker verify-full <<'SQL'
+begin;
+set local role tw_attachment_cleanup;
+do $$begin
+ begin perform tw_identity.service_released_output_page('80000000-0000-4000-8000-000000000002',null,100);raise exception 'Worker released page accepted';exception when insufficient_privilege then null;end;
+end $$;
+rollback;
+SQL
+  admin <<'SQL'
+update tw_identity.data_intake_gate set released_output_pages_enabled=false,attachment_downloads_enabled=false,approval_output_downloads_enabled=false where singleton;
+SQL
+  echo "Restricted TLS released page and target wrapper tests passed."
   admin <<'SQL'
 do $$begin
  if tw_identity.destination_charged_bytes('60000000-0000-4000-8000-000000000001')<>1025
@@ -311,7 +364,7 @@ do $$begin
  then raise exception 'Restricted output denial changed charge or release';end if;
 end $$;
 SQL
-  echo "Restricted output denials passed: both TLS service roles, 30 private functions, 4 private relations, 10 direct operation denials per role; no grants added."
+  echo "Restricted output denials passed: both TLS service roles, 30 existing private functions, 4 private relations, 10 direct operation denials per role; underlying functions remain ungranted."
   if [[ "${1:-}" == "--tls-node" ]]; then
     pg openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=untrusted \
       -keyout "$work/untrusted.key" -out "$work/untrusted.crt" 2>/dev/null
