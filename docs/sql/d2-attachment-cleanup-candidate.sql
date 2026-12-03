@@ -32,7 +32,7 @@ begin
  select * into v from tw_identity.attachment_rule_versions where org_id=org and group_id=grp and rule_version=draft.rule_version;
  if not found or not exists(select 1 from tw_identity.group_attachment_plans p where p.org_id=org and p.group_id=grp and p.mode=v.mode and p.destination_id=v.destination_id and p.slots=v.slots) then raise exception 'File rules unavailable' using errcode='42501';end if;
  select f into slot from jsonb_array_elements(v.slots) f where (f->>'slotId')::uuid=p_slot;
- if not found or p_bytes>(slot->>'maxBytes')::bigint or not (slot->'allowedMimeTypes' ? p_mime) then raise exception 'Slot constraints' using errcode='22023';end if;
+ if not found or p_bytes>coalesce((slot->>'maxBytes')::bigint,9223372036854775807::bigint) or not (slot->'allowedMimeTypes' ? p_mime) then raise exception 'Slot constraints' using errcode='22023';end if;
  select * into dst from tw_identity.attachment_destinations where org_id=org and group_id=grp and id=v.destination_id and mode=v.mode and enabled and verified_at is not null for update;
  if not found then raise exception 'Destination unavailable' using errcode='42501';end if;
  select * into prior from tw_identity.attachment_reservations where submission_id=p_submission and request_key=p_key;
@@ -41,7 +41,7 @@ begin
   return prior;
  end if;
  select count(*) into n from tw_identity.attachment_reservations where submission_id=p_submission and slot_id=p_slot and released_at is null;
- if n>=(slot->>'maxFiles')::integer then raise exception 'Slot capacity exceeded' using errcode='40001';end if;
+ if n>=coalesce((slot->>'maxFiles')::bigint,9223372036854775807::bigint) then raise exception 'Slot capacity exceeded' using errcode='40001';end if;
  select coalesce(sum(expected_bytes),0) into used from tw_identity.attachment_reservations where destination_id=dst.id and released_at is null;
  if used+p_bytes>dst.quota_bytes then raise exception 'Storage capacity exceeded' using errcode='40001';end if;
  insert into tw_identity.attachment_reservations(org_id,group_id,rule_version,destination_id,submission_id,applicant_id,slot_id,request_key,expected_bytes,expected_sha256,expected_mime,expires_at)
@@ -117,11 +117,11 @@ begin
  select coalesce(sum(expected_bytes),0) into total from tw_identity.attachment_reservations where destination_id=v.destination_id and released_at is null;
  if total>allocation then raise exception 'Destination quota exceeded' using errcode='40001';end if;
  if exists(select 1 from tw_identity.attachment_reservations x left join tw_identity.attachment_transfer_attempts t on t.reservation_id=x.id left join tw_identity.committed_attachments c on c.reservation_id=x.id
- where x.submission_id=r.id and x.released_at is null and (x.cleanup_requested_at is not null or t.state is distinct from 'committed' or c.id is null or x.rule_version<>v.rule_version or x.destination_id<>v.destination_id or x.applicant_id<>a or not exists(select 1 from jsonb_array_elements(v.slots) slot where (slot->>'slotId')::uuid=x.slot_id and x.expected_bytes<=(slot->>'maxBytes')::bigint and slot->'allowedMimeTypes' ? x.expected_mime))) then raise exception 'Unconfirmed attachments require reconciliation' using errcode='40001';end if;
+ where x.submission_id=r.id and x.released_at is null and (x.cleanup_requested_at is not null or t.state is distinct from 'committed' or c.id is null or x.rule_version<>v.rule_version or x.destination_id<>v.destination_id or x.applicant_id<>a or not exists(select 1 from jsonb_array_elements(v.slots) slot where (slot->>'slotId')::uuid=x.slot_id and x.expected_bytes<=coalesce((slot->>'maxBytes')::bigint,9223372036854775807::bigint) and slot->'allowedMimeTypes' ? x.expected_mime))) then raise exception 'Unconfirmed attachments require reconciliation' using errcode='40001';end if;
  for f in select value from jsonb_array_elements(v.slots) loop
   select count(*) into n from tw_identity.attachment_reservations x join tw_identity.committed_attachments c on c.reservation_id=x.id join tw_identity.attachment_transfer_attempts t on t.reservation_id=x.id and t.state='committed'
-  where x.submission_id=r.id and x.released_at is null and x.cleanup_requested_at is null and x.applicant_id=a and x.rule_version=v.rule_version and x.destination_id=v.destination_id and x.slot_id=(f->>'slotId')::uuid and x.expected_bytes<=(f->>'maxBytes')::bigint and f->'allowedMimeTypes' ? x.expected_mime;
-  if n<(f->>'minFiles')::int or n>(f->>'maxFiles')::int then raise exception 'Attachment count not satisfied' using errcode='22023';end if;
+  where x.submission_id=r.id and x.released_at is null and x.cleanup_requested_at is null and x.applicant_id=a and x.rule_version=v.rule_version and x.destination_id=v.destination_id and x.slot_id=(f->>'slotId')::uuid and x.expected_bytes<=coalesce((f->>'maxBytes')::bigint,9223372036854775807::bigint) and f->'allowedMimeTypes' ? x.expected_mime;
+  if n<(f->>'minFiles')::bigint or n>coalesce((f->>'maxFiles')::bigint,9223372036854775807::bigint) then raise exception 'Attachment count not satisfied' using errcode='22023';end if;
  end loop;
 end $$;
 
