@@ -163,6 +163,29 @@ begin
  if p->>'action' is distinct from 'confirmed' then raise exception 'Absence marker missing';end if;
  if tw_identity.multipart_begin_cleanup(sid,dst,repeat('a',64),'talaworks_managed')->>'action' is distinct from 'confirmed' then raise exception 'Absence marker not durable';end if;
  if tw_identity.destination_charged_bytes(dst)<>10000002 then raise exception 'Cleanup evidence released quota prematurely';end if;
+ -- Release only exact durable absence, atomically and once.
+ begin perform tw_identity.multipart_release_capacity(sid,gen_random_uuid(),(v->>'transferAttemptId')::uuid,(v->'target'->>'objectId')::uuid,dst,repeat('a',64),'talaworks_managed','fixture-applicant-upload','delete');raise exception 'Wrong release key accepted';exception when insufficient_privilege then null;end;
+ p:=tw_identity.multipart_release_capacity(sid,(v->>'cleanupKey')::uuid,(v->>'transferAttemptId')::uuid,(v->'target'->>'objectId')::uuid,dst,repeat('a',64),'talaworks_managed','fixture-applicant-upload','delete');
+ if p->>'released' is distinct from 'true' or p->>'revision' is distinct from '2' or tw_identity.destination_charged_bytes(dst)<>5000001 then raise exception 'Applicant capacity release mismatch';end if;
+ if tw_identity.multipart_release_capacity(sid,(v->>'cleanupKey')::uuid,(v->>'transferAttemptId')::uuid,(v->'target'->>'objectId')::uuid,dst,repeat('a',64),'talaworks_managed','fixture-applicant-upload','delete') is distinct from p then raise exception 'Release replay mismatch';end if;
+ if tw_identity.multipart_begin_cleanup(sid,dst,repeat('a',64),'talaworks_managed')->>'action' is distinct from 'confirmed' then raise exception 'Terminal lookup failed';end if;
+ if (select revision from tw_identity.data_submissions where id=s1)<>2 or not exists(select 1 from tw_identity.attachment_reservations where id=res and multipart_cleanup_session_id=sid and release_reason='verified_absent') then raise exception 'Applicant release not atomic';end if;
+ -- Actor and intake disabled: recover only the exact pending staff part.
+ p:=tw_identity.multipart_recovery_target(outsid,dst,repeat('a',64),'talaworks_managed');
+ if p->>'kind' is distinct from 'part' or p->'intent'->>'partNumber' is distinct from '1' then raise exception 'Pending recovery target mismatch';end if;
+ v:=p->'work';
+ begin perform tw_identity.multipart_record_recovered(outsid,(v->>'transferAttemptId')::uuid,(v->'target'->>'objectId')::uuid,dst,repeat('a',64),'talaworks_managed','part','fixture-staff-upload',(p->>'partAttemptId')::uuid,1,5000000,hash1,repeat('d',64));raise exception 'Wrong recovery hash accepted';exception when insufficient_privilege then null;end;
+ perform tw_identity.multipart_record_recovered(outsid,(v->>'transferAttemptId')::uuid,(v->'target'->>'objectId')::uuid,dst,repeat('a',64),'talaworks_managed','part','fixture-staff-upload',(p->>'partAttemptId')::uuid,1,5000000,hash1,digest);
+ if tw_identity.multipart_recovery_target(outsid,dst,repeat('a',64),'talaworks_managed')->>'kind' is distinct from 'none' then raise exception 'Recovered part not durable';end if;
+ v:=tw_identity.multipart_begin_cleanup(outsid,dst,repeat('a',64),'talaworks_managed');
+ if v->>'action' is distinct from 'cancel' then raise exception 'Quiescent staff cancellation denied';end if;
+ begin perform tw_identity.multipart_release_capacity(outsid,(v->>'cleanupKey')::uuid,(v->>'transferAttemptId')::uuid,(v->'target'->>'objectId')::uuid,dst,repeat('a',64),'talaworks_managed','fixture-staff-upload','cancel');raise exception 'Release without absence accepted';exception when insufficient_privilege then null;end;
+ perform tw_identity.multipart_record_cleanup_absent(outsid,(v->>'cleanupKey')::uuid,(v->>'transferAttemptId')::uuid,(v->'target'->>'objectId')::uuid,dst,repeat('a',64),'talaworks_managed','fixture-staff-upload','cancel');
+ p:=tw_identity.multipart_release_capacity(outsid,(v->>'cleanupKey')::uuid,(v->>'transferAttemptId')::uuid,(v->'target'->>'objectId')::uuid,dst,repeat('a',64),'talaworks_managed','fixture-staff-upload','cancel');
+ if p->>'revision' is distinct from '3' or tw_identity.destination_charged_bytes(dst)<>0 then raise exception 'Staff capacity release mismatch';end if;
+ if not exists(select 1 from tw_identity.approval_output_reservations where id=outres and multipart_cleanup_session_id=outsid and released_at is not null and generation is null and committed_at is null and attachment_id is null) then raise exception 'Staff release invented generation';end if;
+ if tw_identity.multipart_release_capacity(outsid,(v->>'cleanupKey')::uuid,(v->>'transferAttemptId')::uuid,(v->'target'->>'objectId')::uuid,dst,repeat('a',64),'talaworks_managed','fixture-staff-upload','cancel') is distinct from p or (select revision from tw_identity.approval_output_drafts where id=d)<>3 then raise exception 'Staff release replay changed revision';end if;
+
 
 end $$;
 rollback;
