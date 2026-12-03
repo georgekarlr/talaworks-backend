@@ -1,8 +1,19 @@
+import {staffPageRequest,staffPageProjection,staffCommandInput,staffCommandReceipt} from './staff-output-page.ts';
+import {parseOutputCommand} from '../storage/output-management-repository.ts';
 import { createServer } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { ApiError, createGateway } from './gateway.ts';
 import type { OnlineConfig } from './gateway.ts';
 import { createCredentialService, type CredentialPurpose } from './credentials.ts';
+import { groupDirectoryInput } from './group-directory.ts';
+import { intakeInput } from './group-intake.ts';
+import { dataIntakeInput } from './data-intake.ts';
+import {dataProcessingInput} from './data-processing.ts';
+import {attachmentPlanInput,attachmentPublicationInput} from './attachment-plan.ts';
+import {parseReleasedOutputPage} from '../storage/released-output-repository.ts';
+import {draftPageRequest,draftPageProjection} from './draft-attachment-page.ts';
+import {attachmentPageRequest,attachmentPageProjection} from './attachment-page.ts';
+import {reserveInput,type AttachmentService} from './attachment-service.ts';
 
 function json(res: ServerResponse, status: number, body: unknown) {
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
@@ -47,10 +58,19 @@ function authThrottle() {
     buckets.set(key,old?{...old,count:old.count+1}:{count:1,until:now+60000});
   };
 }
-export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch) {
+export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch, attachmentService?: AttachmentService) {
   const gateway = config ? createGateway(config, fetcher) : null;
   const credentials = gateway && config?.credentialConfig ? createCredentialService(config.credentialConfig,gateway) : null;
   const throttle=authThrottle();
+  const dataEnabled=config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true;
+  const filesEnabled=dataEnabled&&config?.dataProcessingEnabled===true&&config?.attachmentPlanningEnabled===true;
+  // Use the same availability predicates for discovery and dispatch.
+  const draftAttachmentPagesEnabled=()=>filesEnabled&&config?.draftAttachmentPagesEnabled===true&&!!attachmentService;
+  const attachmentPagesEnabled=()=>filesEnabled&&config?.attachmentPagesEnabled===true&&typeof attachmentService?.download==='function';
+  const staffOutputPagesEnabled=()=>filesEnabled&&typeof attachmentService?.staffOutputPage==='function'&&typeof attachmentService?.staffOutputCommand==='function';
+  const outputManagementEnabled=()=>filesEnabled&&typeof attachmentService?.outputManagement==='function';
+  const outputPagesEnabled=()=>filesEnabled&&typeof attachmentService?.outputPage==='function'&&typeof attachmentService?.outputDownload==='function';
+  const outputDownloadsEnabled=()=>filesEnabled&&typeof attachmentService?.outputList==='function'&&typeof attachmentService?.outputDownload==='function';
   return createServer(async (req,res)=>{
     try {
       const parsed=new URL(req.url ?? '/','http://localhost');
@@ -58,7 +78,7 @@ export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch) 
       if(origin && config?.allowedOrigin===origin) {
         res.setHeader('access-control-allow-origin',origin);
         res.setHeader('vary','Origin');
-        res.setHeader('access-control-allow-headers','authorization, content-type, x-talaworks-contract');
+        res.setHeader('access-control-allow-headers','authorization, content-type, x-talaworks-contract, x-talaworks-session-renewal, x-talaworks-draft-revision');
         res.setHeader('access-control-allow-methods','GET, POST, DELETE, OPTIONS');
       }
       if(origin && origin!==config?.allowedOrigin) throw new ApiError(403,'ACCESS_DENIED');
@@ -73,8 +93,18 @@ export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch) 
       }
       if(!path.startsWith('/api/v1/')) throw new ApiError(404,'NOT_FOUND');
       if(!gateway) throw new ApiError(503,'SERVICE_UNAVAILABLE');
-      if(path==='/api/v1/auth/options' && method==='GET') return json(res,200,{registrationAvailable:Boolean(credentials && config?.registrationEnabled)});
-      const purpose = ({'/api/v1/auth/sign-in':'sign-in','/api/v1/auth/register':'register','/api/v1/auth/verify-email':'verify-email','/api/v1/auth/resend-confirmation':'resend-confirmation'} as Record<string,CredentialPurpose>)[path];
+      if(path==='/api/v1/auth/options' && method==='GET') return json(res,200,{registrationAvailable:Boolean(credentials && config?.registrationEnabled),...(credentials&&config?.recoveryEnabled===true?{recoveryAvailable:true}:{})});
+      if(path==='/api/v1/auth/refresh') {
+        if(method!=='POST') throw new ApiError(405,'METHOD_NOT_ALLOWED');
+        if(!credentials || config?.renewalEnabled!==true) throw new ApiError(503,'SERVICE_UNAVAILABLE');
+        if(req.headers['x-talaworks-session-renewal']!=='1') throw new ApiError(400,'INVALID_REQUEST');
+        throttle(req.socket.remoteAddress ?? 'unknown');
+        const token=bearer(req);
+        const b=await body(req);
+        if(Object.keys(b).join(',')!=='refreshToken') throw new ApiError(400,'INVALID_REQUEST');
+        return json(res,200,await gateway.refresh(token,b.refreshToken));
+      }
+      const purpose = ({'/api/v1/auth/sign-in':'sign-in','/api/v1/auth/register':'register','/api/v1/auth/verify-email':'verify-email','/api/v1/auth/resend-confirmation':'resend-confirmation','/api/v1/auth/request-recovery':'request-recovery','/api/v1/auth/reset-password':'reset-password'} as Record<string,CredentialPurpose>)[path];
       if(path==='/api/v1/auth/encryption-key'||purpose) {
         if(!credentials) throw new ApiError(503,'SERVICE_UNAVAILABLE');
         throttle(req.socket.remoteAddress ?? 'unknown');
@@ -84,12 +114,15 @@ export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch) 
         }
         if(method!=='POST') throw new ApiError(405,'METHOD_NOT_ALLOWED');
         if(!purpose) throw new ApiError(404,'NOT_FOUND');
-        if(purpose!=='sign-in' && !config?.registrationEnabled) throw new ApiError(503,'SERVICE_UNAVAILABLE');
+        const recovery=purpose==='request-recovery'||purpose==='reset-password';
+        if(recovery ? config?.recoveryEnabled!==true : purpose!=='sign-in'&&!config?.registrationEnabled) throw new ApiError(503,'SERVICE_UNAVAILABLE');
         const b=await credentials.decrypt(await body(req),purpose);
+        if(purpose==='request-recovery') return json(res,202,await gateway.requestRecovery(b.email));
+        if(purpose==='reset-password') return json(res,200,await gateway.resetPassword(b.email,b.code!,b.password!));
         if(purpose==='register') return json(res,202,await gateway.register(b.email,b.password!));
         if(purpose==='verify-email') return json(res,200,await gateway.verifyEmail(b.email,b.code!));
         if(purpose==='resend-confirmation') return json(res,202,await gateway.resendConfirmation(b.email));
-        return json(res,200,await gateway.signIn(b.email,b.password!));
+        return json(res,200,await gateway.signIn(b.email,b.password!,req.headers['x-talaworks-session-renewal']==='1'));
       }
       // External identity reauthentication is not yet implemented.
       if(path==='/api/v1/auth/identities/disconnect') throw new ApiError(503,'SERVICE_UNAVAILABLE');
@@ -99,7 +132,206 @@ export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch) 
       }
       if(path==='/api/v1/auth/session' && method==='GET') return json(res,200,await gateway.rpc('tw_c2_session',token));
       if(path==='/api/v1/capabilities' && method==='GET') {
-        return json(res,200,{contractVersion:'2026-11-30.v1',capabilities:{acceptedInvitationFlow:true}});
+        return json(res,200,{contractVersion:'2026-11-30.v1',capabilities:{acceptedInvitationFlow:true,groupDirectory:config?.groupDirectoryEnabled===true,groupIntakeSettings:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true,dataIntake:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true,dataProcessing:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true,attachmentPlanning:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true&&config?.attachmentPlanningEnabled===true,attachmentDownload:Boolean(attachmentService?.download&&config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true&&config?.attachmentPlanningEnabled===true),fileLifecycle:Boolean(attachmentService?.fileLifecycle&&config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true&&config?.attachmentPlanningEnabled===true),attachmentPages:attachmentPagesEnabled(),draftAttachmentPages:draftAttachmentPagesEnabled(),approvalOutputManagement:outputManagementEnabled(),staffOutputPages:staffOutputPagesEnabled(),approvalOutputDownloads:outputDownloadsEnabled(),releasedOutputPages:outputPagesEnabled(),attachmentTransfer:Boolean(attachmentService&&config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true&&config?.attachmentPlanningEnabled===true)}});
+      }
+      const fileControl=path.match(/^\/api\/v1\/organizations\/([^/]+)\/group-directory\/([^/]+)\/file-intake-control$/);
+      const fileIntake=path.match(/^\/api\/v1\/file-intake\/([^/]+)\/([^/]+)\/(form|drafts)$/);
+      const fileCommand=path.match(/^\/api\/v1\/data-submissions\/([^/]+)\/file-commands$/);
+      if(fileControl||fileIntake||fileCommand){
+        if(!dataEnabled||config?.dataProcessingEnabled!==true||config?.attachmentPlanningEnabled!==true||!attachmentService?.fileLifecycle)throw new ApiError(503,'SERVICE_UNAVAILABLE');
+        const verify=()=>gateway.verifiedTransferActor(token);
+        if(fileControl){
+          const scope={orgId:id(fileControl[1]),groupId:id(fileControl[2])};
+          if(method==='GET')return json(res,200,await attachmentService.fileLifecycle(verify,{kind:'control',...scope}));
+          if(method==='POST'){
+            const b=await body(req);
+            if(Object.keys(b).sort().join(',')!=='confirm,expectedRevision'||b.confirm!==true||typeof b.expectedRevision!=='number'||!Number.isInteger(b.expectedRevision)||b.expectedRevision<1||b.expectedRevision>=2147483647)throw new ApiError(400,'INVALID_REQUEST');
+            return json(res,200,await attachmentService.fileLifecycle(verify,{kind:'open',...scope,revision:b.expectedRevision}));
+          }
+        }
+        if(fileIntake){
+          const scope={orgId:id(fileIntake[1]),groupId:id(fileIntake[2])};
+          if(fileIntake[3]==='form'&&method==='GET')return json(res,200,await attachmentService.fileLifecycle(verify,{kind:'form',...scope}));
+          if(fileIntake[3]==='drafts'&&method==='POST'){
+            const b=dataIntakeInput('create',await body(req));
+            return json(res,201,await attachmentService.fileLifecycle(verify,{kind:'create',...scope,version:b.p_version!,key:b.p_key!}));
+          }
+        }
+        if(fileCommand&&method==='POST'){
+          const b=dataIntakeInput('command',await body(req));
+          if(b.p_command!=='save'&&b.p_command!=='submit')throw new ApiError(400,'INVALID_REQUEST');
+          return json(res,200,await attachmentService.fileLifecycle(verify,{kind:'command',submissionId:id(fileCommand[1]),revision:b.p_revision!,command:b.p_command,values:b.p_values??null}));
+        }
+        throw new ApiError(405,'METHOD_NOT_ALLOWED');
+      }
+      const staffOutput=path.match(/^\/api\/v1\/data-submissions\/([^/]+)\/(staff-output-pages|staff-output-commands)$/);
+      if(staffOutput){
+        if(!staffOutputPagesEnabled()||!attachmentService?.staffOutputPage||!attachmentService.staffOutputCommand)throw new ApiError(503,'SERVICE_UNAVAILABLE');
+        const verify=()=>gateway.verifiedTransferActor(token);
+        throttle('approval-output:'+req.socket.remoteAddress);
+        if(staffOutput[2]==='staff-output-pages'&&method==='GET'){
+          const input=staffPageRequest(staffOutput[1],parsed.searchParams);
+          return json(res,200,staffPageProjection(await attachmentService.staffOutputPage(verify,input),input));
+        }
+        if(staffOutput[2]==='staff-output-commands'&&method==='POST'){
+          if([...parsed.searchParams.keys()].length)throw new ApiError(400,'INVALID_REQUEST');
+          const submission=id(staffOutput[1]),input=staffCommandInput(await body(req));
+          return json(res,200,staffCommandReceipt(await attachmentService.staffOutputCommand(verify,submission,input.caseRevision,input.command),submission,input));
+        }
+        throw new ApiError(405,'METHOD_NOT_ALLOWED');
+      }
+      const outputPage=path.match(/^\/api\/v1\/data-submissions\/([^/]+)\/approval-output-pages$/);
+      if(outputPage){
+        if(!outputPagesEnabled()||!attachmentService?.outputPage)throw new ApiError(503,'SERVICE_UNAVAILABLE');
+        if(method!=='GET')throw new ApiError(405,'METHOD_NOT_ALLOWED');
+        const input=attachmentPageRequest(outputPage[1],parsed.searchParams);
+        throttle('approval-output:'+req.socket.remoteAddress);
+        const raw=await attachmentService.outputPage(()=>gateway.verifiedTransferActor(token),input.submissionId,input.after,input.limit);
+        try{return json(res,200,parseReleasedOutputPage(raw,input));}catch{throw new ApiError(503,'SERVICE_UNAVAILABLE');}
+      }
+      const outputRoute=path.match(/^\/api\/v1\/data-submissions\/([^/]+)\/(approval-outputs|output-management)(?:\/([^/]+)\/download)?$/);
+      if(outputRoute){
+        if(!attachmentService||!(outputRoute[2]==='approval-outputs'?(outputDownloadsEnabled()||!!outputRoute[3]&&outputPagesEnabled()):outputManagementEnabled()))throw new ApiError(503,'SERVICE_UNAVAILABLE');
+        const submission=id(outputRoute[1]),verify=()=>gateway.verifiedTransferActor(token);
+        throttle('approval-output:'+req.socket.remoteAddress);
+        if(outputRoute[2]==='approval-outputs'){
+          if(!attachmentService.outputDownload||!outputRoute[3]&&!attachmentService.outputList)throw new ApiError(503,'SERVICE_UNAVAILABLE');
+          if(method!=='GET')throw new ApiError(405,'METHOD_NOT_ALLOWED');
+          if(outputRoute[3])return await attachmentService.outputDownload(verify,submission,id(outputRoute[3]),res);
+          return json(res,200,await attachmentService.outputList!(verify,submission));
+        }
+        if(outputRoute[3])throw new ApiError(405,'METHOD_NOT_ALLOWED');
+        if(!attachmentService.outputManagement)throw new ApiError(503,'SERVICE_UNAVAILABLE');
+        if(method==='GET')return json(res,200,await attachmentService.outputManagement(verify,submission));
+        if(method==='POST'){
+          const b=await body(req);
+          let command;try{command=parseOutputCommand(b);}catch{throw new ApiError(400,'INVALID_REQUEST');}
+          return json(res,200,await attachmentService.outputManagement(verify,submission,command));
+        }
+        throw new ApiError(405,'METHOD_NOT_ALLOWED');
+      }
+      const draftPage=path.match(/^\/api\/v1\/data-submissions\/([^/]+)\/draft-attachment-pages$/);
+      if(draftPage){
+        if(!draftAttachmentPagesEnabled())throw new ApiError(503,'SERVICE_UNAVAILABLE');
+        if(method!=='GET')throw new ApiError(405,'METHOD_NOT_ALLOWED');
+        const input=draftPageRequest(draftPage[1],parsed.searchParams);
+        throttle('attachment-read:'+req.socket.remoteAddress);
+        const raw=await gateway.rpc('tw_d2_my_attachment_page',token,{p_submission:input.submissionId,p_revision:input.revision,p_after:input.after,p_limit:input.limit});
+        return json(res,200,draftPageProjection(raw,input));
+      }
+      const attachmentPage=path.match(/^\/api\/v1\/data-submissions\/([^/]+)\/submitted-attachment-pages$/);
+      if(attachmentPage){
+        if(!attachmentPagesEnabled())throw new ApiError(503,'SERVICE_UNAVAILABLE');
+        if(method!=='GET')throw new ApiError(405,'METHOD_NOT_ALLOWED');
+        const input=attachmentPageRequest(attachmentPage[1],parsed.searchParams);
+        throttle('attachment-read:'+req.socket.remoteAddress);
+        const raw=await gateway.rpc('tw_d2_submitted_attachment_page',token,{p_submission:input.submissionId,p_after:input.after,p_limit:input.limit});
+        return json(res,200,attachmentPageProjection(raw,input));
+      }
+      const downloads=path.match(/^\/api\/v1\/data-submissions\/([^/]+)\/submitted-attachments(?:\/([^/]+)\/download)?$/);
+      if(downloads){
+        if(!dataEnabled||config?.dataProcessingEnabled!==true||config?.attachmentPlanningEnabled!==true||!attachmentService?.download)throw new ApiError(503,'SERVICE_UNAVAILABLE');
+        if(method!=='GET')throw new ApiError(405,'METHOD_NOT_ALLOWED');
+        const submission=id(downloads[1]);
+        if(!downloads[2])return json(res,200,await gateway.rpc('tw_d2_submitted_attachments',token,{p_submission:submission}));
+        throttle('attachment-read:'+req.socket.remoteAddress);
+        return await attachmentService.download(()=>gateway.verifiedTransferActor(token),submission,id(downloads[2]),res);
+      }
+      const removal=path.match(/^\/api\/v1\/data-submissions\/([^/]+)\/attachment-reservations\/([^/]+)\/remove$/);
+      if(removal){
+        if(!dataEnabled||config?.dataProcessingEnabled!==true||config?.attachmentPlanningEnabled!==true||!attachmentService)throw new ApiError(503,'SERVICE_UNAVAILABLE');
+        if(method!=='POST')throw new ApiError(405,'METHOD_NOT_ALLOWED');
+        const b=await body(req);
+        if(Object.keys(b).sort().join(',')!=='confirm,expectedRevision'||b.confirm!==true||typeof b.expectedRevision!=='number'||!Number.isInteger(b.expectedRevision)||b.expectedRevision<1||b.expectedRevision>=2147483647)throw new ApiError(400,'INVALID_REQUEST');
+        return json(res,200,await gateway.rpc('tw_d2_request_attachment_removal',token,{p_submission:id(removal[1]),p_res:id(removal[2]),p_revision:b.expectedRevision,p_confirm:true}));
+      }
+      const fileRoute=path.match(/^\/api\/v1\/data-submissions\/([^/]+)\/(attachments|attachment-reservations)(?:\/([^/]+)\/transfer)?$/);
+      if(fileRoute){
+        if(!dataEnabled||config?.dataProcessingEnabled!==true||config?.attachmentPlanningEnabled!==true||!attachmentService)throw new ApiError(503,'SERVICE_UNAVAILABLE');
+        const submission=id(fileRoute[1]),verify=()=>gateway.verifiedTransferActor(token);
+        if(fileRoute[2]==='attachments'&&!fileRoute[3]&&method==='GET')return json(res,200,await gateway.rpc('tw_d2_my_attachment_status',token,{p_submission:submission}));
+        if(fileRoute[2]==='attachment-reservations'&&method==='POST'){
+          if(!attachmentService.fileLifecycle)throw new ApiError(503,'SERVICE_UNAVAILABLE');
+          throttle('attachment:'+req.socket.remoteAddress);
+          if(fileRoute[3])return json(res,200,await attachmentService.transfer(verify,submission,id(fileRoute[3]),req,res));
+          return json(res,201,await attachmentService.reserve(verify,submission,reserveInput(await body(req))));
+        }
+        throw new ApiError(405,'METHOD_NOT_ALLOWED');
+      }
+      const attachmentPublication=path.match(/^\/api\/v1\/organizations\/([^/]+)\/group-directory\/([^/]+)\/publish-attachment-rules$/);
+      if(attachmentPublication){
+        if(!dataEnabled||config?.dataProcessingEnabled!==true||config?.attachmentPlanningEnabled!==true)throw new ApiError(503,'SERVICE_UNAVAILABLE');
+        if(method==='POST')return json(res,200,await gateway.rpc('tw_d2_publish_attachment_rules',token,{p_org:id(attachmentPublication[1]),p_group:id(attachmentPublication[2]),...attachmentPublicationInput(await body(req))}));
+        throw new ApiError(405,'METHOD_NOT_ALLOWED');
+      }
+      const attachmentPlan=path.match(/^\/api\/v1\/organizations\/([^/]+)\/group-directory\/([^/]+)\/attachment-plan$/);
+      if(attachmentPlan){
+        if(!dataEnabled||config?.dataProcessingEnabled!==true||config?.attachmentPlanningEnabled!==true)throw new ApiError(503,'SERVICE_UNAVAILABLE');
+        const scope={p_org:id(attachmentPlan[1]),p_group:id(attachmentPlan[2])};
+        if(method==='GET')return json(res,200,await gateway.rpc('tw_d2_attachment_plan',token,scope));
+        if(method==='POST')return json(res,200,await gateway.rpc('tw_d2_save_attachment_plan',token,{...scope,...attachmentPlanInput(await body(req))}));
+        throw new ApiError(405,'METHOD_NOT_ALLOWED');
+      }
+      const control=path.match(/^\/api\/v1\/organizations\/([^/]+)\/group-directory\/([^/]+)\/intake-control$/);
+      const received=path.match(/^\/api\/v1\/organizations\/([^/]+)\/data-received(?:\/([^/]+)\/([^/]+)(?:\/(commands))?)?$/);
+      const myHistory=path.match(/^\/api\/v1\/data-submissions\/([^/]+)\/history$/);
+      if(control||received||myHistory){
+        if(!dataEnabled||config?.dataProcessingEnabled!==true)throw new ApiError(503,'SERVICE_UNAVAILABLE');
+        if(control){
+          const scope={p_org:id(control[1]),p_group:id(control[2])};
+          if(method==='GET')return json(res,200,await gateway.rpc('tw_d1_intake_control',token,scope));
+          if(method==='POST')return json(res,200,await gateway.rpc('tw_d1_set_intake',token,{...scope,...dataProcessingInput('control',await body(req))}));
+        }
+        if(received){
+          const org={p_org:id(received[1])};
+          if(!received[2]&&method==='GET')return json(res,200,await gateway.rpc('tw_d1_received',token,org));
+          if(received[2]){
+            const scope={...org,p_group:id(received[2]),p_id:id(received[3])};
+            if(!received[4]&&method==='GET')return json(res,200,await gateway.rpc('tw_d1_staff_detail',token,scope));
+            if(received[4]&&method==='POST')return json(res,200,await gateway.rpc('tw_d1_staff_command',token,{...scope,...dataProcessingInput('staff',await body(req))}));
+          }
+        }
+        if(myHistory&&method==='GET')return json(res,200,await gateway.rpc('tw_d1_my_history',token,{p_id:id(myHistory[1])}));
+        throw new ApiError(405,'METHOD_NOT_ALLOWED');
+      }
+      const publish=path.match(/^\/api\/v1\/organizations\/([^/]+)\/group-directory\/([^/]+)\/publish-rules$/);
+      const dataGroup=path.match(/^\/api\/v1\/data-intake\/([^/]+)\/([^/]+)\/(form|drafts)$/);
+      const mine=path.match(/^\/api\/v1\/data-submissions(?:\/([^/]+)(?:\/(commands))?)?$/);
+      if(publish||dataGroup||mine){
+        if(!dataEnabled)throw new ApiError(503,'SERVICE_UNAVAILABLE');
+        if(publish&&method==='POST')return json(res,200,await gateway.rpc('tw_d1_publish_rules',token,{p_org:id(publish[1]),p_group:id(publish[2]),...dataIntakeInput('publish',await body(req))}));
+        if(dataGroup){
+          const scope={p_org:id(dataGroup[1]),p_group:id(dataGroup[2])};
+          if(dataGroup[3]==='form'&&method==='GET')return json(res,200,await gateway.rpc('tw_d1_data_form',token,scope));
+          if(dataGroup[3]==='drafts'&&method==='POST')return json(res,201,await gateway.rpc('tw_d1_create_draft',token,{...scope,...dataIntakeInput('create',await body(req))}));
+        }
+        if(mine){
+          if(!mine[1]&&method==='GET')return json(res,200,await gateway.rpc('tw_d1_my_list',token));
+          if(mine[1]&&!mine[2]&&method==='GET')return json(res,200,await gateway.rpc('tw_d1_my_submission',token,{p_id:id(mine[1])}));
+          if(mine[1]&&mine[2]&&method==='POST')return json(res,200,await gateway.rpc('tw_d1_draft_command',token,{p_id:id(mine[1]),...dataIntakeInput('command',await body(req))}));
+        }
+        throw new ApiError(405,'METHOD_NOT_ALLOWED');
+      }
+      const intakeSettings=path.match(/^\/api\/v1\/organizations\/([^/]+)\/group-directory\/([^/]+)\/intake-settings$/);
+      if(intakeSettings){
+        if(config?.groupDirectoryEnabled!==true||config?.groupIntakeSettingsEnabled!==true)throw new ApiError(503,'SERVICE_UNAVAILABLE');
+        const scope={p_org:id(intakeSettings[1]),p_group:id(intakeSettings[2])};
+        if(method==='GET')return json(res,200,await gateway.rpc('tw_c3_group_intake_detail',token,scope));
+        if(method==='POST')return json(res,200,await gateway.rpc('tw_c3_group_intake_command',token,{...scope,...intakeInput(await body(req))}));
+        throw new ApiError(405,'METHOD_NOT_ALLOWED');
+      }
+      const directory=path.match(/^\/api\/v1\/organizations\/([^/]+)\/group-directory(?:\/([^/]+)(?:\/(commands))?)?$/);
+      if(directory){
+        if(config?.groupDirectoryEnabled!==true)throw new ApiError(503,'SERVICE_UNAVAILABLE');
+        const oid=id(directory[1]);
+        if(!directory[2]&&method==='GET')return json(res,200,await gateway.rpc('tw_c3_group_directory_list',token,{p_org:oid}));
+        if(!directory[2]&&method==='POST')return json(res,201,await gateway.rpc('tw_c3_group_directory_create',token,{p_org:oid,...groupDirectoryInput('create',await body(req))}));
+        if(directory[2]){
+          const gid=id(directory[2]);
+          if(!directory[3]&&method==='GET')return json(res,200,await gateway.rpc('tw_c3_group_directory_detail',token,{p_org:oid,p_group:gid}));
+          if(directory[3]&&method==='POST')return json(res,200,await gateway.rpc('tw_c3_group_directory_command',token,{p_org:oid,p_group:gid,...groupDirectoryInput('command',await body(req))}));
+        }
+        throw new ApiError(405,'METHOD_NOT_ALLOWED');
       }
       if(path==='/api/v1/organizations') {
         if(method==='GET') return json(res,200,await gateway.rpc('tw_c2_orgs',token));

@@ -1,0 +1,11 @@
+{
+  "name": "talaworks-disposable-pg-validation",
+  "version": "0.1.0",
+  "private": true,
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "dependencies": {
+    "pg": "8.23.1"
+  }
+}

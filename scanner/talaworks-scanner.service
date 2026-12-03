@@ -1,0 +1,35 @@
+[Unit]
+Description=TalaWorks isolated attachment scanner
+After=network.target
+
+[Service]
+Type=simple
+User=talaworks-scanner
+Group=talaworks-scanner
+WorkingDirectory=/opt/talaworks-scanner
+ExecStart=/usr/bin/python3 -I /opt/talaworks-scanner/service.py
+LoadCredential=scanner-token:/etc/talaworks/scanner-token
+Environment=TALAWORKS_SCANNER_PORT=3322
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+IPAddressDeny=any
+IPAddressAllow=localhost
+MemoryMax=3G
+TasksMax=32
+LimitFSIZE=32M
+LimitNOFILE=128
+CPUQuota=100%
+TimeoutStopSec=5
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

@@ -5,9 +5,12 @@ export class ApiError extends Error {
     super(code); this.status = status; this.code = code;
   }
 }
-export interface OnlineConfig { url: string; publishableKey: string; allowedOrigin?: string; credentialConfig?: import('./credentials.ts').CredentialConfig; registrationEnabled?: boolean }
+export interface OnlineConfig { url: string; publishableKey: string; allowedOrigin?: string; credentialConfig?: import('./credentials.ts').CredentialConfig; registrationEnabled?: boolean; renewalEnabled?: boolean; recoveryEnabled?: boolean; groupDirectoryEnabled?: boolean; groupIntakeSettingsEnabled?: boolean; dataIntakeEnabled?: boolean; dataProcessingEnabled?: boolean; attachmentPlanningEnabled?: boolean; attachmentPagesEnabled?: boolean; draftAttachmentPagesEnabled?: boolean }
 export interface SessionUser { id: string; email: string }
 type Fetch = typeof fetch;
+const validRefreshToken = (token: unknown): token is string =>
+  typeof token === 'string' && /^[!-~]{1,2048}$/.test(token);
+type CanonicalBinding = { principalId: string; sessionId: string };
 export function createGateway(config: OnlineConfig, fetcher: Fetch = fetch) {
   const url = new URL(config.url);
   if (url.protocol !== 'https:' && !(url.protocol === 'http:' && ['127.0.0.1','localhost'].includes(url.hostname))) throw new Error('Invalid auth service URL');
@@ -21,11 +24,11 @@ export function createGateway(config: OnlineConfig, fetcher: Fetch = fetch) {
       if (claims.role !== 'anon') throw new Error();
     } catch { throw new Error('Use an anonymous legacy key'); }
   }
-  async function request(path: string, token: string | undefined, body?: unknown) {
+  async function request(path: string, token: string | undefined, body?: unknown, method: 'GET' | 'POST' | 'PUT' = body === undefined ? 'GET' : 'POST') {
     let response: Response;
     try {
       response = await fetcher(base + path, {
-        method: body === undefined ? 'GET' : 'POST',
+        method,
         headers: { apikey: config.publishableKey, ...(token ? { authorization: 'Bearer ' + token } : {}), 'content-type': 'application/json' },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
         signal: AbortSignal.timeout(10000), redirect: 'error',
@@ -34,6 +37,7 @@ export function createGateway(config: OnlineConfig, fetcher: Fetch = fetch) {
     const value = await response.json().catch(() => null);
     if (!response.ok) {
       if ((path === '/auth/v1/signup' || path === '/auth/v1/resend') && ['user_already_exists','email_exists'].includes(value?.error_code ?? value?.code)) return { duplicate: true };
+      if (path === '/auth/v1/recover' && ['user_not_found','email_not_confirmed'].includes(value?.error_code ?? value?.code)) return {};
       if (response.status === 429) throw new ApiError(429, 'TRY_AGAIN_LATER');
       if (response.status === 401) throw new ApiError(401, 'SIGN_IN_REQUIRED');
       if (response.status === 403 || value?.code === '42501') throw new ApiError(403, 'ACCESS_DENIED');
@@ -43,25 +47,130 @@ export function createGateway(config: OnlineConfig, fetcher: Fetch = fetch) {
     }
     return value;
   }
-  async function verify(token: string): Promise<SessionUser> {
+  async function verifiedProviderUser(token: string) {
     const u = await request('/auth/v1/user', token);
     if (!u?.id || u.is_anonymous || !u.email || !u.email_confirmed_at) throw new ApiError(403, 'VERIFIED_ACCOUNT_REQUIRED');
+    return u;
+  }
+  async function verify(token: string): Promise<SessionUser> {
+    const u = await verifiedProviderUser(token);
     return { id: u.id, email: u.email };
   }
+  async function canonical(accessToken: string) {
+    const user = await verify(accessToken);
+    const details = await request('/rest/v1/rpc/tw_c2_session', accessToken, {});
+    if (!details || details.principal?.principalId !== user.id ||
+        details.session?.principalId !== user.id || !Array.isArray(details.identities) || !details.identities.length) {
+      throw new ApiError(503,'SERVICE_UNAVAILABLE');
+    }
+    return {user, principal:details.principal, session:details.session, identities:details.identities};
+  }
+  function binding(details: Awaited<ReturnType<typeof canonical>>): CanonicalBinding {
+    if (typeof details.session?.sessionId !== 'string' || !details.session.sessionId ||
+        details.session.authMethod !== 'native_tala') throw new ApiError(503,'SERVICE_UNAVAILABLE');
+    return {principalId:details.user.id,sessionId:details.session.sessionId};
+  }
+  async function finishSession(value: any, renewal: boolean, expected?: CanonicalBinding, oldRefresh?: string) {
+    const accessToken = value?.access_token;
+    if (typeof accessToken !== 'string' || !accessToken) throw new ApiError(503,'SERVICE_UNAVAILABLE');
+    try {
+      const details = await canonical(accessToken);
+      if (!Number.isFinite(value.expires_in) || value.expires_in <= 0) throw new ApiError(503,'SERVICE_UNAVAILABLE');
+      if (renewal) {
+        const next = binding(details);
+        if (expected && (next.principalId !== expected.principalId || next.sessionId !== expected.sessionId)) {
+          throw new ApiError(401,'SIGN_IN_REQUIRED');
+        }
+        if (!validRefreshToken(value.refresh_token) || value.refresh_token === oldRefresh) {
+          throw new ApiError(401,'SIGN_IN_REQUIRED');
+        }
+      }
+      return {accessToken,expiresIn:value.expires_in as number,...details,
+        ...(renewal ? {refreshToken:value.refresh_token as string,renewalVersion:1 as const} : {})};
+    } catch (error) {
+      await request('/auth/v1/logout?scope=local', accessToken, {}).catch(() => {});
+      throw error;
+    }
+  }
+  // Local concurrency protection only; provider rotation and future distributed controls
+  // remain necessary. Never store refresh tokens in this set.
+  const renewing = new Set<string>();
   return {
     verify,
-    async signIn(email: string, password: string) {
+    async verifiedTransferActor(token:string){return binding(await canonical(token));},
+    async signIn(email: string, password: string, requestRenewal = false) {
       let value: any;
       try { value = await request('/auth/v1/token?grant_type=password', undefined, { email, password }); }
       catch (e) { if (e instanceof ApiError && e.status < 500 && e.status !== 429) throw new ApiError(401, 'SIGN_IN_FAILED'); throw e; }
       if (!value?.access_token) throw new ApiError(401, 'SIGN_IN_FAILED');
-      const user = await verify(value.access_token);
-      // No refresh token, no persistence in browser, no private provider metadata.
-      const details = await request('/rest/v1/rpc/tw_c2_session', value.access_token, {});
-      if (!details || details.principal?.principalId !== user.id ||
-          details.session?.principalId !== user.id || !Array.isArray(details.identities) || !details.identities.length ||
-          typeof value.expires_in !== 'number' || value.expires_in <= 0) throw new ApiError(503,'SERVICE_UNAVAILABLE');
-      return { accessToken: value.access_token as string, expiresIn: value.expires_in as number, user, principal: details.principal, session: details.session, identities: details.identities };
+      return finishSession(value, config.renewalEnabled === true && requestRenewal);
+    },
+    async refresh(accessToken: string, refreshToken: unknown) {
+      if (config.renewalEnabled !== true) throw new ApiError(503,'SERVICE_UNAVAILABLE');
+      if (!validRefreshToken(refreshToken)) throw new ApiError(400,'INVALID_REQUEST');
+      // Derive binding from the still-valid old access token and authoritative database
+      // session, not from client-supplied principal/session IDs or unverified JWT claims.
+      const expected = binding(await canonical(accessToken));
+      if (renewing.has(expected.sessionId)) throw new ApiError(409,'CONFLICT_REFRESH_AND_RETRY');
+      if (renewing.size >= 1024) throw new ApiError(429,'TRY_AGAIN_LATER');
+      renewing.add(expected.sessionId);
+      try {
+        let value: any;
+        try {
+          value = await request('/auth/v1/token?grant_type=refresh_token', undefined, {refresh_token:refreshToken});
+        } catch (e) {
+          if (e instanceof ApiError && e.status < 500 && e.status !== 429) throw new ApiError(401,'SIGN_IN_REQUIRED');
+          throw e;
+        }
+        return await finishSession(value,true,expected,refreshToken);
+      } finally { renewing.delete(expected.sessionId); }
+    },
+    async requestRecovery(email: string) {
+      if (config.recoveryEnabled !== true) throw new ApiError(503,'SERVICE_UNAVAILABLE');
+      await request('/auth/v1/recover', undefined, {email});
+      // No account-existence or provider metadata in the response.
+      return {status:'recovery_requested' as const};
+    },
+    async resetPassword(email: string, code: string, password: string) {
+      if (config.recoveryEnabled !== true) throw new ApiError(503,'SERVICE_UNAVAILABLE');
+      if (password.length < 12 || Buffer.byteLength(password,'utf8') > 72) throw new ApiError(400,'PASSWORD_POLICY');
+      if (!/^\d{6}$/.test(code)) throw new ApiError(400,'RECOVERY_FAILED');
+      let result: any;
+      try { result = await request('/auth/v1/verify', undefined, {type:'recovery',email,token:code}); }
+      catch(e) {
+        if (e instanceof ApiError && e.status < 500 && e.status !== 429) throw new ApiError(400,'RECOVERY_FAILED');
+        throw e;
+      }
+      const token=result?.access_token;
+      if(typeof token!=='string'||!token)throw new ApiError(400,'RECOVERY_FAILED');
+      try {
+        const u=await verifiedProviderUser(token);
+        // MFA recovery and external identity account recovery are separate, unsupported flows.
+        if(typeof u.email!=='string'||u.email.toLowerCase()!==email.toLowerCase()||
+           (u.factors!==undefined&&(!Array.isArray(u.factors)||u.factors.length>0)))throw new ApiError(400,'RECOVERY_FAILED');
+        const details=await canonical(token);
+        if(details.user.id!==u.id||details.session.authMethod!=='native_tala')throw new ApiError(400,'RECOVERY_FAILED');
+        let updated:any;
+        try { updated=await request('/auth/v1/user',token,{password},'PUT'); }
+        catch(e) {
+          // An interrupted update may have committed. Do not repeat the consumed OTP.
+          if(e instanceof ApiError&&e.status>=500){
+            await request('/auth/v1/logout?scope=global',token,{}).catch(()=>{});
+            throw new ApiError(503,'RECOVERY_OUTCOME_UNKNOWN');
+          }
+          throw e;
+        }
+        if(updated?.id!==u.id){
+          await request('/auth/v1/logout?scope=global',token,{}).catch(()=>{});
+          throw new ApiError(503,'RECOVERY_OUTCOME_UNKNOWN');
+        }
+        const globalSignOutConfirmed=await request('/auth/v1/logout?scope=global',token,{}).then(()=>true,()=>false);
+        // Password change may succeed even if global logout cannot be confirmed.
+        return {status:'password_updated' as const,globalSignOutConfirmed};
+      }finally{
+        // Recovery sessions must never be delivered to the browser; local cleanup is best effort.
+        await request('/auth/v1/logout?scope=local',token,{}).catch(()=>{});
+      }
     },
     async register(email: string, password: string) {
       if (!config.registrationEnabled) throw new ApiError(503,'SERVICE_UNAVAILABLE');

@@ -1,4 +1,5 @@
 import { createApp } from './http/app.ts';
+import {prepareAttachmentRuntime} from './storage/attachment-runtime.ts';
 
 const host = process.env.HOST ?? '127.0.0.1';
 const port = Number(process.env.PORT ?? 8080);
@@ -11,7 +12,8 @@ const privateKeyPem=process.env.TALAWORKS_AUTH_PRIVATE_KEY_PEM;
 const keyId=process.env.TALAWORKS_AUTH_KEY_ID;
 const challengeSecret=process.env.TALAWORKS_AUTH_CHALLENGE_SECRET;
 const credentialConfig=privateKeyPem && keyId && challengeSecret ? {privateKeyPem,keyId,challengeSecret} : undefined;
-const server = createApp(url && publishableKey ? {url,publishableKey,allowedOrigin:process.env.FRONTEND_ORIGIN,credentialConfig,registrationEnabled:process.env.TALAWORKS_REGISTRATION_ENABLED==='true'} : undefined);
+const attachmentRuntime=await prepareAttachmentRuntime(process.env);
+const server = createApp(url && publishableKey ? {url,publishableKey,allowedOrigin:process.env.FRONTEND_ORIGIN,credentialConfig,registrationEnabled:process.env.TALAWORKS_REGISTRATION_ENABLED==='true',renewalEnabled:process.env.TALAWORKS_SESSION_RENEWAL_ENABLED==='true',recoveryEnabled:process.env.TALAWORKS_PASSWORD_RECOVERY_ENABLED==='true',groupDirectoryEnabled:process.env.TALAWORKS_GROUP_DIRECTORY_ENABLED==='true',groupIntakeSettingsEnabled:process.env.TALAWORKS_GROUP_INTAKE_SETTINGS_ENABLED==='true',dataIntakeEnabled:process.env.TALAWORKS_DATA_INTAKE_ENABLED==='true',dataProcessingEnabled:process.env.TALAWORKS_DATA_PROCESSING_ENABLED==='true',attachmentPlanningEnabled:process.env.TALAWORKS_ATTACHMENT_PLANNING_ENABLED==='true',attachmentPagesEnabled:process.env.TALAWORKS_ATTACHMENT_PAGES_ENABLED==='true',draftAttachmentPagesEnabled:process.env.TALAWORKS_DRAFT_ATTACHMENT_PAGES_ENABLED==='true'} : undefined,fetch,attachmentRuntime?.service);
 server.requestTimeout = 15_000;
 server.headersTimeout = 10_000;
 server.listen(port, host, () => {
@@ -19,7 +21,7 @@ server.listen(port, host, () => {
 });
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.once(signal, () => {
-    server.close(() => process.exit(0));
+    server.close(()=>{void (attachmentRuntime?.close()??Promise.resolve()).then(()=>process.exit(0),()=>process.exit(1));});
     setTimeout(() => process.exit(1), 10_000).unref();
   });
 }
