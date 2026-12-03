@@ -88,6 +88,7 @@ sql_sequence=(
   docs/sql/d2-staff-output-readiness-candidate.sql
   tests/sql/released-output-page-regression.sql
   docs/sql/d2-attachment-readiness-candidate.sql
+  docs/sql/d2-draft-attachment-page-candidate.sql
   tests/sql/attachment-readiness-regression.sql
 )
 if [[ $# -gt 1 || ($# -eq 1 && "$1" != "--check-only" && "$1" != "--tls" && "$1" != "--tls-node") ]]; then
