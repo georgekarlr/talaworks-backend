@@ -82,6 +82,7 @@ sql_sequence=(
   tests/sql/output-command-boundary-regression.sql
   docs/sql/d2-submitted-attachment-page-candidate.sql
   tests/sql/submitted-attachment-page-boundary-regression.sql
+  docs/sql/d2-submitted-attachment-page-api-candidate.sql
   tests/sql/submitted-attachment-page-regression.sql
 )
 if [[ $# -gt 1 || ($# -eq 1 && "$1" != "--check-only" && "$1" != "--tls" && "$1" != "--tls-node") ]]; then
