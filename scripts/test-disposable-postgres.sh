@@ -99,6 +99,8 @@ sql_sequence=(
   docs/sql/d2-multipart-cleanup-candidate.sql
   docs/sql/d2-multipart-recovery-release-candidate.sql
   tests/sql/multipart-ledger-regression.sql
+  docs/sql/d3-workflow-foundation-candidate.sql
+  tests/sql/workflow-foundation-regression.sql
 )
 if [[ $# -gt 1 || ($# -eq 1 && "$1" != "--check-only" && "$1" != "--tls" && "$1" != "--tls-node") ]]; then
   echo "Usage: bash scripts/test-disposable-postgres.sh [--check-only|--tls|--tls-node]" >&2
