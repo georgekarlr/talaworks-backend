@@ -57,7 +57,7 @@ export function createAttachmentService(pool:TransferPool,stores:ReadonlyMap<str
    const actor=await verify();
    if(active>=2||principals.has(actor.principalId))throw new ApiError(429,'TRY_AGAIN_LATER');
    active++;principals.add(actor.principalId);
-   const c=new AbortController(),timer=setTimeout(()=>c.abort(),30000),onClose=()=>c.abort();
+   const c=new AbortController(),timer=setTimeout(()=>c.abort(),30000),onClose=()=>{if(!res.writableFinished)c.abort();};
    res.once('close',onClose);
    try{
     const bound=async()=>{const current=await verify();if(current.principalId!==actor.principalId||current.sessionId!==actor.sessionId)throw Error();return current;};
