@@ -97,6 +97,7 @@ sql_sequence=(
   docs/sql/d2-multipart-ledger-candidate.sql
   docs/sql/d2-multipart-orchestration-candidate.sql
   docs/sql/d2-multipart-cleanup-candidate.sql
+  docs/sql/d2-multipart-recovery-release-candidate.sql
   tests/sql/multipart-ledger-regression.sql
 )
 if [[ $# -gt 1 || ($# -eq 1 && "$1" != "--check-only" && "$1" != "--tls" && "$1" != "--tls-node") ]]; then
