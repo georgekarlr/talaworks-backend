@@ -44,7 +44,7 @@ begin
 end $$;
 create function tw_identity.attachment_plan_save(p_org uuid,p_group uuid,p_revision integer,p_payload jsonb) returns jsonb
 language plpgsql security definer set search_path='' as $$
-declare a uuid:=tw_identity.actor(); g tw_identity.groups%rowtype; summary jsonb; m text; dst uuid; f jsonb; seen uuid[]:='{}'; sid uuid; mt jsonb; types text[]; n numeric; lo integer; hi integer;
+declare a uuid:=tw_identity.actor(); g tw_identity.groups%rowtype; summary jsonb; m text; dst uuid; f jsonb; seen uuid[]:='{}'; sid uuid; mt jsonb; types text[]; n numeric; lo bigint; hi bigint;
 begin
  perform tw_identity.require_attachment_planning();
  perform tw_identity.group_directory_lock(p_org,a);
@@ -69,16 +69,16 @@ begin
   if (select array_agg(k order by k) from jsonb_object_keys(f) k) is distinct from array['allowedMimeTypes','label','maxBytes','maxFiles','minFiles','slotId'] or
   jsonb_typeof(f->'slotId') is distinct from 'string' or (f->>'slotId') !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' or
   jsonb_typeof(f->'label') is distinct from 'string' or length(btrim(f->>'label')) not between 1 and 80 or length(f->>'label')>80 or
-  jsonb_typeof(f->'allowedMimeTypes') is distinct from 'array' or jsonb_typeof(f->'maxBytes') is distinct from 'number' or
-  jsonb_typeof(f->'minFiles') is distinct from 'number' or jsonb_typeof(f->'maxFiles') is distinct from 'number' then raise exception 'Invalid slot' using errcode='22023';end if;
+  jsonb_typeof(f->'allowedMimeTypes') is distinct from 'array' or coalesce(jsonb_typeof(f->'maxBytes'),'missing') not in ('number','null') or
+  jsonb_typeof(f->'minFiles') is distinct from 'number' or coalesce(jsonb_typeof(f->'maxFiles'),'missing') not in ('number','null') then raise exception 'Invalid slot' using errcode='22023';end if;
   sid:=(f->>'slotId')::uuid;
   if sid=any(seen) then raise exception 'Duplicate slot' using errcode='22023';end if;
   seen:=array_append(seen,sid);n:=(f->>'maxBytes')::numeric;
-  if n<>trunc(n) or n not between 1 and 10485760 then raise exception 'Invalid file size' using errcode='22023';end if;
+  if n is not null and (n<>trunc(n) or n not between 1 and 9007199254740991) then raise exception 'Invalid file size' using errcode='22023';end if;
   n:=(f->>'minFiles')::numeric;
-  if n<>trunc(n) or n not between 0 and 3 then raise exception 'Invalid minimum' using errcode='22023';end if;lo:=n::integer;
+  if n<>trunc(n) or n not between 0 and 9007199254740991 then raise exception 'Invalid minimum' using errcode='22023';end if;lo:=n::bigint;
   n:=(f->>'maxFiles')::numeric;
-  if n<>trunc(n) or n not between 1 and 3 then raise exception 'Invalid maximum' using errcode='22023';end if;hi:=n::integer;
+  if n is not null and (n<>trunc(n) or n not between 1 and 9007199254740991) then raise exception 'Invalid maximum' using errcode='22023';end if;hi:=n::bigint;
   if lo>hi or jsonb_array_length(f->'allowedMimeTypes') not between 1 and 9 then raise exception 'Invalid slot limits' using errcode='22023';end if;
   types:='{}';
   for mt in select value from jsonb_array_elements(f->'allowedMimeTypes') loop
