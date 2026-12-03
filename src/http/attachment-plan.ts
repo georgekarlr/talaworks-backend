@@ -3,7 +3,7 @@ const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 import {ATTACHMENT_MIMES,isAttachmentMime} from '../storage/attachment-formats.ts';
 const invalid=()=>{throw new ApiError(400,'INVALID_REQUEST');};
 const object=(x:unknown):x is Record<string,unknown>=>!!x&&typeof x==='object'&&!Array.isArray(x);
-const integer=(x:unknown,min:number,max:number):x is number=>typeof x==='number'&&Number.isInteger(x)&&x>=min&&x<=max;
+const integer=(x:unknown,min:number,max:number):x is number=>typeof x==='number'&&Number.isSafeInteger(x)&&x>=min&&x<=max;
 const id=(x:unknown):x is string=>typeof x==='string'&&uuid.test(x);
 export function attachmentPlanInput(b:Record<string,unknown>){
  if(Object.keys(b).sort().join(',')!=='confirm,destinationId,expectedRevision,mode,slots'||b.confirm!==true||!integer(b.expectedRevision,1,2147483646)||
@@ -12,7 +12,7 @@ export function attachmentPlanInput(b:Record<string,unknown>){
  const seen=new Set<string>();
  const slots=b.slots.map(f=>{
   if(!object(f)||Object.keys(f).sort().join(',')!=='allowedMimeTypes,label,maxBytes,maxFiles,minFiles,slotId'||!id(f.slotId)||seen.has(f.slotId.toLowerCase())||
-  typeof f.label!=='string'||!f.label.trim()||f.label.length>80||!integer(f.maxBytes,1,10485760)||!integer(f.minFiles,0,3)||!integer(f.maxFiles,1,3)||f.minFiles>f.maxFiles||
+  typeof f.label!=='string'||!f.label.trim()||f.label.length>80||!(f.maxBytes===null||integer(f.maxBytes,1,Number.MAX_SAFE_INTEGER))||!integer(f.minFiles,0,Number.MAX_SAFE_INTEGER)||!(f.maxFiles===null||integer(f.maxFiles,1,Number.MAX_SAFE_INTEGER)&&f.minFiles<=f.maxFiles)||
   !Array.isArray(f.allowedMimeTypes)||f.allowedMimeTypes.length<1||f.allowedMimeTypes.length>ATTACHMENT_MIMES.length||new Set(f.allowedMimeTypes).size!==f.allowedMimeTypes.length||
   f.allowedMimeTypes.some(x=>!isAttachmentMime(x)))return invalid();
   seen.add(f.slotId.toLowerCase());
