@@ -1,4 +1,4 @@
--- D2 scalable listing candidate. Apply after the attachment download candidate on
+-- D2 scalable listing candidate. Apply after the mixed-runtime candidate on
 -- an isolated database only. No public wrapper, new grant, or runtime activation.
 begin;
 create function tw_identity.submitted_attachment_page(
@@ -22,7 +22,7 @@ begin
   join tw_identity.committed_attachments c on c.reservation_id=x.id
   join tw_identity.attachment_transfer_attempts t on t.reservation_id=x.id and t.state='committed'
   join tw_identity.attachment_rule_versions v on v.org_id=x.org_id and v.group_id=x.group_id and v.rule_version=x.rule_version and v.destination_id=x.destination_id
-  join tw_identity.attachment_destinations d on d.id=x.destination_id and d.mode='talaworks_managed' and d.enabled and d.verified_at is not null
+  join tw_identity.attachment_destinations d on d.id=x.destination_id and d.mode=v.mode and tw_identity.runtime_destination_registered(d.id) and d.enabled and d.verified_at is not null
   cross join lateral jsonb_array_elements(v.slots) f(value)
   where x.submission_id=r.id and x.org_id=r.org_id and x.group_id=r.group_id and x.applicant_id=r.applicant_id
    and x.rule_version=r.rule_version and x.released_at is null and x.cleanup_requested_at is null
