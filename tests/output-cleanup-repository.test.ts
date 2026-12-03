@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createOutputCleanupCoordinator} from '../src/storage/output-cleanup-coordinator.ts';
+import {runOutputCleanupOnce} from '../src/storage/byos-cleanup-worker.ts';
 import {createCleanupRepository} from '../src/storage/cleanup-repository.ts';
 import {reconcileAttachmentRemoval} from '../src/storage/attachment-cleanup.ts';
 import type {TransferPool} from '../src/storage/transfer-repository.ts';
@@ -78,4 +79,14 @@ test('parallel cleanup and cancellation cannot complete a pending target',async(
  controller.abort();release();await assert.rejects(first,/OUTPUT_CLEANUP_UNCONFIRMED/);
  assert.equal(f.calls.filter(c=>c.sql.includes('bound_output_cleanup_target')).length,1);
  assert.equal(f.calls.some(c=>c.sql.includes('finish_bound_output_cleanup')),false);
+});
+
+test('output cleanup runtime requires its own explicit enabled and reviewed settings before any dependency access',async()=>{
+ let poolCalls=0,httpCalls=0;
+ const pool=()=>{poolCalls++;throw Error('unexpected pool');};
+ const http:typeof fetch=async()=>{httpCalls++;throw Error('unexpected provider');};
+ for(const env of [{},{TALAWORKS_STAFF_OUTPUT_CLEANUP_ENABLED:'true'},{TALAWORKS_STAFF_OUTPUT_CLEANUP_REVIEWED:'true'},{TALAWORKS_STAFF_OUTPUT_CLEANUP_ENABLED:'false',TALAWORKS_STAFF_OUTPUT_CLEANUP_REVIEWED:'true'}]){
+  for(const mode of ['byos','talaworks_managed'] as const)await assert.rejects(runOutputCleanupOnce(env,reservationId,mode,pool,http));
+ }
+ assert.equal(poolCalls,0);assert.equal(httpCalls,0);
 });
