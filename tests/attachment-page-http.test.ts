@@ -68,3 +68,25 @@ test('draft page route requires separate opt-in and binds caller revision',async
   setReply({...response,summary:{...response.summary,revision:8}});assert.equal((await request(draftPath+query)).status,503);
  });
 });
+
+test('released page capability is independent of legacy list and preserves verified download route',async()=>{
+ const releasePath='/api/v1/data-submissions/'+submission+'/approval-output-pages';
+ const legacyPath='/api/v1/data-submissions/'+submission+'/approval-outputs';
+ const reply={submissionId:submission,items:[{...item,available:true}],nextCursor:null};
+ let called=0,downloaded=0;let projection:unknown=reply;
+ const outputService:AttachmentService={...service,async outputPage(_verify,s,after,limit){assert.equal(s,submission);assert.equal(after,null);assert.equal(limit,1);called++;return projection;},async outputDownload(_verify,s,a,res){assert.equal(s,submission);assert.equal(a,item.attachmentId);downloaded++;res.writeHead(200);res.end();}};
+ await withApp(config,service,async request=>{
+  const cap=await (await request('/api/v1/capabilities')).json();assert.equal(cap.capabilities.releasedOutputPages,false);
+  assert.equal((await request(releasePath+'?limit=1')).status,503);
+ });
+ await withApp(config,outputService,async request=>{
+  const cap=await (await request('/api/v1/capabilities')).json();assert.equal(cap.capabilities.releasedOutputPages,true);assert.equal(cap.capabilities.approvalOutputDownloads,false);
+  assert.equal((await request(releasePath+'?limit=0')).status,400);
+  assert.equal((await request(releasePath+'?limit=1',{method:'POST'})).status,405);
+  assert.equal(called,0);
+  const ok=await request(releasePath+'?limit=1');assert.equal(ok.status,200);assert.deepEqual(await ok.json(),reply);
+  projection={...reply,items:[{...reply.items[0],objectId:a}]};assert.equal((await request(releasePath+'?limit=1')).status,503);
+  assert.equal((await request(legacyPath)).status,503);
+  assert.equal((await request(legacyPath+'/'+item.attachmentId+'/download')).status,200);assert.equal(downloaded,1);
+ });
+});
