@@ -138,7 +138,7 @@ if [[ $# -gt 1 || ($# -eq 1 && "$1" != "--check-only" && "$1" != "--tls" && "$1"
   echo "Usage: bash scripts/test-disposable-postgres.sh [--check-only|--tls|--tls-node]" >&2
   exit 2
 fi
-check_sql_delimiters "${sql_sequence[@]}" tests/sql/restricted-tls-fixture.sql tests/sql/restricted-output-denials.sql tests/sql/multipart-fixture.sql
+check_sql_delimiters "${sql_sequence[@]}" tests/sql/restricted-tls-fixture.sql tests/sql/restricted-output-denials.sql tests/sql/multipart-fixture.sql tests/sql/workflow-attachment-race-fixture.sql
 if [[ "${1:-}" == "--check-only" ]]; then
   echo "Static delimiter check passed; SQL has NOT been executed."
   exit 0
@@ -205,8 +205,20 @@ for file in "${sql_sequence[@]}"; do
     )
     pg psql -X -v ON_ERROR_STOP=1 -h "$work/socket" -p 55432 -U fixture -d postgres -c "DROP DATABASE multipart_races"
   fi
+  if [[ "$file" == tests/sql/workflow-attachment-reservation-regression.sql ]]; then
+    # Keep committed synthetic race data and temporary gate changes separate
+    # from later TLS fixtures and the canonical baseline database.
+    pg psql -X -v ON_ERROR_STOP=1 -h "$work/socket" -p 55432 -U fixture -d postgres -c "CREATE DATABASE workflow_attachment_races TEMPLATE postgres"
+    (
+      admin() { pg psql -X -q -v ON_ERROR_STOP=1 -h "$work/socket" -p 55432 -U fixture -d workflow_attachment_races "$@"; }
+      source scripts/disposable-concurrency.sh
+      source scripts/disposable-workflow-attachment-concurrency.sh
+      run_disposable_workflow_attachment_concurrency
+    )
+    pg psql -X -v ON_ERROR_STOP=1 -h "$work/socket" -p 55432 -U fixture -d postgres -c "DROP DATABASE workflow_attachment_races"
+  fi
 done
-echo "Disposable SQL sequence completed; provider and concurrency verification remain separate."
+echo "Disposable SQL sequence and configured reservation races completed; provider verification remains separate."
 
 if $tls; then
   run tests/sql/restricted-tls-fixture.sql
