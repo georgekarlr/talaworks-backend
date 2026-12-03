@@ -27,7 +27,7 @@ export type WorkflowAbsenceBinding={destinationId:string;mode:'talaworks_managed
 export function parseWorkflowAbsenceTarget(raw:unknown,scope:WorkflowAttachmentScope,reservationId:string):WorkflowAbsenceTarget{
  scope=parseWorkflowAttachmentScope(scope);
  const p=obj(raw,'cleanupKey,destinationId,fieldId,fingerprint,generation,mode,objectId,reservationId,scope,state,transferAttemptId'),actual=parseWorkflowAttachmentScope(p.scope);
- if(JSON.stringify(actual)!==JSON.stringify(scope)||p.reservationId!==reservationId||!id(p.fieldId)||!id(p.cleanupKey)||!id(p.transferAttemptId)||!id(p.destinationId)||!mode(p.mode)||!hash(p.fingerprint)||!id(p.objectId)||typeof p.generation!=='string'||!/^[A-Za-z0-9._-]{1,512}$/.test(p.generation)||p.state!=='removal_pending')return fail();
+ if(JSON.stringify(actual)!==JSON.stringify(scope)||!id(reservationId)||p.reservationId!==reservationId||!id(p.fieldId)||!id(p.cleanupKey)||!id(p.transferAttemptId)||!id(p.destinationId)||!mode(p.mode)||!hash(p.fingerprint)||!id(p.objectId)||typeof p.generation!=='string'||!/^[A-Za-z0-9._-]{1,512}$/.test(p.generation)||p.state!=='removal_pending')return fail();
  return Object.freeze({scope:Object.freeze(actual),reservationId,fieldId:p.fieldId,cleanupKey:p.cleanupKey,transferAttemptId:p.transferAttemptId,destinationId:p.destinationId,mode:p.mode,fingerprint:p.fingerprint,objectId:p.objectId,generation:p.generation,state:'removal_pending'});
 }
 // Historical marker evidence is not a statement about current quota or state.

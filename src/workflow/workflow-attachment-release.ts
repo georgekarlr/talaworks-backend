@@ -15,15 +15,22 @@ export interface WorkflowReleaseRepository{
  // global object allocation forever subject to separate retention review.
  releaseVerified(target:WorkflowAbsenceTarget):Promise<unknown>;
 }
+// Shared minimal receipt parser. Callers must first validate the entire
+// historical target envelope; these fields alone do not prove release.
+export function parseWorkflowReleaseReceipt(raw:unknown,target:Pick<WorkflowAbsenceTarget,'scope'|'reservationId'|'fieldId'>):WorkflowReleaseReceipt{
+ const s=target.scope;
+ if(s.visitRevision>=2147483647||s.submissionRevision>=2147483647)return fail();
+ const r=obj(raw,'fieldId,reservationId,state,stepRevision,submissionId,submissionRevision,visitRevision');
+ if(r.reservationId!==target.reservationId||r.fieldId!==target.fieldId||r.submissionId!==s.submissionId||r.visitRevision!==s.visitRevision+1||r.stepRevision!==s.stepRevision||r.submissionRevision!==s.submissionRevision+1||r.state!=='released')return fail();
+ return Object.freeze({reservationId:target.reservationId,submissionId:s.submissionId,fieldId:target.fieldId,visitRevision:s.visitRevision+1,stepRevision:s.stepRevision,submissionRevision:s.submissionRevision+1,state:'released'});
+}
 function context(raw:WorkflowAbsenceTarget){
  const target=parseWorkflowAbsenceTarget(raw,raw.scope,raw.reservationId),s=target.scope;
  if(s.visitRevision>=2147483647||s.submissionRevision>=2147483647)return fail();
  function receipt(raw:unknown):WorkflowReleaseReceipt{
   const p=obj(raw,'receipt,target'),actual=parseWorkflowAbsenceTarget(p.target,s,target.reservationId);
   if(JSON.stringify(actual)!==JSON.stringify(target))return fail();
-  const r=obj(p.receipt,'fieldId,reservationId,state,stepRevision,submissionId,submissionRevision,visitRevision');
-  if(r.reservationId!==target.reservationId||r.fieldId!==target.fieldId||r.submissionId!==s.submissionId||r.visitRevision!==s.visitRevision+1||r.stepRevision!==s.stepRevision||r.submissionRevision!==s.submissionRevision+1||r.state!=='released')return fail();
-  return Object.freeze({reservationId:target.reservationId,submissionId:s.submissionId,fieldId:target.fieldId,visitRevision:s.visitRevision+1,stepRevision:s.stepRevision,submissionRevision:s.submissionRevision+1,state:'released'});
+  return parseWorkflowReleaseReceipt(p.receipt,target);
  }
  return {target,receipt};
 }

@@ -32,7 +32,7 @@ test('malformed receipt and invalid revision/target are rejected',async()=>{
  for(const bad of [{...receipt,visitRevision:8},{...receipt,stepRevision:3},{...receipt,state:'committed'},{...receipt,objectId:u(14)}]){
   const f=fixture();f.setDurable({target,receipt:bad});await assert.rejects(create(f.repo).recover(target,signal));assert.deepEqual(f.calls,['lookup']);
  }
- for(const bad of [{...target,scope:{...scope,visitRevision:2147483647}},{...target,scope:{...scope,submissionRevision:2147483647}},{...target,generation:''}]){
+ for(const bad of [{...target,scope:{...scope,visitRevision:2147483647}},{...target,scope:{...scope,submissionRevision:2147483647}},{...target,generation:''},{...target,reservationId:'bad'}]){
   const f=fixture();await assert.rejects(create(f.repo).release(bad,signal));assert.deepEqual(f.calls,[]);
  }
 });
