@@ -45,7 +45,7 @@ do $$begin
  if jsonb_array_length(tw_identity.released_output_page('80000000-0000-4000-8000-000000000001',null,100)->'items')<>0 then raise exception 'Unreleased rows exposed';end if;
 end $$;
 -- Staff readiness uses every active reservation; applicant cannot see draft summary.
-do $
+do $$
 declare s uuid:='80000000-0000-4000-8000-000000000001';p jsonb; tail_id uuid:='b0000000-0000-4000-8000-000000000102';
 begin
  begin perform tw_identity.staff_output_readiness(s);raise exception 'Applicant accessed staff readiness';exception when insufficient_privilege then null;end;
@@ -57,7 +57,7 @@ begin
  if p->>'blockingCount' is distinct from '1' or p->'slotCounts'->0->>'committedCount' is distinct from '101' or p->>'outputRequirementsMet' is distinct from 'false' then raise exception 'Unresolved output beyond first page ignored';end if;
  update tw_identity.approval_output_reservations set cleanup_key=null,cleanup_requested_at=null where attachment_id=tail_id;
  perform set_config('request.jwt.claims','{"sub":"00000000-0000-4000-8000-000000000002","session_id":"10000000-0000-4000-8000-000000000002"}',true);
-end $;
+end $$;
 insert into tw_identity.approval_output_releases(draft_id,submission_id,case_revision,draft_revision,released_by)
 values('a0000000-0000-4000-8000-000000000001','80000000-0000-4000-8000-000000000001',1,1,'00000000-0000-4000-8000-000000000001');
 update tw_identity.data_case_workflow set state='approved',decision='approved' where submission_id='80000000-0000-4000-8000-000000000001';
