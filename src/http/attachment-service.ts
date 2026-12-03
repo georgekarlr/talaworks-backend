@@ -5,6 +5,9 @@ import {createOutputManagementRepository,type OutputCommand} from '../storage/ou
 import {createReleasedOutputRepository} from '../storage/released-output-repository.ts';
 import type {RuntimeDestination} from '../storage/destination-manifest.ts';
 import {createFileLifecycle,type FileLifecycleCall} from '../storage/file-lifecycle-repository.ts';
+import {Readable} from 'node:stream';
+import {pipeline} from 'node:stream/promises';
+import {withVerifiedDownload} from '../storage/verified-download-spool.ts';
 import {readCommittedAttachment} from '../storage/attachment-download.ts';
 import type {IncomingMessage,ServerResponse} from 'node:http';
 import {ApiError} from './gateway.ts';
@@ -41,7 +44,7 @@ export interface AttachmentService {
  transfer(verify:()=>Promise<VerifiedActor>,submissionId:string,reservationId:string,req:IncomingMessage,res:ServerResponse):Promise<unknown>;
 }
 // Deliberate dependency injection; no default store, DB pool or production construction.
-export function createAttachmentService(pool:TransferPool,stores:ReadonlyMap<string,PrivateObjectStore>,enableFileLifecycle=false,manifest?:readonly RuntimeDestination[],outputOptions:{management:boolean;downloads:boolean;pages?:boolean;staffPages?:boolean;staffTransfers?:boolean}={management:false,downloads:false}):AttachmentService{
+export function createAttachmentService(pool:TransferPool,stores:ReadonlyMap<string,PrivateObjectStore>,enableFileLifecycle=false,manifest?:readonly RuntimeDestination[],outputOptions:{management:boolean;downloads:boolean;pages?:boolean;staffPages?:boolean;staffTransfers?:boolean;verifiedDownloadSpool?:boolean}={management:false,downloads:false}):AttachmentService{
  if(!stores.size)throw new Error('ATTACHMENT_SERVICE_UNAVAILABLE');
  const configured=new Map(stores);
  if(manifest&&(manifest.length!==configured.size||new Set(manifest.map(x=>x.destinationId)).size!==manifest.length||manifest.some(x=>!configured.has(x.destinationId))))throw Error('ATTACHMENT_SERVICE_UNAVAILABLE');
@@ -59,11 +62,22 @@ export function createAttachmentService(pool:TransferPool,stores:ReadonlyMap<str
    try{
     const bound=async()=>{const current=await verify();if(current.principalId!==actor.principalId||current.sessionId!==actor.sessionId)throw Error();return current;};
     const repo=createTransferRepository(pool,bound,submissionId,pinnedManifest);
-    const result=output?await createReleasedOutputRepository(pool,bound,submissionId,pinnedManifest!).read(attachmentId,id=>configured.get(id),c.signal,viaPage):await readCommittedAttachment(()=>repo.downloadTarget(attachmentId),id=>configured.get(id),c.signal);
-    if(c.signal.aborted)throw Error();
-    res.writeHead(200,{'Content-Type':'application/octet-stream','Content-Length':String(result.bytes.length),'Content-Disposition':'attachment','Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'; sandbox"});
-    res.end(result.bytes);
-   }catch{throw new ApiError(403,'ATTACHMENT_READ_UNAVAILABLE');}
+    const target=output?()=>createReleasedOutputRepository(pool,bound,submissionId,pinnedManifest!).downloadTarget(attachmentId,viaPage):()=>repo.downloadTarget(attachmentId);
+    const headers=(length:number)=>({'Content-Type':'application/octet-stream','Content-Length':String(length),'Content-Disposition':'attachment','Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'; sandbox"});
+    if(outputOptions.verifiedDownloadSpool){
+     // Keep the existing shared admission slot until the response stream closes.
+     await withVerifiedDownload(target,id=>configured.get(id),c.signal,async result=>{
+      if(c.signal.aborted||res.destroyed)throw Error();
+      res.writeHead(200,headers(result.length));
+      await pipeline(Readable.from(result.chunks,{objectMode:false,highWaterMark:65536}),res,{signal:c.signal});
+     });
+    }else{
+     const result=await readCommittedAttachment(target,id=>configured.get(id),c.signal);
+     if(c.signal.aborted||res.destroyed)throw Error();
+     res.writeHead(200,headers(result.bytes.length));
+     res.end(result.bytes);
+    }
+   }catch{if(res.headersSent){res.destroy();return;}throw new ApiError(403,'ATTACHMENT_READ_UNAVAILABLE');}
    finally{clearTimeout(timer);res.off('close',onClose);active--;principals.delete(actor.principalId);}
  }
 
