@@ -145,5 +145,24 @@ begin
  update tw_identity.approval_output_drafts set revision=2 where id=d;
  begin perform tw_identity.multipart_status(outsid);raise exception 'Stale draft accessed';exception when serialization_failure then null;end;
  if tw_identity.destination_charged_bytes(dst)<>10000002 then raise exception 'Uncertain parts released capacity';end if;
+ -- Synthetic cleanup requests; no provider operation, no capacity release.
+ begin perform tw_identity.multipart_begin_cleanup(sid,dst,repeat('a',64),'talaworks_managed');raise exception 'Unrequested cleanup accepted';exception when insufficient_privilege then null;end;
+ update tw_identity.attachment_reservations set cleanup_requested_at=clock_timestamp(),cleanup_key=gen_random_uuid() where id=res;
+ update tw_identity.approval_output_reservations set cleanup_requested_at=clock_timestamp(),cleanup_key=gen_random_uuid() where id=outres;
+ perform set_config('request.jwt.claims','{}',true);
+ update tw_identity.data_intake_gate set multipart_sessions_enabled=false where singleton;
+ begin perform tw_identity.multipart_begin_cleanup(sid,dst,repeat('b',64),'talaworks_managed');raise exception 'Wrong cleanup binding accepted';exception when insufficient_privilege then null;end;
+ v:=tw_identity.multipart_begin_cleanup(outsid,dst,repeat('a',64),'talaworks_managed');
+ if v->>'action' is distinct from 'recovery_required' or v->>'cleanupKey' is not null then raise exception 'Pending part authorized removal';end if;
+ v:=tw_identity.multipart_begin_cleanup(sid,dst,repeat('a',64),'talaworks_managed');
+ if v->>'action' is distinct from 'delete' or v->>'cleanupKind' is distinct from 'delete' or v->>'cleanupKey' is null then raise exception 'Known finished generation cleanup missing';end if;
+ begin perform tw_identity.multipart_record_cleanup_absent(sid,gen_random_uuid(),(v->>'transferAttemptId')::uuid,(v->'target'->>'objectId')::uuid,dst,repeat('a',64),'talaworks_managed','fixture-applicant-upload','delete');raise exception 'Wrong cleanup key accepted';exception when insufficient_privilege then null;end;
+ p:=tw_identity.multipart_begin_cleanup(sid,dst,repeat('a',64),'talaworks_managed');
+ if p->>'action' is distinct from 'verify_absence' or p->>'cleanupKey' is distinct from v->>'cleanupKey' then raise exception 'Cleanup replay authorized another deletion';end if;
+ p:=tw_identity.multipart_record_cleanup_absent(sid,(v->>'cleanupKey')::uuid,(v->>'transferAttemptId')::uuid,(v->'target'->>'objectId')::uuid,dst,repeat('a',64),'talaworks_managed','fixture-applicant-upload','delete');
+ if p->>'action' is distinct from 'confirmed' then raise exception 'Absence marker missing';end if;
+ if tw_identity.multipart_begin_cleanup(sid,dst,repeat('a',64),'talaworks_managed')->>'action' is distinct from 'confirmed' then raise exception 'Absence marker not durable';end if;
+ if tw_identity.destination_charged_bytes(dst)<>10000002 then raise exception 'Cleanup evidence released quota prematurely';end if;
+
 end $$;
 rollback;
