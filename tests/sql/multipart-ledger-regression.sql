@@ -112,6 +112,18 @@ begin
  if p->>'action' is distinct from 'finish' or p->'partSha1Array' is distinct from jsonb_build_array(hash1,hash2) then raise exception 'Ordered finish evidence mismatch';end if;
  p:=tw_identity.multipart_begin_finalize(sid);
  if p->>'action' is distinct from 'reconcile' or p ? 'partSha1Array' then raise exception 'Finalize replay authorized another finish';end if;
+ v:=tw_identity.multipart_scoped_work(s1,null,res,1,1,sid,'finish',null,null,null,null,null);
+ if v->>'action' is distinct from 'reconcile_finish' or v->>'providerId' is distinct from 'fixture-applicant-upload' or v->'target'->>'sessionId' is distinct from sid::text then raise exception 'Scoped work projection mismatch';end if;
+ begin perform tw_identity.multipart_scoped_work(s2,null,res,1,1,sid,'status',null,null,null,null,null);raise exception 'Wrong submission scope accepted';exception when insufficient_privilege then null;end;
+ begin perform tw_identity.multipart_record_evidence(sid,(v->>'transferAttemptId')::uuid,(v->'target'->>'objectId')::uuid,dst,repeat('b',64),'talaworks_managed','finish','fixture-applicant-upload',null,null,5000001,null,digest);raise exception 'Wrong binding accepted';exception when insufficient_privilege then null;end;
+ perform set_config('request.jwt.claims','{}',true);
+ perform tw_identity.multipart_record_evidence(sid,(v->>'transferAttemptId')::uuid,(v->'target'->>'objectId')::uuid,dst,repeat('a',64),'talaworks_managed','finish','fixture-applicant-upload',null,null,5000001,null,digest);
+ perform tw_identity.multipart_record_evidence(sid,(v->>'transferAttemptId')::uuid,(v->'target'->>'objectId')::uuid,dst,repeat('a',64),'talaworks_managed','finish','fixture-applicant-upload',null,null,5000001,null,digest);
+ begin perform tw_identity.record_attachment_stored(res,(v->>'transferAttemptId')::uuid,(v->'target'->>'objectId')::uuid,'fixture-applicant-upload');raise exception 'Legacy marker accepted';exception when insufficient_privilege then null;end;
+ perform set_config('request.jwt.claims',applicant_claim,true);
+ v:=tw_identity.multipart_scoped_work(s1,null,res,1,1,sid,'finish',null,null,null,null,null);
+ if v->>'action' is distinct from 'finished' or v->>'finished' is distinct from 'true' then raise exception 'Finished marker not durable';end if;
+ if exists(select 1 from tw_identity.attachment_transfer_attempts where reservation_id=res and state<>'claimed') then raise exception 'Canonical attempt changed';end if;
  if exists(select 1 from tw_identity.committed_attachments where reservation_id=res) then raise exception 'Ledger committed attachment prematurely';end if;
  perform set_config('request.jwt.claims',owner_claim,true);
  begin perform tw_identity.multipart_status(sid);raise exception 'Different actor accessed applicant session';exception when insufficient_privilege then null;end;
@@ -121,6 +133,9 @@ begin
  p:=tw_identity.multipart_begin(s2,d,outres,1,1);outsid:=(p->'progress'->>'sessionId')::uuid;
  if p->>'action' is distinct from 'start' or outsid is null then raise exception 'Staff start missing';end if;
  if tw_identity.destination_charged_bytes(dst)<>10000002 then raise exception 'Cross-lifecycle capacity mismatch';end if;
+ v:=tw_identity.multipart_begin_work(s2,d,outres,1,1);
+ if v->>'action' is distinct from 'reconcile_start' then raise exception 'Replay authorized second start';end if;
+ begin perform tw_identity.record_output_stored(outres,(v->>'transferAttemptId')::uuid,(v->'target'->>'objectId')::uuid,'fixture-staff-upload');raise exception 'Legacy output marker accepted';exception when insufficient_privilege then null;end;
  perform tw_identity.multipart_record_started(outsid,'fixture-staff-upload');
  p:=tw_identity.multipart_claim_part(outsid,1,0,5000000,hash1,digest);
  if p->>'action' is distinct from 'write' then raise exception 'Staff part missing';end if;
