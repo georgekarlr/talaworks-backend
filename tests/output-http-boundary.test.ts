@@ -58,7 +58,7 @@ test('each prerequisite independently disables output discovery and dispatch',as
   assert.ok(f.calls.every(x=>x==='/auth/v1/user'));
  }
 });
-test('management and released downloads remain independent; no staff transfer route is registered',async()=>{
+test('management and released downloads remain independent of separately gated staff transfer',async()=>{
  const f=fixture();
  await withApp(config,{...f.service,outputManagement:f.full.outputManagement},f.provider,async request=>{
   const c=await capabilities(request);assert.equal(c.approvalOutputManagement,true);assert.equal(c.approvalOutputDownloads,false);
@@ -95,4 +95,40 @@ test('runtime default and unconfigured service do not construct output handlers 
  assert.throws(()=>createAttachmentService(pool,stores,false,undefined,{management:true,downloads:false}),/OUTPUT_RUNTIME_UNAVAILABLE/);
  assert.equal(await prepareAttachmentRuntime({},()=>{throw Error('unexpected pool');},f.provider),null);
  assert.equal(f.calls.length,0);
+});
+
+test('staff upload routes require paged staff service and both transfer methods',async()=>{
+ const f=fixture(),path=basePath+'/output-drafts/'+draft+'/output-reservations';
+ const input={expectedRevision:1,slotId:uid(8),idempotencyKey:uid(9),bytes:10,mime:'application/pdf',sha256:'a'.repeat(64)};
+ const reservationDto={submissionId:submission,draftId:draft,reservationId:reservation,slotId:input.slotId,bytes:10,mime:input.mime,expiresAt:Date.now()+60000};
+ const receiptDto={submissionId:submission,draftId:draft,attachmentId:attachment,slotId:input.slotId,bytes:10,mime:input.mime,revision:2};
+ let reservationResult:unknown=reservationDto,receiptResult:unknown=receiptDto;
+ const svc:AttachmentService={...f.service,async staffOutputPage(){throw Error('unexpected page');},async staffOutputCommand(){throw Error('unexpected command');},
+  async reserveOutput(verify,s,d,b){assert.deepEqual(await verify(),{principalId:principal,sessionId:session});assert.equal(s,submission);assert.equal(d,draft);assert.deepEqual(b,input);f.calls.push('staff-reserve');return reservationResult;},
+  async transferOutput(verify,s,d,r,req){assert.deepEqual(await verify(),{principalId:principal,sessionId:session});assert.equal(s,submission);assert.equal(d,draft);assert.equal(r,reservation);let length=0;for await(const chunk of req)length+=Buffer.byteLength(chunk);assert.equal(length,10);f.calls.push('staff-transfer');return receiptResult;}
+ };
+ for(const disabled of [f.service,{...svc,staffOutputPage:undefined},{...svc,transferOutput:undefined}]){
+  await withApp(config,disabled,f.provider,async request=>{
+   assert.equal((await capabilities(request)).staffOutputTransfers,false);
+   await status(await request(path,post(input)),503,'SERVICE_UNAVAILABLE');
+  });
+ }
+ assert.equal(f.calls.some(x=>x.startsWith('staff-')),false);
+ await withApp(config,svc,f.provider,async request=>{
+  assert.equal((await capabilities(request)).staffOutputTransfers,true);
+  await status(await request(path),405,'METHOD_NOT_ALLOWED');
+  await status(await request(path,post({...input,filename:'private.pdf'})),400,'INVALID_REQUEST');
+  await status(await request(path+'?x=1',post(input)),400,'INVALID_REQUEST');
+  await status(await request(path+'/'+reservation+'/transfer',post({})),400,'INVALID_REQUEST');
+  const reserved=await request(path,post(input));assert.equal(reserved.status,201);assert.deepEqual(await reserved.json(),reservationDto);
+  const binary:RequestInit={method:'POST',headers:{'content-type':'application/octet-stream','x-talaworks-draft-revision':'1'},body:new Uint8Array(10)};
+  const committed=await request(path+'/'+reservation+'/transfer',binary);assert.equal(committed.status,200);assert.deepEqual(await committed.json(),receiptDto);
+  reservationResult={...reservationDto,objectId:uid(10)};
+  await status(await request(path,post(input)),503,'SERVICE_UNAVAILABLE');
+  receiptResult={...receiptDto,generation:'private-generation'};
+  await status(await request(path+'/'+reservation+'/transfer',binary),503,'SERVICE_UNAVAILABLE');
+  receiptResult={...receiptDto,revision:3};
+  await status(await request(path+'/'+reservation+'/transfer',binary),503,'SERVICE_UNAVAILABLE');
+ });
+ assert.equal(f.calls.some(x=>x.startsWith('applicant-')),false);
 });
