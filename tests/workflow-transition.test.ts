@@ -22,3 +22,7 @@ test('terminal and cross-group receipts disclose only source state',()=>{
 test('scope, route, status and optional disposition count fail closed',()=>{
  for(const bad of [{...receipt,applicationId:id(99)},{...receipt,routeId:id(99)},{...receipt,stepState:'rejected'},{...receipt,visitState:'approved'},{...receipt,optionalClosed:-1},{...receipt,optionalClosed:1.5},{...receipt,optionalClosed:'2'}])assert.throws(()=>parseTransitionReceipt(bad,scope));
 });
+
+test('next step may be redacted for staff assigned only to the source step',()=>{
+ const redacted={...receipt,next:null};assert.deepEqual(parseTransitionReceipt(redacted,scope),redacted);
+});
