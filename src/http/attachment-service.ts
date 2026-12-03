@@ -1,3 +1,4 @@
+import {createOutputTransferRepository} from '../storage/output-transfer-repository.ts';
 import {createStaffOutputPageRepository} from '../storage/staff-output-page-repository.ts';
 import type {StaffPageRequest} from './staff-output-page.ts';
 import {createOutputManagementRepository,type OutputCommand} from '../storage/output-management-repository.ts';
@@ -21,6 +22,8 @@ export function reserveInput(b:Record<string,unknown>):ReserveInput{
 }
 function staffError(e:unknown){if(e instanceof ApiError)return e;const code=(e as {code?:string})?.code;return new ApiError(code==='42501'?403:code==='22023'?400:code==='40001'||code==='23505'?409:503,code==='42501'?'ACCESS_DENIED':code==='22023'?'INVALID_REQUEST':code==='40001'||code==='23505'?'REVISION_CONFLICT':'SERVICE_UNAVAILABLE');}
 export interface AttachmentService {
+ reserveOutput?(verify:()=>Promise<VerifiedActor>,submissionId:string,draftId:string,b:ReserveInput):Promise<unknown>;
+ transferOutput?(verify:()=>Promise<VerifiedActor>,submissionId:string,draftId:string,reservationId:string,req:IncomingMessage,res:ServerResponse):Promise<unknown>;
  staffOutputPage?(verify:()=>Promise<VerifiedActor>,request:StaffPageRequest):Promise<unknown>;
  staffOutputCommand?(verify:()=>Promise<VerifiedActor>,submissionId:string,caseRevision:number,command:OutputCommand):Promise<unknown>;
  outputManagement?(verify:()=>Promise<VerifiedActor>,submissionId:string,command?:OutputCommand):Promise<unknown>;
@@ -33,7 +36,7 @@ export interface AttachmentService {
  transfer(verify:()=>Promise<VerifiedActor>,submissionId:string,reservationId:string,req:IncomingMessage,res:ServerResponse):Promise<unknown>;
 }
 // Deliberate dependency injection; no default store, DB pool or production construction.
-export function createAttachmentService(pool:TransferPool,stores:ReadonlyMap<string,PrivateObjectStore>,enableFileLifecycle=false,manifest?:readonly RuntimeDestination[],outputOptions:{management:boolean;downloads:boolean;pages?:boolean;staffPages?:boolean}={management:false,downloads:false}):AttachmentService{
+export function createAttachmentService(pool:TransferPool,stores:ReadonlyMap<string,PrivateObjectStore>,enableFileLifecycle=false,manifest?:readonly RuntimeDestination[],outputOptions:{management:boolean;downloads:boolean;pages?:boolean;staffPages?:boolean;staffTransfers?:boolean}={management:false,downloads:false}):AttachmentService{
  if(!stores.size)throw new Error('ATTACHMENT_SERVICE_UNAVAILABLE');
  const configured=new Map(stores);
  if(manifest&&(manifest.length!==configured.size||new Set(manifest.map(x=>x.destinationId)).size!==manifest.length||manifest.some(x=>!configured.has(x.destinationId))))throw Error('ATTACHMENT_SERVICE_UNAVAILABLE');
@@ -41,7 +44,7 @@ export function createAttachmentService(pool:TransferPool,stores:ReadonlyMap<str
  for(const [id,store] of configured)if(store.destinationId!==id)throw new Error('ATTACHMENT_SERVICE_UNAVAILABLE');
  let active=0;const principals=new Set<string>();
  const lifecycle=enableFileLifecycle?createFileLifecycle(pool,[...configured.keys()],pinnedManifest):undefined;
- if((outputOptions.management||outputOptions.downloads||outputOptions.pages||outputOptions.staffPages)&&!pinnedManifest?.length)throw Error('OUTPUT_RUNTIME_UNAVAILABLE');
+ if((outputOptions.management||outputOptions.downloads||outputOptions.pages||outputOptions.staffPages||outputOptions.staffTransfers)&&!pinnedManifest?.length)throw Error('OUTPUT_RUNTIME_UNAVAILABLE');
  async function download(verify:()=>Promise<VerifiedActor>,submissionId:string,attachmentId:string,res:ServerResponse,output:boolean,viaPage=false){
    const actor=await verify();
    if(active>=2||principals.has(actor.principalId))throw new ApiError(429,'TRY_AGAIN_LATER');
@@ -59,7 +62,37 @@ export function createAttachmentService(pool:TransferPool,stores:ReadonlyMap<str
    finally{clearTimeout(timer);res.off('close',onClose);active--;principals.delete(actor.principalId);}
  }
 
+ async function transfer(verify:()=>Promise<VerifiedActor>,submissionId:string,reservationId:string,req:IncomingMessage,res:ServerResponse,draftId?:string){
+   const length=req.headers['content-length'],rev=req.headers['x-talaworks-draft-revision'];
+   if(req.headers['content-type']!=='application/octet-stream'||req.headers['transfer-encoding']||req.headers['content-encoding']||typeof length!=='string'||!/^\d{1,8}$/.test(length)||!integer(Number(length),1,MAX_STAGED_BYTES)||typeof rev!=='string'||!/^\d{1,10}$/.test(rev)||!integer(Number(rev),1,2147483646))throw new ApiError(400,'INVALID_REQUEST');
+   const actor=await verify();
+   if(active>=2||principals.has(actor.principalId))throw new ApiError(429,'TRY_AGAIN_LATER');
+   active++;principals.add(actor.principalId);
+   const controller=new AbortController();
+   const timer=setTimeout(()=>{controller.abort();req.destroy();},45000);
+   const onClose=()=>{if(!res.writableEnded)controller.abort();};
+   res.once('close',onClose);
+   try{
+    const bytes=Buffer.alloc(Number(length));let read=0;
+    for await(const chunk of req){
+     const b=Buffer.isBuffer(chunk)?chunk:Buffer.from(chunk);
+     if(controller.signal.aborted||b.length>bytes.length-read){req.destroy();throw new ApiError(413,'REQUEST_TOO_LARGE');}
+     bytes.set(b,read);read+=b.length;
+    }
+    if(read!==bytes.length||controller.signal.aborted)throw new ApiError(400,'INVALID_REQUEST');
+    const bound=async()=>{const current=await verify();if(current.principalId!==actor.principalId||current.sessionId!==actor.sessionId)throw new ApiError(401,'SIGN_IN_REQUIRED');return current;};
+    const input={reservationId,expectedRevision:Number(rev),bytes};
+    return draftId===undefined?await transferAttachment(input,createTransferRepository(pool,bound,submissionId,pinnedManifest),id=>configured.get(id),controller.signal):await transferAttachment(input,createOutputTransferRepository(pool,bound,submissionId,draftId,pinnedManifest!),id=>configured.get(id),controller.signal);
+   }catch(e){if(e instanceof ApiError)throw e;throw new ApiError(409,'ATTACHMENT_TRANSFER_UNCONFIRMED');}
+   finally{clearTimeout(timer);res.off('close',onClose);principals.delete(actor.principalId);active--;}
+  }
  return {
+  ...(outputOptions.staffPages&&outputOptions.staffTransfers?{
+   reserveOutput:async(verify:()=>Promise<VerifiedActor>,submissionId:string,draftId:string,b:ReserveInput)=>{
+    try{return await createOutputTransferRepository(pool,verify,submissionId,draftId,pinnedManifest!).reserve(b);}catch(e){throw staffError(e);}
+   },
+   transferOutput:(verify:()=>Promise<VerifiedActor>,submissionId:string,draftId:string,reservationId:string,req:IncomingMessage,res:ServerResponse)=>transfer(verify,submissionId,reservationId,req,res,draftId)
+  }:{}),
   ...(lifecycle?{fileLifecycle:async(verify:()=>Promise<VerifiedActor>,call:FileLifecycleCall)=>{
    try{return await lifecycle(verify,call);}catch(e){if(e instanceof ApiError)throw e;const code=(e as {code?:string})?.code;throw new ApiError(code==='42501'?403:code==='22023'?400:code==='40001'||code==='23505'?409:503,code==='42501'?'ACCESS_DENIED':code==='22023'?'INVALID_REQUEST':code==='40001'||code==='23505'?'REVISION_CONFLICT':'SERVICE_UNAVAILABLE');}
   }}:{}),
@@ -88,28 +121,6 @@ export function createAttachmentService(pool:TransferPool,stores:ReadonlyMap<str
    try{return await createTransferRepository(pool,verify,submissionId,pinnedManifest).reserve(b);}
    catch(e){if(e instanceof ApiError)throw e;throw new ApiError(409,'ATTACHMENT_RESERVATION_UNCONFIRMED');}
   },
-  async transfer(verify,submissionId,reservationId,req,res){
-   const length=req.headers['content-length'],rev=req.headers['x-talaworks-draft-revision'];
-   if(req.headers['content-type']!=='application/octet-stream'||req.headers['transfer-encoding']||req.headers['content-encoding']||typeof length!=='string'||!/^\d{1,8}$/.test(length)||!integer(Number(length),1,MAX_STAGED_BYTES)||typeof rev!=='string'||!/^\d{1,10}$/.test(rev)||!integer(Number(rev),1,2147483646))throw new ApiError(400,'INVALID_REQUEST');
-   const actor=await verify();
-   if(active>=2||principals.has(actor.principalId))throw new ApiError(429,'TRY_AGAIN_LATER');
-   active++;principals.add(actor.principalId);
-   const controller=new AbortController();
-   const timer=setTimeout(()=>{controller.abort();req.destroy();},45000);
-   const onClose=()=>{if(!res.writableEnded)controller.abort();};
-   res.once('close',onClose);
-   try{
-    const bytes=Buffer.alloc(Number(length));let read=0;
-    for await(const chunk of req){
-     const b=Buffer.isBuffer(chunk)?chunk:Buffer.from(chunk);
-     if(controller.signal.aborted||b.length>bytes.length-read){req.destroy();throw new ApiError(413,'REQUEST_TOO_LARGE');}
-     bytes.set(b,read);read+=b.length;
-    }
-    if(read!==bytes.length||controller.signal.aborted)throw new ApiError(400,'INVALID_REQUEST');
-    const bound=async()=>{const current=await verify();if(current.principalId!==actor.principalId||current.sessionId!==actor.sessionId)throw new ApiError(401,'SIGN_IN_REQUIRED');return current;};
-    return await transferAttachment({reservationId,expectedRevision:Number(rev),bytes},createTransferRepository(pool,bound,submissionId,pinnedManifest),id=>configured.get(id),controller.signal);
-   }catch(e){if(e instanceof ApiError)throw e;throw new ApiError(409,'ATTACHMENT_TRANSFER_UNCONFIRMED');}
-   finally{clearTimeout(timer);res.off('close',onClose);principals.delete(actor.principalId);active--;}
-  }
+  transfer:(verify,submissionId,reservationId,req,res)=>transfer(verify,submissionId,reservationId,req,res)
  };
 }
