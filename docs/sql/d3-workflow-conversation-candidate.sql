@@ -17,7 +17,12 @@ alter table tw_identity.workflow_chat_entries add column entry_sequence bigint n
  add foreign key(visit_id,step_instance_id) references tw_identity.workflow_step_instances(visit_id,id),
  add constraint workflow_chat_author_shape check(
  (kind='message' and author_kind is not null and author_kind in ('applicant','staff') and message_key is not null and sender_id is not null)
- or (kind<>'message' and author_kind is null and message_key is null and sender_id is null));
+ or (kind<>'message' and author_kind is null and message_key is null and sender_id is null)),
+ add constraint workflow_chat_status_shape check(
+ (kind in ('message','submission_requested','submission_received','submission_accepted') and official_status is null)
+ or (kind='status_changed' and official_status is not null and official_status in ('awaiting_submission','in_review','approved','rejected'))
+ or (kind='step_changed' and official_status is not null and official_status='completed')
+ or (kind='group_changed' and official_status is not null and official_status='transferred'));
 create index workflow_journey_applicant_page on tw_identity.workflow_applications(org_id,applicant_id,id);
 create index workflow_staff_visit_page on tw_identity.workflow_visits(org_id,group_id,id);
 create index workflow_units_step_page on tw_identity.workflow_submission_units(visit_id,step_instance_id,id);
