@@ -1,7 +1,7 @@
 -- Disposable synthetic released metadata, not provider or production evidence.
 begin;
 do $$begin
- if exists(select 1 from pg_catalog.pg_roles where rolname in ('anon','authenticated','tw_attachment_service','tw_attachment_cleanup') and (has_function_privilege(rolname,'tw_identity.released_output_page(uuid,uuid,integer)','EXECUTE') or has_function_privilege(rolname,'tw_identity.staff_output_readiness(uuid)','EXECUTE'))) then raise exception 'Private output page exposed';end if;
+ if exists(select 1 from pg_catalog.pg_roles where rolname in ('anon','authenticated','tw_attachment_service','tw_attachment_cleanup') and (has_function_privilege(rolname,'tw_identity.released_output_page(uuid,uuid,integer)','EXECUTE') or has_function_privilege(rolname,'tw_identity.staff_output_readiness(uuid)','EXECUTE') or has_function_privilege(rolname,'tw_identity.staff_output_page(uuid,integer,integer,uuid,integer)','EXECUTE'))) then raise exception 'Private output page exposed';end if;
 end $$;
 insert into auth.users(id,email,email_confirmed_at)
 select ('00000000-0000-4000-8000-'||lpad(i::text,12,'0'))::uuid,'data'||i||'@example.invalid',now() from generate_series(1,4) i;
@@ -37,8 +37,8 @@ insert into tw_identity.organizations(id,name,owner_id) values ('20000000-0000-4
 insert into tw_identity.memberships(org_id,principal_id) values ('20000000-0000-4000-8000-000000000002','00000000-0000-4000-8000-000000000004');
 insert into tw_identity.approval_output_drafts(id,submission_id,author_id,case_revision)
 values('a0000000-0000-4000-8000-000000000001','80000000-0000-4000-8000-000000000001','00000000-0000-4000-8000-000000000001',1);
-insert into tw_identity.approval_output_reservations(draft_id,destination_id,slot_id,request_key,expected_bytes,expected_mime,expected_sha256,expires_at,attempt_id,claim_revision,generation,committed_at,attachment_id)
-select 'a0000000-0000-4000-8000-000000000001','60000000-0000-4000-8000-000000000001','70000000-0000-4000-8000-000000000001',gen_random_uuid(),10,'application/pdf',repeat('a',64),now()+interval '5 minutes',gen_random_uuid(),1,'fixture-generation',now(),('b0000000-0000-4000-8000-'||lpad(i::text,12,'0'))::uuid from generate_series(1,102) i;
+insert into tw_identity.approval_output_reservations(id,draft_id,destination_id,slot_id,request_key,expected_bytes,expected_mime,expected_sha256,expires_at,attempt_id,claim_revision,generation,committed_at,attachment_id)
+select ('c0000000-0000-4000-8000-'||lpad(i::text,12,'0'))::uuid,'a0000000-0000-4000-8000-000000000001','60000000-0000-4000-8000-000000000001','70000000-0000-4000-8000-000000000001',gen_random_uuid(),10,'application/pdf',repeat('a',64),now()+interval '5 minutes',gen_random_uuid(),1,'fixture-generation',now(),('b0000000-0000-4000-8000-'||lpad(i::text,12,'0'))::uuid from generate_series(1,102) i;
 insert into tw_identity.data_case_workflow(submission_id,state) values ('80000000-0000-4000-8000-000000000001','in_review');
 select set_config('request.jwt.claims','{"sub":"00000000-0000-4000-8000-000000000002","session_id":"10000000-0000-4000-8000-000000000002"}',true);
 do $$begin
@@ -48,6 +48,7 @@ end $$;
 do $$
 declare s uuid:='80000000-0000-4000-8000-000000000001';p jsonb; tail_id uuid:='b0000000-0000-4000-8000-000000000102';
 begin
+ begin perform tw_identity.staff_output_page(s,1,1,null,100);raise exception 'Applicant accessed staff page';exception when insufficient_privilege then null;end;
  begin perform tw_identity.staff_output_readiness(s);raise exception 'Applicant accessed staff readiness';exception when insufficient_privilege then null;end;
  perform set_config('request.jwt.claims','{"sub":"00000000-0000-4000-8000-000000000001","session_id":"10000000-0000-4000-8000-000000000001"}',true);
  p:=tw_identity.staff_output_readiness(s);
@@ -55,6 +56,12 @@ begin
  update tw_identity.approval_output_reservations set cleanup_key=gen_random_uuid(),cleanup_requested_at=now() where attachment_id=tail_id;
  p:=tw_identity.staff_output_readiness(s);
  if p->>'blockingCount' is distinct from '1' or p->'slotCounts'->0->>'committedCount' is distinct from '101' or p->>'outputRequirementsMet' is distinct from 'false' then raise exception 'Unresolved output beyond first page ignored';end if;
+ p:=tw_identity.staff_output_page(s,1,1,null,100);
+ if jsonb_array_length(p->'items')<>100 or p->>'nextCursor' is distinct from 'c0000000-0000-4000-8000-000000000100' or p->'summary'->>'blockingCount' is distinct from '1' or (p->'allowedCommands') ? 'approve_release' then raise exception 'Staff page ignored whole-set blocker';end if;
+ p:=tw_identity.staff_output_page(s,1,1,(p->>'nextCursor')::uuid,100);
+ if jsonb_array_length(p->'items')<>2 or p->>'nextCursor' is not null or p->'items'->1->>'status' is distinct from 'removal_pending' then raise exception 'Staff tail page mismatch';end if;
+ begin perform tw_identity.staff_output_page(s,2,1,null,100);raise exception 'Stale case revision accepted';exception when serialization_failure then null;end;
+ begin perform tw_identity.staff_output_page(s,1,2,null,100);raise exception 'Stale output revision accepted';exception when serialization_failure then null;end;
  update tw_identity.approval_output_reservations set cleanup_key=null,cleanup_requested_at=null where attachment_id=tail_id;
  perform set_config('request.jwt.claims','{"sub":"00000000-0000-4000-8000-000000000002","session_id":"10000000-0000-4000-8000-000000000002"}',true);
 end $$;
@@ -88,6 +95,7 @@ begin
  if p->>'released' is distinct from 'true' or p->>'canReviewRelease' is distinct from 'false' then raise exception 'Released staff readiness permitted review';end if;
  if jsonb_array_length(tw_identity.released_output_page(s,null,100)->'items')<>100 then raise exception 'Scoped staff denied';end if;
  delete from tw_identity.group_grants where principal_id='00000000-0000-4000-8000-000000000003';
+ begin perform tw_identity.staff_output_page(s,2,1,null,100);raise exception 'Revoked staff page accepted';exception when insufficient_privilege then null;end;
  begin perform tw_identity.released_output_page(s,c,100);raise exception 'Revoked staff accepted';exception when insufficient_privilege then null;end;
  perform set_config('request.jwt.claims','{"sub":"00000000-0000-4000-8000-000000000004","session_id":"10000000-0000-4000-8000-000000000004"}',true);
  begin perform tw_identity.released_output_page(s,c,100);raise exception 'Other tenant accepted';exception when insufficient_privilege then null;end;
