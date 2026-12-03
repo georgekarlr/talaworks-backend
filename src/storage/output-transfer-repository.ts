@@ -12,7 +12,7 @@ const id=(x:unknown):x is string=>typeof x==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}
 const integer=(x:unknown,min:number,max:number):x is number=>typeof x==='number'&&Number.isSafeInteger(x)&&x>=min&&x<=max;
 const generationValid=(x:unknown):x is string=>typeof x==='string'&&/^[A-Za-z0-9._-]{1,512}$/.test(x);
 const fail=():never=>{throw Error('OUTPUT_TRANSFER_UNAVAILABLE');};
-// Internal candidate only. No HTTP registration or database service grants.
+// Restricted wrapper candidate; no live migration or HTTP registration in this increment.
 // One repository instance per transfer attempt. A new attempt must be authorized
 // by the database, not automatically retried after an uncertain write.
 export function createOutputTransferRepository(pool:TransferPool,verify:()=>Promise<VerifiedActor>,submissionId:string,draftId:string,manifest:readonly RuntimeDestination[]):OutputTransferRepository{
@@ -39,7 +39,7 @@ export function createOutputTransferRepository(pool:TransferPool,verify:()=>Prom
    if(!b||!integer(b.expectedRevision,1,2147483646)||!id(b.slotId)||!id(b.idempotencyKey)||!integer(b.bytes,1,MAX_STAGED_BYTES)||!isAttachmentMime(b.mime)||typeof b.sha256!=='string'||!/^[a-f0-9]{64}$/.test(b.sha256)||Object.keys(b).sort().join(',')!=='bytes,expectedRevision,idempotencyKey,mime,sha256,slotId')return fail();
    const input={...b};
    return tx(true,async c=>{
-    const v=await row(c,'SELECT tw_identity.reserve_output_attachment($1::uuid,$2::integer,$3::uuid,$4::uuid,$5::bigint,$6::text,$7::text) AS value',[draftId,input.expectedRevision,input.slotId,input.idempotencyKey,input.bytes,input.mime,input.sha256]);
+    const v=await row(c,'SELECT tw_identity.service_reserve_output_attachment($1::uuid,$2::uuid,$3::integer,$4::uuid,$5::uuid,$6::bigint,$7::text,$8::text) AS value',[submissionId,draftId,input.expectedRevision,input.slotId,input.idempotencyKey,input.bytes,input.mime,input.sha256]);
     if(!id(v.reservationId)||v.submissionId!==submissionId||v.draftId!==draftId||v.slotId!==input.slotId||v.bytes!==input.bytes||v.mime!==input.mime||!integer(v.expiresAt,1,Number.MAX_SAFE_INTEGER)||Object.keys(v).sort().join(',')!=='bytes,draftId,expiresAt,mime,reservationId,slotId,submissionId')return fail();
     return {reservationId:v.reservationId,submissionId,draftId,slotId:input.slotId,bytes:input.bytes,mime:input.mime,expiresAt:v.expiresAt};
    });
@@ -48,7 +48,7 @@ export function createOutputTransferRepository(pool:TransferPool,verify:()=>Prom
    if(!id(res)||!integer(rev,1,2147483646)||claimStarted)return fail();
    claimStarted=true;
    const result=await tx(true,async c=>{
-    const v=await row(c,'SELECT tw_identity.claim_output_attachment($1::uuid,$2::uuid,$3::integer) AS value',[draftId,res,rev]);
+    const v=await row(c,'SELECT tw_identity.service_claim_output_attachment($1::uuid,$2::uuid,$3::uuid,$4::integer) AS value',[submissionId,draftId,res,rev]);
     const p=claimProjection(v,res,rev);
     if(v.submissionId!==submissionId||v.draftId!==draftId||!id(v.slotId)||!bound.some(x=>x.destinationId===p.destinationId))return fail();
     Object.freeze(p.allowedMimeTypes);Object.freeze(p);
@@ -63,7 +63,7 @@ export function createOutputTransferRepository(pool:TransferPool,verify:()=>Prom
    // Pin the first known generation even if recording its marker is uncertain.
    const generation=ref.generation;storedGeneration=generation;recording=true;
    try{
-    await tx(false,async c=>{await c.query('SELECT tw_identity.record_output_stored($1::uuid,$2::uuid,$3::uuid,$4::text)',[p.reservationId,p.attemptId,p.objectId,generation]);});
+    await tx(false,async c=>{await c.query('SELECT tw_identity.service_record_output_stored($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::uuid,$6::text)',[submissionId,draftId,p.reservationId,p.attemptId,p.objectId,generation]);});
     markerConfirmed=true;
    }finally{recording=false;}
   },
@@ -72,7 +72,7 @@ export function createOutputTransferRepository(pool:TransferPool,verify:()=>Prom
    const generation=ref.generation;commitStarted=true;
    const expectedSlot=claimed.slotId;
    return tx(true,async c=>{
-    const v=await row(c,'SELECT tw_identity.commit_verified_output($1::uuid,$2::uuid,$3::uuid,$4::integer,$5::uuid,$6::text,$7::bigint,$8::text,$9::text) AS value',[draftId,p.reservationId,p.attemptId,p.draftRevision,p.objectId,generation,p.expectedBytes,p.expectedSha256,p.expectedMime]);
+    const v=await row(c,'SELECT tw_identity.service_commit_verified_output($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::integer,$6::uuid,$7::text,$8::bigint,$9::text,$10::text) AS value',[submissionId,draftId,p.reservationId,p.attemptId,p.draftRevision,p.objectId,generation,p.expectedBytes,p.expectedSha256,p.expectedMime]);
     const result=receipt(v,submissionId,p.draftRevision);
     if(v.draftId!==draftId||result.slotId!==expectedSlot||result.bytes!==p.expectedBytes||result.mime!==p.expectedMime)return fail();
     return {...result,draftId};
