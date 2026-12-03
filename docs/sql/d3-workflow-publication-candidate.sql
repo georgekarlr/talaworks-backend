@@ -200,7 +200,9 @@ begin
  select * into r from tw_identity.workflow_routes where org_id=p_org and group_id=p_source and version=p_version and step_id=p_step and id=p_route and kind='next_group' and target_group_id=p_target;
  if not found or not exists(select 1 from tw_identity.workflow_versions where org_id=p_org and group_id=p_source and version=p_version and sealed_at is not null) then raise exception 'Route unavailable' using errcode='42501';end if;
  select * into prior from tw_identity.workflow_route_acceptances where org_id=p_org and group_id=p_source and version=p_version and step_id=p_step and route_id=p_route;
- if not found then
+ if found then
+  if prior.accepted_by is distinct from a then raise exception 'Route requires a new publication after ownership change' using errcode='40001';end if;
+ else
   if g.revision is distinct from p_revision or g.revision>=2147483647 then raise exception 'Revision conflict' using errcode='40001';end if;
   insert into tw_identity.workflow_route_acceptances(org_id,group_id,version,step_id,route_id,target_group_id,target_version,target_step_id,accepted_by)
   values(p_org,p_source,p_version,p_step,p_route,r.target_group_id,r.target_version,r.target_step_id,a);
@@ -214,7 +216,8 @@ create function tw_identity.workflow_route_is_accepted(p_org uuid,p_source uuid,
  join tw_identity.groups g on g.org_id=r.org_id and g.id=r.target_group_id
  where r.org_id=p_org and r.group_id=p_source and r.version=p_version and r.step_id=p_step and r.id=p_route and r.kind='next_group'
  and (x.target_group_id,x.target_version,x.target_step_id)=(r.target_group_id,r.target_version,r.target_step_id)
- and g.owner_id=x.accepted_by and g.status<>'archived')
+ and g.owner_id=x.accepted_by and g.status<>'archived' and tw_identity.member_of(g.org_id,x.accepted_by)
+ and exists(select 1 from tw_identity.group_grants gg where gg.org_id=g.org_id and gg.group_id=g.id and gg.principal_id=x.accepted_by and gg.preset='Owner'))
 $$;
 revoke all on function tw_identity.workflow_exact_keys(jsonb,text[]),tw_identity.workflow_uuid(jsonb),tw_identity.workflow_text(jsonb,integer,boolean),tw_identity.workflow_integer(jsonb,numeric,numeric),tw_identity.workflow_validate_form(jsonb),tw_identity.workflow_guard_version(),tw_identity.workflow_guard_definition_insert(),tw_identity.workflow_guard_visit_version(),tw_identity.workflow_publication_receipt(tw_identity.workflow_versions),tw_identity.workflow_publish(uuid,uuid,integer,uuid,jsonb,boolean),tw_identity.workflow_accept_route(uuid,uuid,integer,uuid,uuid,uuid,integer,boolean),tw_identity.workflow_route_is_accepted(uuid,uuid,integer,uuid,uuid) from public,anon,authenticated,tw_attachment_service,tw_attachment_cleanup;
 commit;
