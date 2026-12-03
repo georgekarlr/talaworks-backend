@@ -87,6 +87,7 @@ sql_sequence=(
   docs/sql/d2-released-output-page-candidate.sql
   docs/sql/d2-released-output-page-service-candidate.sql
   docs/sql/d2-staff-output-readiness-candidate.sql
+  docs/sql/d2-staff-output-page-candidate.sql
   tests/sql/released-output-page-regression.sql
   docs/sql/d2-attachment-readiness-candidate.sql
   docs/sql/d2-draft-attachment-page-candidate.sql
