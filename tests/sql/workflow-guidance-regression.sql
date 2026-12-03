@@ -18,9 +18,10 @@ declare org uuid:='20000000-0000-4000-8000-000000000001';g uuid:=gen_random_uuid
  form jsonb;file_form jsonb;definition jsonb;guidance jsonb;p jsonb;q jsonb;
  journey uuid;visit uuid;step_instance uuid;unit_id uuid;vr integer;sr integer;role_name text;
 begin
- if exists(select 1 from tw_identity.data_intake_gate where workflow_guidance_enabled) then raise exception 'Guidance gate enabled';end if;
+ if exists(select 1 from tw_identity.data_intake_gate where workflow_guidance_enabled or workflow_outcome_directions_enabled) then raise exception 'Guidance gate enabled';end if;
  foreach role_name in array array['anon','authenticated','tw_attachment_service','tw_attachment_cleanup'] loop
-  if has_function_privilege(role_name,'tw_identity.workflow_publish(uuid,uuid,integer,uuid,jsonb,boolean,jsonb)','EXECUTE')
+  if has_function_privilege(role_name,'tw_identity.workflow_transition(uuid,uuid,uuid,uuid,uuid,uuid,integer,integer,uuid,boolean,text,text)','EXECUTE')
+   or has_function_privilege(role_name,'tw_identity.workflow_publish(uuid,uuid,integer,uuid,jsonb,boolean,jsonb)','EXECUTE')
    or has_function_privilege(role_name,'tw_identity.workflow_group_guide(uuid,uuid,integer)','EXECUTE')
    or has_function_privilege(role_name,'tw_identity.workflow_available_routes(uuid,uuid,uuid,uuid,uuid)','EXECUTE')
    or has_function_privilege(role_name,'tw_identity.workflow_transition(uuid,uuid,uuid,uuid,uuid,uuid,integer,integer,uuid,boolean)','EXECUTE')
@@ -87,9 +88,19 @@ begin
  begin perform tw_identity.workflow_available_routes(org,g,journey,visit,step_instance);raise exception 'Disabled guided preview';exception when insufficient_privilege then null;end;
  begin perform tw_identity.workflow_transition(org,g,journey,visit,step_instance,r1,vr,sr,transition_key,false);raise exception 'Disabled condition bypass';exception when insufficient_privilege then null;end;
  update tw_identity.data_intake_gate set workflow_guidance_enabled=true where singleton;
- p:=tw_identity.workflow_transition(org,g,journey,visit,step_instance,r1,vr,sr,transition_key,false);
+ begin perform tw_identity.workflow_transition(org,g,journey,visit,step_instance,r1,vr,sr,transition_key,false,'default',null);raise exception 'Disabled directions accepted';exception when insufficient_privilege then null;end;
+ update tw_identity.data_intake_gate set workflow_outcome_directions_enabled=true,workflow_history_enabled=true,workflow_chat_enabled=true where singleton;
+ begin perform tw_identity.workflow_transition(org,g,journey,visit,step_instance,r1,vr,sr,transition_key,false,'custom','   ');raise exception 'Blank custom directions accepted';exception when invalid_parameter_value then null;end;
+ begin perform tw_identity.workflow_transition(org,g,journey,visit,step_instance,r1,vr,sr,transition_key,false,'none','Unexpected');raise exception 'Invalid direction mode accepted';exception when invalid_parameter_value then null;end;
+ begin perform tw_identity.workflow_transition(org,g,journey,visit,step_instance,r2,vr,sr,transition_key,false,'custom','Bypass');raise exception 'Directions bypassed condition';exception when insufficient_privilege then null;end;
+ if exists(select 1 from tw_identity.workflow_chat_entries where visit_id=visit and outcome_directions is not null) then raise exception 'Failed transition published directions';end if;
+ p:=tw_identity.workflow_transition(org,g,journey,visit,step_instance,r1,vr,sr,transition_key,false,'default',null);
+ if not exists(select 1 from tw_identity.workflow_transition_receipts t join tw_identity.workflow_chat_entries e on (e.visit_id,e.step_instance_id,e.id)=(t.visit_id,t.step_instance_id,t.outcome_event_id) where t.visit_id=visit and t.request_key=transition_key and t.direction_mode='default' and e.kind='step_changed' and e.outcome_directions='Prepare for assessment') then raise exception 'Default directions not linked to source event';end if;
+ begin perform tw_identity.workflow_transition(org,g,journey,visit,step_instance,r1,vr,sr,transition_key,false,'custom','Changed');raise exception 'Changed direction replay accepted';exception when serialization_failure then null;end;
+ begin perform tw_identity.workflow_transition(org,g,journey,visit,step_instance,r1,vr,sr,transition_key,false);raise exception 'Legacy replay dropped directions';exception when serialization_failure then null;end;
+
  if p->>'outcome' is distinct from 'next_step' or not exists(select 1 from tw_identity.workflow_step_instances where id=(p#>>'{next,stepInstanceId}')::uuid and step_id=s2) then raise exception 'Wrong conditional destination';end if;
- if tw_identity.workflow_transition(org,g,journey,visit,step_instance,r1,vr,sr,transition_key,false) is distinct from p then raise exception 'Conditional transition replay changed';end if;
+ if tw_identity.workflow_transition(org,g,journey,visit,step_instance,r1,vr,sr,transition_key,false,'default',null) is distinct from p then raise exception 'Conditional transition replay changed';end if;
  step_instance:=(p#>>'{next,stepInstanceId}')::uuid;unit_id:=(p#>>'{next,submissionId}')::uuid;
  perform set_config('request.jwt.claims',jsonb_build_object('sub',applicant,'session_id','10000000-0000-4000-8000-000000000002')::text,true);
  p:=tw_identity.workflow_save_submission(org,g,journey,visit,step_instance,unit_id,(p->>'visitRevision')::integer,1,jsonb_build_object(field_id::text,opt2),true);
@@ -99,7 +110,13 @@ begin
  q:=tw_identity.workflow_available_routes(org,g,journey,visit,step_instance);
  if jsonb_array_length(q->'routes')<>1 or q#>>'{routes,0,routeId}' is distinct from r4::text then raise exception 'Second-step condition incorrect';end if;
  begin perform tw_identity.workflow_transition(org,g,journey,visit,step_instance,r3,vr,sr,gen_random_uuid(),false);raise exception 'Conditional approval bypass';exception when insufficient_privilege then null;end;
- p:=tw_identity.workflow_transition(org,g,journey,visit,step_instance,r4,vr,sr,gen_random_uuid(),false);
+ p:=tw_identity.workflow_transition(org,g,journey,visit,step_instance,r4,vr,sr,gen_random_uuid(),false,'custom','Please review the decision instructions.');
  if p->>'visitState' is distinct from 'rejected' then raise exception 'Second-step outcome mismatch';end if;
+ perform set_config('request.jwt.claims',jsonb_build_object('sub',applicant,'session_id','10000000-0000-4000-8000-000000000002')::text,true);
+ q:=tw_identity.workflow_chat_page(org,g,journey,visit,'applicant',null,50);
+ if q->>'canSend' is distinct from 'false' or q#>>'{items,0,directions}' is distinct from 'Please review the decision instructions.'
+ or (select count(*) from jsonb_array_elements(q->'items') x where x.value->>'directions'='Prepare for assessment')<>1
+ then raise exception 'Historical outcome directions unavailable or duplicated';end if;
+ begin update tw_identity.workflow_chat_entries set outcome_directions='Changed' where visit_id=visit and outcome_directions is not null;raise exception 'Published directions changed';exception when insufficient_privilege then null;end;
 end $$;
 rollback;
