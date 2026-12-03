@@ -37,8 +37,11 @@ export async function boundedJson(r:Response){
  }finally{await reader.cancel().catch(()=>{});reader.releaseLock();}
 }
 // Internal server-only access shared by the multipart candidate; never pass to a browser.
-export function createB2Access(config:B2Config,http:Fetch,cleanup:boolean,requireList=false){
+export function createB2Access(config:B2Config,http:Fetch,cleanup:boolean,requireList=false,multipartCleanup=false){
  const {destinationId,bucketId,keyId,applicationKey,prefix,expectedAccountId}=config;
+ if(multipartCleanup&&!cleanup)return fail();
+ const required=multipartCleanup?['listFiles','deleteFiles','listBuckets','writeFiles']:cleanup?['listFiles','deleteFiles','listBuckets']:['readFiles','writeFiles','listBuckets',...(requireList?['listFiles']:[])];
+ const permitted=[...required,'listAllBucketNames',...(!cleanup&&!requireList?['listFiles']:[])];
  if((expectedAccountId!==undefined&&!opaque.test(expectedAccountId))||!uuid.test(destinationId)||!opaque.test(bucketId)||!opaque.test(keyId)||!token(applicationKey)||!/^[a-z0-9-]{1,40}\/$/.test(prefix))fail();
  const objectName=(id:string)=>{if(!uuid.test(id))return fail();return prefix+destinationId+'/'+id;};
  async function request(url:string,init:RequestInit,signal:AbortSignal){
@@ -50,8 +53,7 @@ export function createB2Access(config:B2Config,http:Fetch,cleanup:boolean,requir
   const a=data?.apiInfo?.storageApi,allowed=a?.allowed;
   if(!token(data?.authorizationToken)||!opaqueString(data?.accountId)||(expectedAccountId!==undefined&&data.accountId!==expectedAccountId)||!Array.isArray(allowed?.buckets)||allowed.buckets.length!==1||allowed.buckets[0]?.id!==bucketId||
    allowed.namePrefix!==prefix+destinationId+'/'||!Array.isArray(allowed.capabilities)||
-   !(cleanup?['listFiles','deleteFiles','listBuckets']:['readFiles','writeFiles','listBuckets']).every(x=>allowed.capabilities.includes(x))||
-   (requireList&&!allowed.capabilities.includes('listFiles'))||allowed.capabilities.some((x:unknown)=>typeof x!=='string'||!(cleanup?['listFiles','deleteFiles','listBuckets','listAllBucketNames']:['readFiles','writeFiles','listBuckets','listFiles','listAllBucketNames']).includes(x))||new Set(allowed.capabilities).size!==allowed.capabilities.length)return fail();
+   !required.every(x=>allowed.capabilities.includes(x))||allowed.capabilities.some((x:unknown)=>typeof x!=='string'||!permitted.includes(x))||new Set(allowed.capabilities).size!==allowed.capabilities.length)return fail();
   const api=origin(a.apiUrl,'api'),download=origin(a.downloadUrl,'download'),auth=data.authorizationToken;
   // Read actual bucket privacy, do not infer it from app-key scope.
   const buckets=await boundedJson(await request(api+'/b2api/v4/b2_list_buckets',{method:'POST',headers:{Authorization:auth,'Content-Type':'application/json'},body:JSON.stringify({accountId:data.accountId,bucketId})},signal));
