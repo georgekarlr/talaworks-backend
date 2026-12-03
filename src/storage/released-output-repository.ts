@@ -10,7 +10,7 @@ export type ReleasedOutput={attachmentId:string;slotId:string;label:string;bytes
 export function parseReleasedOutputs(value:unknown,submissionId:string){
  if(!value||typeof value!=='object'||Array.isArray(value))return fail();
  const p=value as Record<string,unknown>;
- if(Object.keys(p).sort().join(',')!=='items,submissionId'||p.submissionId!==submissionId||!Array.isArray(p.items)||p.items.length>15)return fail();
+ if(Object.keys(p).sort().join(',')!=='items,submissionId'||p.submissionId!==submissionId||!Array.isArray(p.items))return fail();
  const seen=new Set<string>();
  const items:ReleasedOutput[]=p.items.map(v=>{
   if(!v||typeof v!=='object'||Array.isArray(v)||Object.keys(v).sort().join(',')!=='attachmentId,available,bytes,label,mime,slotId'||!id(v.attachmentId)||seen.has(v.attachmentId)||!id(v.slotId)||typeof v.label!=='string'||v.label.trim().length===0||v.label.length>120||typeof v.bytes!=='number'||!Number.isSafeInteger(v.bytes)||v.bytes<1||v.bytes>10485760||!isAttachmentMime(v.mime)||typeof v.available!=='boolean')return fail();
