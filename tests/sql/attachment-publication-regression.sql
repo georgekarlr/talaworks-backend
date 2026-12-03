@@ -25,7 +25,7 @@ do $$
 declare org uuid:='20000000-0000-4000-8000-000000000001'; grp uuid:='30000000-0000-4000-8000-000000000001'; r jsonb;
  owner_claim text:='{"sub":"00000000-0000-4000-8000-000000000001","session_id":"10000000-0000-4000-8000-000000000001"}';
  manager_claim text:='{"sub":"00000000-0000-4000-8000-000000000003","session_id":"10000000-0000-4000-8000-000000000003"}';
- plan jsonb:='{"confirm":true,"mode":"talaworks_managed","destinationId":"60000000-0000-4000-8000-000000000001","slots":[{"slotId":"70000000-0000-4000-8000-000000000001","label":"Supporting document","minFiles":1,"maxFiles":5,"maxBytes":null,"allowedMimeTypes":["application/pdf","image/webp","application/vnd.openxmlformats-officedocument.wordprocessingml.document","text/plain"]}]}';
+ plan jsonb:='{"confirm":true,"mode":"talaworks_managed","destinationId":"60000000-0000-4000-8000-000000000001","slots":[{"slotId":"70000000-0000-4000-8000-000000000001","label":"Supporting document","minFiles":1,"maxFiles":5,"maxBytes":null,"allowedMimeTypes":["application/pdf","image/webp","application/vnd.openxmlformats-officedocument.wordprocessingml.document","text/plain"]},{"slotId":"70000000-0000-4000-8000-000000000002","label":"Extra documents","minFiles":0,"maxFiles":null,"maxBytes":null,"allowedMimeTypes":["application/pdf"]}]}';
 begin
  perform set_config('request.jwt.claims',owner_claim,true);
  perform public.tw_d1_publish_rules(org,grp,1,'no_repeat');
@@ -68,8 +68,19 @@ begin
  perform tw_identity.reserve_attachment(id,1,slot,'90000000-0000-4000-8000-000000000002',100,'text/plain',hash);
  perform tw_identity.reserve_attachment(id,1,slot,'90000000-0000-4000-8000-000000000003',100,'application/pdf',hash);
  perform tw_identity.reserve_attachment(id,1,slot,'90000000-0000-4000-8000-000000000004',100,'application/pdf',hash);
- perform tw_identity.reserve_attachment(id,1,slot,'90000000-0000-4000-8000-000000000005',324,'application/pdf',hash);
+ perform tw_identity.reserve_attachment(id,1,slot,'90000000-0000-4000-8000-000000000005',300,'application/pdf',hash);
  begin perform tw_identity.reserve_attachment(id,1,slot,'90000000-0000-4000-8000-000000000006',1,'application/pdf',hash);raise exception 'Slot count exceeded';exception when serialization_failure then null;end;
- if (select sum(expected_bytes) from tw_identity.attachment_reservations)<>1024 then raise exception 'Reservation accounting mismatch';end if;
-end $$;
+ if (select sum(expected_bytes) from tw_identity.attachment_reservations)<>1000 then raise exception 'Reservation accounting mismatch';end if;
+end $;
+-- The unlimited slot has no configured count cap; actual shared quota still applies.
+do $
+declare id uuid:='80000000-0000-4000-8000-000000000001'; slot uuid:='70000000-0000-4000-8000-000000000002'; i integer;
+begin
+ for i in 1..6 loop
+  perform tw_identity.reserve_attachment(id,1,slot,gen_random_uuid(),4,'application/pdf',repeat('a',64));
+ end loop;
+ if (select count(*) from tw_identity.attachment_reservations where slot_id=slot)<>6 then raise exception 'Unlimited slot count failed';end if;
+ begin perform tw_identity.reserve_attachment(id,1,slot,gen_random_uuid(),1,'application/pdf',repeat('a',64));raise exception 'Unlimited slot bypassed quota';exception when serialization_failure then null;end;
+ if (select sum(expected_bytes) from tw_identity.attachment_reservations)<>1024 then raise exception 'Unlimited slot accounting mismatch';end if;
+end $;
 rollback;
