@@ -24,10 +24,19 @@ export interface WorkflowAbsenceStore{
  verifyAbsent(ref:Readonly<ObjectGeneration>,signal:AbortSignal):Promise<'verified_absent'|'unknown'>;
 }
 export type WorkflowAbsenceBinding={destinationId:string;mode:'talaworks_managed'|'byos';fingerprint:string;store:WorkflowAbsenceStore};
-function target(raw:unknown,scope:WorkflowAttachmentScope,reservationId:string):WorkflowAbsenceTarget{
+export function parseWorkflowAbsenceTarget(raw:unknown,scope:WorkflowAttachmentScope,reservationId:string):WorkflowAbsenceTarget{
+ scope=parseWorkflowAttachmentScope(scope);
  const p=obj(raw,'cleanupKey,destinationId,fieldId,fingerprint,generation,mode,objectId,reservationId,scope,state,transferAttemptId'),actual=parseWorkflowAttachmentScope(p.scope);
  if(JSON.stringify(actual)!==JSON.stringify(scope)||p.reservationId!==reservationId||!id(p.fieldId)||!id(p.cleanupKey)||!id(p.transferAttemptId)||!id(p.destinationId)||!mode(p.mode)||!hash(p.fingerprint)||!id(p.objectId)||typeof p.generation!=='string'||!/^[A-Za-z0-9._-]{1,512}$/.test(p.generation)||p.state!=='removal_pending')return fail();
  return Object.freeze({scope:Object.freeze(actual),reservationId,fieldId:p.fieldId,cleanupKey:p.cleanupKey,transferAttemptId:p.transferAttemptId,destinationId:p.destinationId,mode:p.mode,fingerprint:p.fingerprint,objectId:p.objectId,generation:p.generation,state:'removal_pending'});
+}
+// Historical marker evidence is not a statement about current quota or state.
+export function parseWorkflowAbsenceMarker(raw:unknown,expected:WorkflowAbsenceTarget):WorkflowAbsenceTarget{
+ const pinned=parseWorkflowAbsenceTarget(expected,expected.scope,expected.reservationId);
+ const ack=obj(raw,'state,target');
+ const actual=parseWorkflowAbsenceTarget(ack.target,pinned.scope,pinned.reservationId);
+ if(ack.state!=='verified_absent'||JSON.stringify(actual)!==JSON.stringify(pinned))return fail();
+ return actual;
 }
 // Private known-generation verification-only candidate. No provider deletion,
 // unknown-generation recovery, automatic retry, quota release or public route.
@@ -42,12 +51,13 @@ export function createWorkflowAttachmentAbsenceConfirmation(repo:WorkflowAbsence
   try{
    const scope=parseWorkflowAttachmentScope(expected);
    if(!id(reservationId)||signal.aborted)return fail();
-   const pinned=target(await repo.target({...scope},reservationId),scope,reservationId);
+   const pinned=parseWorkflowAbsenceTarget(await repo.target({...scope},reservationId),scope,reservationId);
    if(signal.aborted||pinned.destinationId!==bound.destinationId||pinned.mode!==bound.mode||pinned.fingerprint!==bound.fingerprint||bound.store.destinationId!==bound.destinationId)return fail();
    const ref=Object.freeze({objectId:pinned.objectId,generation:pinned.generation});
    if(await bound.store.verifyAbsent(ref,signal)!=='verified_absent'||signal.aborted)return fail();
-   const ack=obj(await repo.recordVerifiedAbsent(pinned),'state,target');
-   if(signal.aborted||ack.state!=='verified_absent'||JSON.stringify(target(ack.target,scope,reservationId))!==JSON.stringify(pinned))return fail();
+   const ack=await repo.recordVerifiedAbsent(pinned);
+   if(signal.aborted)return fail();
+   parseWorkflowAbsenceMarker(ack,pinned);
    return {status:'verified_absent',capacityReleased:false};
   }catch{return fail();}
  };
