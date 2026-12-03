@@ -42,9 +42,10 @@ export function parseConditionConfig(raw:unknown,formInput:unknown,routeIds:read
  if(used.size!==routeIds.length)return fail();
  return {visibility,routes,fallbackRouteIds};
 }
-function evaluate(c:Condition,answers:Readonly<Record<string,unknown>>):Truth{
+// Internal typed evaluator; callers must validate the rule and operand domain.
+export function evaluateValidatedCondition(c:Condition,answers:Readonly<Record<string,unknown>>):Truth{
  if(c.kind==='all'||c.kind==='any'){
-  const results=c.rules.map(r=>evaluate(r,answers));
+  const results=c.rules.map(r=>evaluateValidatedCondition(r,answers));
   if(c.kind==='all')return results.includes(false)?false:results.includes('unknown')?'unknown':true;
   return results.includes(true)?true:results.includes('unknown')?'unknown':false;
  }
@@ -62,7 +63,7 @@ function evaluate(c:Condition,answers:Readonly<Record<string,unknown>>):Truth{
 function project(form:UnifiedForm,config:ConditionConfig,rawAnswers:unknown){
  const {answers}=validateUnifiedSubmission(form,rawAnswers,[],false),visible:UnifiedField[]=[],effective:Record<string,unknown>={},hiddenFieldIds:string[]=[];
  const rules=new Map(config.visibility.map(v=>[v.fieldId,v.when]));
- for(const f of form.fields){const rule=rules.get(f.id);if(rule&&evaluate(rule,effective)!==true){hiddenFieldIds.push(f.id);continue;}visible.push(f);if(Object.hasOwn(answers,f.id))effective[f.id]=answers[f.id];}
+ for(const f of form.fields){const rule=rules.get(f.id);if(rule&&evaluateValidatedCondition(rule,effective)!==true){hiddenFieldIds.push(f.id);continue;}visible.push(f);if(Object.hasOwn(answers,f.id))effective[f.id]=answers[f.id];}
  return {form:{...form,fields:visible},answers:effective,hiddenFieldIds};
 }
 export function previewConditionalForm(formInput:unknown,rawConfig:unknown,routeIds:readonly string[],answers:unknown){
@@ -87,7 +88,11 @@ export function validateConditionalSubmission(scope:WorkflowAttachmentScope,form
 export function conditionalRouteIds(formInput:unknown,rawConfig:unknown,routeIds:readonly string[],acceptedAnswers:unknown):string[]{
  const form=parseUnifiedForm(formInput),config=parseConditionConfig(rawConfig,form,routeIds),p=project(form,config,acceptedAnswers);
  if(p.hiddenFieldIds.some(k=>Object.hasOwn(obj(acceptedAnswers),k)))return fail();
- const results=config.routes.map(r=>({id:r.routeId,truth:evaluate(r.when,p.answers)}));
+ return matchingValidatedConditionRouteIds(config,routeIds,p.answers);
+}
+// Shared evaluation for the bounded static analysis of validated configurations.
+export function matchingValidatedConditionRouteIds(config:ConditionConfig,routeIds:readonly string[],answers:Readonly<Record<string,unknown>>):string[]{
+ const results=config.routes.map(r=>({id:r.routeId,truth:evaluateValidatedCondition(r.when,answers)}));
  const matched=new Set(results.filter(r=>r.truth===true).map(r=>r.id));
  if(matched.size)return routeIds.filter(r=>matched.has(r));
  if(results.some(r=>r.truth==='unknown'))return [];
