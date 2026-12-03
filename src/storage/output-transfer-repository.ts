@@ -12,6 +12,20 @@ const id=(x:unknown):x is string=>typeof x==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}
 const integer=(x:unknown,min:number,max:number):x is number=>typeof x==='number'&&Number.isSafeInteger(x)&&x>=min&&x<=max;
 const generationValid=(x:unknown):x is string=>typeof x==='string'&&/^[A-Za-z0-9._-]{1,512}$/.test(x);
 const fail=():never=>{throw Error('OUTPUT_TRANSFER_UNAVAILABLE');};
+export function parseOutputReservation(v:unknown,submissionId:string,draftId:string,input:ReserveInput):OutputReservation{
+ if(!v||typeof v!=='object'||Array.isArray(v))return fail();
+ const p=v as Record<string,unknown>;
+ if(!id(p.reservationId)||p.submissionId!==submissionId||p.draftId!==draftId||p.slotId!==input.slotId||p.bytes!==input.bytes||p.mime!==input.mime||!integer(p.expiresAt,1,Number.MAX_SAFE_INTEGER)||Object.keys(p).sort().join(',')!=='bytes,draftId,expiresAt,mime,reservationId,slotId,submissionId')return fail();
+ return {reservationId:p.reservationId,submissionId,draftId,slotId:input.slotId,bytes:input.bytes,mime:input.mime,expiresAt:p.expiresAt};
+}
+export function parseOutputReceipt(v:unknown,submissionId:string,draftId:string,expectedRevision:number,expectedBytes:number):OutputReceipt{
+ if(!v||typeof v!=='object'||Array.isArray(v))return fail();
+ const p=v as Record<string,unknown>;
+ if(Object.keys(p).sort().join(',')!=='attachmentId,bytes,draftId,mime,revision,slotId,submissionId'||p.draftId!==draftId)return fail();
+ const result=receipt(p,submissionId,expectedRevision);
+ if(result.bytes!==expectedBytes)return fail();
+ return {...result,draftId};
+}
 // Restricted wrapper candidate; no live migration or HTTP registration in this increment.
 // One repository instance per transfer attempt. A new attempt must be authorized
 // by the database, not automatically retried after an uncertain write.
@@ -40,8 +54,7 @@ export function createOutputTransferRepository(pool:TransferPool,verify:()=>Prom
    const input={...b};
    return tx(true,async c=>{
     const v=await row(c,'SELECT tw_identity.service_reserve_output_attachment($1::uuid,$2::uuid,$3::integer,$4::uuid,$5::uuid,$6::bigint,$7::text,$8::text) AS value',[submissionId,draftId,input.expectedRevision,input.slotId,input.idempotencyKey,input.bytes,input.mime,input.sha256]);
-    if(!id(v.reservationId)||v.submissionId!==submissionId||v.draftId!==draftId||v.slotId!==input.slotId||v.bytes!==input.bytes||v.mime!==input.mime||!integer(v.expiresAt,1,Number.MAX_SAFE_INTEGER)||Object.keys(v).sort().join(',')!=='bytes,draftId,expiresAt,mime,reservationId,slotId,submissionId')return fail();
-    return {reservationId:v.reservationId,submissionId,draftId,slotId:input.slotId,bytes:input.bytes,mime:input.mime,expiresAt:v.expiresAt};
+    return parseOutputReservation(v,submissionId,draftId,input);
    });
   },
   async claim(res,rev){
@@ -50,7 +63,7 @@ export function createOutputTransferRepository(pool:TransferPool,verify:()=>Prom
    const result=await tx(true,async c=>{
     const v=await row(c,'SELECT tw_identity.service_claim_output_attachment($1::uuid,$2::uuid,$3::uuid,$4::integer) AS value',[submissionId,draftId,res,rev]);
     const p=claimProjection(v,res,rev);
-    if(v.submissionId!==submissionId||v.draftId!==draftId||!id(v.slotId)||!bound.some(x=>x.destinationId===p.destinationId))return fail();
+    if(Object.keys(v).sort().join(',')!=='allowedMimeTypes,attemptId,destinationId,draftId,draftRevision,expectedBytes,expectedMime,expectedSha256,expiresAt,objectId,reservationId,slotId,submissionId'||v.submissionId!==submissionId||v.draftId!==draftId||!id(v.slotId)||!bound.some(x=>x.destinationId===p.destinationId))return fail();
     Object.freeze(p.allowedMimeTypes);Object.freeze(p);
     return {claim:p,slotId:v.slotId};
    });
@@ -73,9 +86,9 @@ export function createOutputTransferRepository(pool:TransferPool,verify:()=>Prom
    const expectedSlot=claimed.slotId;
    return tx(true,async c=>{
     const v=await row(c,'SELECT tw_identity.service_commit_verified_output($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::integer,$6::uuid,$7::text,$8::bigint,$9::text,$10::text) AS value',[submissionId,draftId,p.reservationId,p.attemptId,p.draftRevision,p.objectId,generation,p.expectedBytes,p.expectedSha256,p.expectedMime]);
-    const result=receipt(v,submissionId,p.draftRevision);
-    if(v.draftId!==draftId||result.slotId!==expectedSlot||result.bytes!==p.expectedBytes||result.mime!==p.expectedMime)return fail();
-    return {...result,draftId};
+    const result=parseOutputReceipt(v,submissionId,draftId,p.draftRevision,p.expectedBytes);
+    if(result.slotId!==expectedSlot||result.mime!==p.expectedMime)return fail();
+    return result;
    });
   }
  };
