@@ -63,7 +63,10 @@ SQL
   admin <<SQL
 begin;
 update tw_identity.groups set status='paused' where id='$group' and org_id='$org';
-update tw_identity.data_intake_gate set enabled=true,processing_enabled=true,attachment_planning_enabled=true,attachment_reservations_enabled=true,attachment_transfers_enabled=true,approval_output_enabled=true where singleton;
+-- The private output reservation checks configured_destination_accepts_new_files,
+-- which also requires the cleanup/lifecycle and managed-worker gates.
+update tw_identity.data_intake_gate set enabled=true,processing_enabled=true,attachment_planning_enabled=true,attachment_reservations_enabled=true,attachment_transfers_enabled=true,approval_output_enabled=true,
+ attachment_cleanup_enabled=true,file_lifecycle_enabled=true,managed_cleanup_worker_enabled=true where singleton;
 insert into tw_identity.intake_rule_versions(org_id,group_id,version,instructions,metadata_fields,repeat_policy,published_by)
 values('$org','$group',1,'Fixture','[]','concurrent','00000000-0000-4000-8000-000000000001');
 insert into tw_identity.attachment_rule_versions(org_id,group_id,rule_version,mode,destination_id,slots,published_by)
@@ -83,6 +86,18 @@ values('$output_draft','$legacy_case','00000000-0000-4000-8000-000000000001',1);
 commit;
 SQL
   manifest="set local tw.runtime_destinations='[{\"destinationId\":\"$dst\",\"mode\":\"talaworks_managed\",\"fingerprint\":\"$(printf '%064d' 0 | tr 0 a)\"}]';"
+  # Verify prerequisite predicates in a separate transaction before any mixed
+  # race, so a missing binding/gate cannot masquerade as a quota regression.
+  admin <<SQL
+begin;
+$manifest
+do \$\$begin
+ if tw_identity.configured_destination_accepts_new_files('$dst') is distinct from true
+ or tw_identity.destination_charged_bytes('$dst') is distinct from 1000::numeric
+ then raise exception 'Cross-ledger race fixture destination not ready';end if;
+end \$\$;
+rollback;
+SQL
   d2a="$first $manifest select (tw_identity.reserve_attachment('$legacy_draft',1,'$legacy_slot','94000000-0000-4000-8000-000000000011',250,'application/pdf',repeat('c',64))).id;"
   d2b="$first $manifest select (tw_identity.reserve_attachment('$legacy_draft',1,'$legacy_slot','94000000-0000-4000-8000-000000000012',251,'application/pdf',repeat('c',64))).id;"
   outa="$owner $manifest select tw_identity.reserve_output_attachment('$output_draft',1,'$output_slot','94000000-0000-4000-8000-000000000013',500,'application/pdf',repeat('c',64))->>'reservationId';"
