@@ -85,6 +85,7 @@ sql_sequence=(
   docs/sql/d2-submitted-attachment-page-api-candidate.sql
   tests/sql/submitted-attachment-page-regression.sql
   docs/sql/d2-released-output-page-candidate.sql
+  docs/sql/d2-staff-output-readiness-candidate.sql
   tests/sql/released-output-page-regression.sql
   docs/sql/d2-attachment-readiness-candidate.sql
   tests/sql/attachment-readiness-regression.sql
