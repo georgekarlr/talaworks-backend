@@ -183,7 +183,7 @@ begin
  if (r.org_id,r.group_id,r.version,r.step_id) is distinct from (v.org_id,v.group_id,v.version,s.step_id)
  or p_role is null or p_role not in ('Owner','Manager','Processor','Approver')
  or (r.kind<>'next_step' and p_role not in ('Owner','Manager','Approver')) then return false;end if;
- if not tw_identity.workflow_route_matches(v,s,r.id) then return false;end if;
+ if tw_identity.workflow_route_matches(v,s,r.id) is distinct from true then return false;end if;
  if r.kind='next_group' then
   return v.visit_number<2147483647
    and tw_identity.workflow_route_is_accepted(v.org_id,v.group_id,v.version,s.step_id,r.id)
@@ -253,7 +253,7 @@ begin
  if v.state<>'active' or s.state<>'in_review' then raise exception 'Transition unavailable' using errcode='42501';end if;
  if v.revision is distinct from p_visit_revision or s.revision is distinct from p_step_revision or greatest(v.revision,s.revision)>=2147483647 then raise exception 'Revision conflict' using errcode='40001';end if;
  if not tw_identity.workflow_step_ready(v.id,s.id) then raise exception 'Required submissions not accepted' using errcode='42501';end if;
- if not tw_identity.workflow_route_operational(v,s,r,j.applicant_id,role_name) then raise exception 'Route unavailable for current application' using errcode='42501';end if;
+ if tw_identity.workflow_route_operational(v,s,r,j.applicant_id,role_name) is distinct from true then raise exception 'Route unavailable for current application' using errcode='42501';end if;
  select count(*) into optional_count from tw_identity.workflow_submission_units where visit_id=v.id and step_instance_id=s.id and kind='additional' and not required and state in ('awaiting_submission','draft','submitted');
  if optional_count>0 and not p_close_optional then raise exception 'Explicit optional closure required' using errcode='22023';end if;
  if exists(select 1 from tw_identity.workflow_submission_units where visit_id=v.id and step_instance_id=s.id and kind='additional' and not required and state in ('awaiting_submission','draft') and revision>=2147483647) then raise exception 'Revision exhausted' using errcode='40001';end if;
@@ -318,7 +318,7 @@ end $$;
 create function tw_identity.workflow_available_routes(p_org uuid,p_group uuid,p_application uuid,p_visit uuid,p_step uuid) returns jsonb
 language plpgsql security definer set search_path='' as $$
 declare v tw_identity.workflow_visits%rowtype;s tw_identity.workflow_step_instances%rowtype;j tw_identity.workflow_applications%rowtype;r tw_identity.workflow_routes%rowtype;
- a uuid:=tw_identity.actor();role_name text;items jsonb:='[]';optional_count bigint;ready boolean;
+ a uuid:=tw_identity.actor();role_name text;items jsonb:='[]';optional_count bigint;ready boolean;w tw_identity.workflow_versions%rowtype;rg jsonb;
 begin
  v:=tw_identity.workflow_visit_context(p_org,p_group,p_application,p_visit,'staff');
  perform 1 from tw_identity.data_intake_gate where singleton and workflow_transitions_enabled for share;
@@ -327,15 +327,20 @@ begin
  select * into s from tw_identity.workflow_step_instances where visit_id=v.id and id=p_step for update;
  if not found or s.state<>'in_review' then raise exception 'Step unavailable' using errcode='42501';end if;
  role_name:=tw_identity.data_staff_role(p_org,p_group,a);
+ select * into strict w from tw_identity.workflow_versions where org_id=v.org_id and group_id=v.group_id and version=v.version and sealed_at is not null;
+ if w.guidance_definition is not null then perform tw_identity.workflow_require_guidance();end if;
  select count(*) into optional_count from tw_identity.workflow_submission_units where visit_id=v.id and step_instance_id=s.id and kind='additional' and not required and state in ('awaiting_submission','draft','submitted');
  ready:=tw_identity.workflow_step_ready(v.id,s.id) and greatest(v.revision,s.revision)<2147483647;
  if ready and not exists(select 1 from tw_identity.workflow_submission_units where visit_id=v.id and step_instance_id=s.id and kind='additional' and not required and state in ('awaiting_submission','draft') and revision>=2147483647) then
   for r in select * from tw_identity.workflow_routes where org_id=v.org_id and group_id=v.group_id and version=v.version and step_id=s.step_id order by id loop
-   if not tw_identity.workflow_route_operational(v,s,r,j.applicant_id,role_name) then continue;end if;
-   items:=items||jsonb_build_array(jsonb_build_object('routeId',r.id,'kind',r.kind,'targetGroupId',r.target_group_id,'targetVersion',r.target_version,'targetStepId',r.target_step_id));
+   if tw_identity.workflow_route_operational(v,s,r,j.applicant_id,role_name) is distinct from true then continue;end if;
+   select z.value into rg from jsonb_array_elements(coalesce(w.guidance_definition->'steps','[]'::jsonb)) g cross join lateral jsonb_array_elements(g.value->'routes') z where g.value->>'stepId'=s.step_id::text and z.value->>'routeId'=r.id::text;
+   items:=items||jsonb_build_array(jsonb_build_object('routeId',r.id,'kind',r.kind,'targetGroupId',r.target_group_id,'targetVersion',r.target_version,'targetStepId',r.target_step_id,
+    'defaultDirections',coalesce(rg->'directions','""'::jsonb),'allowDocuments',coalesce(rg->'allowDocuments','false'::jsonb)));
+
   end loop;
  end if;
- return jsonb_build_object('applicationId',v.application_id,'visitId',v.id,'stepInstanceId',s.id,'visitRevision',v.revision,'stepRevision',s.revision,'ready',ready,'optionalOpen',optional_count,'routes',items);
+ return jsonb_build_object('applicationId',v.application_id,'visitId',v.id,'stepInstanceId',s.id,'visitRevision',v.revision,'stepRevision',s.revision,'ready',ready,'optionalOpen',optional_count,'outcomeDocumentsAvailable',false,'routes',items);
 end $$;
 revoke all on function tw_identity.workflow_require_guidance(),tw_identity.workflow_validate_guidance(uuid,uuid,integer,jsonb),tw_identity.workflow_publish(uuid,uuid,integer,uuid,jsonb,boolean,jsonb),tw_identity.workflow_publish(uuid,uuid,integer,uuid,jsonb,boolean),tw_identity.workflow_route_matches(tw_identity.workflow_visits,tw_identity.workflow_step_instances,uuid),tw_identity.workflow_route_operational(tw_identity.workflow_visits,tw_identity.workflow_step_instances,tw_identity.workflow_routes,uuid,text),tw_identity.workflow_guard_visit_version(),tw_identity.workflow_group_guide(uuid,uuid,integer),tw_identity.workflow_available_routes(uuid,uuid,uuid,uuid,uuid),tw_identity.workflow_transition(uuid,uuid,uuid,uuid,uuid,uuid,integer,integer,uuid,boolean) from public,anon,authenticated,tw_attachment_service,tw_attachment_cleanup;
 commit;
