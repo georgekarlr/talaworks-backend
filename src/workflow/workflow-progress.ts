@@ -13,7 +13,7 @@ export function parseWorkflowProgress(raw:unknown,expected?:WorkflowUnitScope):W
  !stepStates.includes(p.stepState as typeof stepStates[number])||!unitStates.includes(p.submissionState as typeof unitStates[number])||!(p.kind==='primary'||p.kind==='additional')||typeof p.required!=='boolean'||p.kind==='primary'&&!p.required)return fail();
  const stepState=p.stepState as WorkflowProgress['stepState'],submissionState=p.submissionState as WorkflowProgress['submissionState'];
  if(p.kind==='primary'&&(submissionState==='cancelled'||stepState==='awaiting_submission'&&!(submissionState==='awaiting_submission'||submissionState==='draft')||stepState==='in_review'&&!(submissionState==='submitted'||submissionState==='accepted'))||p.kind==='additional'&&stepState==='awaiting_submission')return fail();
- const result={applicationId:p.applicationId,visitId:p.visitId,visitRevision:p.visitRevision,stepInstanceId:p.stepInstanceId,stepRevision:p.stepRevision,stepState,submissionId:p.submissionId,submissionRevision:p.submissionRevision,submissionState,kind:p.kind,required:p.required};
+ const result:WorkflowProgress={applicationId:p.applicationId,visitId:p.visitId,visitRevision:p.visitRevision,stepInstanceId:p.stepInstanceId,stepRevision:p.stepRevision,stepState,submissionId:p.submissionId,submissionRevision:p.submissionRevision,submissionState,kind:p.kind,required:p.required};
  if(expected&&(result.applicationId!==expected.applicationId||result.visitId!==expected.visitId||result.stepInstanceId!==expected.stepInstanceId||result.submissionId!==expected.submissionId))return fail();
  return result;
 }
