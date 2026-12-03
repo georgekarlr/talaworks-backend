@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {withVerifiedDownload} from '../src/storage/verified-download-spool.ts';
 import {createHash} from 'node:crypto';
 import {createReleasedOutputRepository,parseReleasedOutputs,parseReleasedOutputPage} from '../src/storage/released-output-repository.ts';
 import type {TransferPool} from '../src/storage/transfer-repository.ts';
@@ -43,4 +44,19 @@ test('released page wrapper validates projection and uses separately scoped down
  assert.deepEqual((await f.repo.read(attachmentId,()=>f.store,new AbortController().signal,true)).bytes,data);
  assert.equal(f.calls.filter(x=>x.includes('service_released_output_target')).length,2);
  assert.equal(f.calls.some(x=>x.includes('service_output_read_target')),false);
+});
+
+test('spooled released output uses the same narrow target wrapper and rechecks current access',async()=>{
+ const f=fixture([target,target]);
+ const result=await withVerifiedDownload(()=>f.repo.downloadTarget(attachmentId,true),()=>f.store,new AbortController().signal,async download=>{
+  const chunks:Uint8Array[]=[];
+  for await(const chunk of download.chunks)chunks.push(chunk);
+  return Buffer.concat(chunks);
+ });
+ assert.deepEqual(result,data);
+ assert.equal(f.verifications(),2);assert.equal(f.reads(),1);
+ assert.equal(f.calls.filter(x=>x.includes('service_released_output_target')).length,2);
+ const denied=fixture([target,null]);let delivered=false;
+ await assert.rejects(withVerifiedDownload(()=>denied.repo.downloadTarget(attachmentId,true),()=>denied.store,new AbortController().signal,async()=>{delivered=true;}));
+ assert.equal(delivered,false);
 });
