@@ -1,7 +1,7 @@
 -- Disposable synthetic released metadata, not provider or production evidence.
 begin;
 do $$begin
- if exists(select 1 from pg_catalog.pg_roles where rolname in ('anon','authenticated','tw_attachment_service','tw_attachment_cleanup') and has_function_privilege(rolname,'tw_identity.released_output_page(uuid,uuid,integer)','EXECUTE')) then raise exception 'Private output page exposed';end if;
+ if exists(select 1 from pg_catalog.pg_roles where rolname in ('anon','authenticated','tw_attachment_service','tw_attachment_cleanup') and (has_function_privilege(rolname,'tw_identity.released_output_page(uuid,uuid,integer)','EXECUTE') or has_function_privilege(rolname,'tw_identity.staff_output_readiness(uuid)','EXECUTE'))) then raise exception 'Private output page exposed';end if;
 end $$;
 insert into auth.users(id,email,email_confirmed_at)
 select ('00000000-0000-4000-8000-'||lpad(i::text,12,'0'))::uuid,'data'||i||'@example.invalid',now() from generate_series(1,4) i;
@@ -32,7 +32,7 @@ insert into tw_identity.approval_output_rule_versions(org_id,group_id,rule_versi
 insert into tw_identity.data_submissions(id,org_id,group_id,applicant_id,rule_version,creation_key,status,submitted_at,receipt_id) values ('80000000-0000-4000-8000-000000000001','20000000-0000-4000-8000-000000000001','30000000-0000-4000-8000-000000000001','00000000-0000-4000-8000-000000000002',1,'90000000-0000-4000-8000-000000000001','submitted',now(),gen_random_uuid());
 
 
-update tw_identity.data_intake_gate set enabled=true,processing_enabled=true,approval_output_downloads_enabled=true,attachment_downloads_enabled=true where singleton;
+update tw_identity.data_intake_gate set enabled=true,processing_enabled=true,approval_output_downloads_enabled=true,attachment_downloads_enabled=true,approval_output_enabled=true where singleton;
 insert into tw_identity.organizations(id,name,owner_id) values ('20000000-0000-4000-8000-000000000002','Other tenant','00000000-0000-4000-8000-000000000004');
 insert into tw_identity.memberships(org_id,principal_id) values ('20000000-0000-4000-8000-000000000002','00000000-0000-4000-8000-000000000004');
 insert into tw_identity.approval_output_drafts(id,submission_id,author_id,case_revision)
@@ -44,6 +44,20 @@ select set_config('request.jwt.claims','{"sub":"00000000-0000-4000-8000-00000000
 do $$begin
  if jsonb_array_length(tw_identity.released_output_page('80000000-0000-4000-8000-000000000001',null,100)->'items')<>0 then raise exception 'Unreleased rows exposed';end if;
 end $$;
+-- Staff readiness uses every active reservation; applicant cannot see draft summary.
+do $
+declare s uuid:='80000000-0000-4000-8000-000000000001';p jsonb; tail_id uuid:='b0000000-0000-4000-8000-000000000102';
+begin
+ begin perform tw_identity.staff_output_readiness(s);raise exception 'Applicant accessed staff readiness';exception when insufficient_privilege then null;end;
+ perform set_config('request.jwt.claims','{"sub":"00000000-0000-4000-8000-000000000001","session_id":"10000000-0000-4000-8000-000000000001"}',true);
+ p:=tw_identity.staff_output_readiness(s);
+ if p->>'activeCount' is distinct from '102' or p->>'blockingCount' is distinct from '0' or p->>'outputRequirementsMet' is distinct from 'true' or p->>'canReviewRelease' is distinct from 'false' then raise exception 'Full-set staff readiness or missing runtime binding failure';end if;
+ update tw_identity.approval_output_reservations set cleanup_key=gen_random_uuid(),cleanup_requested_at=now() where attachment_id=tail_id;
+ p:=tw_identity.staff_output_readiness(s);
+ if p->>'blockingCount' is distinct from '1' or p->'slotCounts'->0->>'committedCount' is distinct from '101' or p->>'outputRequirementsMet' is distinct from 'false' then raise exception 'Unresolved output beyond first page ignored';end if;
+ update tw_identity.approval_output_reservations set cleanup_key=null,cleanup_requested_at=null where attachment_id=tail_id;
+ perform set_config('request.jwt.claims','{"sub":"00000000-0000-4000-8000-000000000002","session_id":"10000000-0000-4000-8000-000000000002"}',true);
+end $;
 insert into tw_identity.approval_output_releases(draft_id,submission_id,case_revision,draft_revision,released_by)
 values('a0000000-0000-4000-8000-000000000001','80000000-0000-4000-8000-000000000001',1,1,'00000000-0000-4000-8000-000000000001');
 update tw_identity.data_case_workflow set state='approved',decision='approved' where submission_id='80000000-0000-4000-8000-000000000001';
@@ -70,6 +84,8 @@ begin
  update tw_identity.data_case_workflow set state='closed',closed_at=now() where submission_id=s;
  if jsonb_array_length(tw_identity.released_output_page(s,c,100)->'items')<>2 then raise exception 'Closed approved output lost';end if;
  perform set_config('request.jwt.claims','{"sub":"00000000-0000-4000-8000-000000000003","session_id":"10000000-0000-4000-8000-000000000003"}',true);
+ p:=tw_identity.staff_output_readiness(s);
+ if p->>'released' is distinct from 'true' or p->>'canReviewRelease' is distinct from 'false' then raise exception 'Released staff readiness permitted review';end if;
  if jsonb_array_length(tw_identity.released_output_page(s,null,100)->'items')<>100 then raise exception 'Scoped staff denied';end if;
  delete from tw_identity.group_grants where principal_id='00000000-0000-4000-8000-000000000003';
  begin perform tw_identity.released_output_page(s,c,100);raise exception 'Revoked staff accepted';exception when insufficient_privilege then null;end;
