@@ -24,7 +24,8 @@ export interface WorkflowCleanupGenerationStore{
  discoverForRemoval(target:WorkflowCleanupUnknownTarget,signal:AbortSignal):Promise<unknown>;
 }
 export type WorkflowCleanupGenerationBinding={destinationId:string;mode:'talaworks_managed'|'byos';fingerprint:string;store:WorkflowCleanupGenerationStore};
-function parseUnknown(raw:unknown,expected:WorkflowAttachmentScope,reservationId:string):WorkflowCleanupUnknownTarget{
+export function parseWorkflowCleanupUnknownTarget(raw:unknown,expected:WorkflowAttachmentScope,reservationId:string):WorkflowCleanupUnknownTarget{
+ expected=parseWorkflowAttachmentScope(expected);
  const p=obj(raw,'cleanupKey,destinationId,fieldId,fingerprint,generation,mode,objectId,reservationId,scope,state,transferAttemptId'),scope=parseWorkflowAttachmentScope(p.scope);
  if(JSON.stringify(scope)!==JSON.stringify(expected)||!id(reservationId)||p.reservationId!==reservationId||!id(p.fieldId)||!id(p.cleanupKey)||!id(p.transferAttemptId)||!id(p.destinationId)||!id(p.objectId)||(p.mode!=='talaworks_managed'&&p.mode!=='byos')||typeof p.fingerprint!=='string'||!/^[a-f0-9]{64}$/.test(p.fingerprint)||p.generation!==null||p.state!=='removal_pending')return fail();
  return Object.freeze({scope:Object.freeze(scope),reservationId,fieldId:p.fieldId,cleanupKey:p.cleanupKey,transferAttemptId:p.transferAttemptId,destinationId:p.destinationId,mode:p.mode,fingerprint:p.fingerprint,objectId:p.objectId,generation:null,state:'removal_pending'});
@@ -46,7 +47,7 @@ export function createWorkflowCleanupGenerationRecovery(repo:WorkflowCleanupGene
     active();const raw=await repo.settledRemoval({...scope},reservationId);active();
     const p=obj(raw,'target,writeState');
     if(p.writeState!=='settled_unknown')return fail();
-    const t=parseUnknown(p.target,scope,reservationId);
+    const t=parseWorkflowCleanupUnknownTarget(p.target,scope,reservationId);
     if(t.destinationId!==bound.destinationId||t.mode!==bound.mode||t.fingerprint!==bound.fingerprint)return fail();
     return t;
    }
