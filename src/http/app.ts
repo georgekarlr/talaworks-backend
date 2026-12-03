@@ -9,6 +9,7 @@ import { intakeInput } from './group-intake.ts';
 import { dataIntakeInput } from './data-intake.ts';
 import {dataProcessingInput} from './data-processing.ts';
 import {attachmentPlanInput,attachmentPublicationInput} from './attachment-plan.ts';
+import {parseReleasedOutputPage} from '../storage/released-output-repository.ts';
 import {draftPageRequest,draftPageProjection} from './draft-attachment-page.ts';
 import {attachmentPageRequest,attachmentPageProjection} from './attachment-page.ts';
 import {reserveInput,type AttachmentService} from './attachment-service.ts';
@@ -66,6 +67,7 @@ export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch, 
   const draftAttachmentPagesEnabled=()=>filesEnabled&&config?.draftAttachmentPagesEnabled===true&&!!attachmentService;
   const attachmentPagesEnabled=()=>filesEnabled&&config?.attachmentPagesEnabled===true&&typeof attachmentService?.download==='function';
   const outputManagementEnabled=()=>filesEnabled&&typeof attachmentService?.outputManagement==='function';
+  const outputPagesEnabled=()=>filesEnabled&&typeof attachmentService?.outputPage==='function'&&typeof attachmentService?.outputDownload==='function';
   const outputDownloadsEnabled=()=>filesEnabled&&typeof attachmentService?.outputList==='function'&&typeof attachmentService?.outputDownload==='function';
   return createServer(async (req,res)=>{
     try {
@@ -128,7 +130,7 @@ export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch, 
       }
       if(path==='/api/v1/auth/session' && method==='GET') return json(res,200,await gateway.rpc('tw_c2_session',token));
       if(path==='/api/v1/capabilities' && method==='GET') {
-        return json(res,200,{contractVersion:'2026-11-30.v1',capabilities:{acceptedInvitationFlow:true,groupDirectory:config?.groupDirectoryEnabled===true,groupIntakeSettings:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true,dataIntake:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true,dataProcessing:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true,attachmentPlanning:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true&&config?.attachmentPlanningEnabled===true,attachmentDownload:Boolean(attachmentService?.download&&config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true&&config?.attachmentPlanningEnabled===true),fileLifecycle:Boolean(attachmentService?.fileLifecycle&&config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true&&config?.attachmentPlanningEnabled===true),attachmentPages:attachmentPagesEnabled(),draftAttachmentPages:draftAttachmentPagesEnabled(),approvalOutputManagement:outputManagementEnabled(),approvalOutputDownloads:outputDownloadsEnabled(),attachmentTransfer:Boolean(attachmentService&&config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true&&config?.attachmentPlanningEnabled===true)}});
+        return json(res,200,{contractVersion:'2026-11-30.v1',capabilities:{acceptedInvitationFlow:true,groupDirectory:config?.groupDirectoryEnabled===true,groupIntakeSettings:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true,dataIntake:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true,dataProcessing:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true,attachmentPlanning:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true&&config?.attachmentPlanningEnabled===true,attachmentDownload:Boolean(attachmentService?.download&&config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true&&config?.attachmentPlanningEnabled===true),fileLifecycle:Boolean(attachmentService?.fileLifecycle&&config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true&&config?.attachmentPlanningEnabled===true),attachmentPages:attachmentPagesEnabled(),draftAttachmentPages:draftAttachmentPagesEnabled(),approvalOutputManagement:outputManagementEnabled(),approvalOutputDownloads:outputDownloadsEnabled(),releasedOutputPages:outputPagesEnabled(),attachmentTransfer:Boolean(attachmentService&&config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true&&config?.attachmentPlanningEnabled===true)}});
       }
       const fileControl=path.match(/^\/api\/v1\/organizations\/([^/]+)\/group-directory\/([^/]+)\/file-intake-control$/);
       const fileIntake=path.match(/^\/api\/v1\/file-intake\/([^/]+)\/([^/]+)\/(form|drafts)$/);
@@ -160,16 +162,25 @@ export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch, 
         }
         throw new ApiError(405,'METHOD_NOT_ALLOWED');
       }
+      const outputPage=path.match(/^\/api\/v1\/data-submissions\/([^/]+)\/approval-output-pages$/);
+      if(outputPage){
+        if(!outputPagesEnabled()||!attachmentService?.outputPage)throw new ApiError(503,'SERVICE_UNAVAILABLE');
+        if(method!=='GET')throw new ApiError(405,'METHOD_NOT_ALLOWED');
+        const input=attachmentPageRequest(outputPage[1],parsed.searchParams);
+        throttle('approval-output:'+req.socket.remoteAddress);
+        const raw=await attachmentService.outputPage(()=>gateway.verifiedTransferActor(token),input.submissionId,input.after,input.limit);
+        try{return json(res,200,parseReleasedOutputPage(raw,input));}catch{throw new ApiError(503,'SERVICE_UNAVAILABLE');}
+      }
       const outputRoute=path.match(/^\/api\/v1\/data-submissions\/([^/]+)\/(approval-outputs|output-management)(?:\/([^/]+)\/download)?$/);
       if(outputRoute){
-        if(!attachmentService||!(outputRoute[2]==='approval-outputs'?outputDownloadsEnabled():outputManagementEnabled()))throw new ApiError(503,'SERVICE_UNAVAILABLE');
+        if(!attachmentService||!(outputRoute[2]==='approval-outputs'?(outputDownloadsEnabled()||!!outputRoute[3]&&outputPagesEnabled()):outputManagementEnabled()))throw new ApiError(503,'SERVICE_UNAVAILABLE');
         const submission=id(outputRoute[1]),verify=()=>gateway.verifiedTransferActor(token);
         throttle('approval-output:'+req.socket.remoteAddress);
         if(outputRoute[2]==='approval-outputs'){
-          if(!attachmentService.outputList||!attachmentService.outputDownload)throw new ApiError(503,'SERVICE_UNAVAILABLE');
+          if(!attachmentService.outputDownload||!outputRoute[3]&&!attachmentService.outputList)throw new ApiError(503,'SERVICE_UNAVAILABLE');
           if(method!=='GET')throw new ApiError(405,'METHOD_NOT_ALLOWED');
           if(outputRoute[3])return await attachmentService.outputDownload(verify,submission,id(outputRoute[3]),res);
-          return json(res,200,await attachmentService.outputList(verify,submission));
+          return json(res,200,await attachmentService.outputList!(verify,submission));
         }
         if(outputRoute[3])throw new ApiError(405,'METHOD_NOT_ALLOWED');
         if(!attachmentService.outputManagement)throw new ApiError(503,'SERVICE_UNAVAILABLE');
