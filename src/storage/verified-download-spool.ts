@@ -72,7 +72,7 @@ export async function withVerifiedDownload<T>(target:()=>Promise<DownloadTarget>
   return await consume({length:first.bytes,mime:first.mime,chunks:readExact(file,first.bytes,signal)});
  }catch{return fail();}
  finally{
-  if(file)await file.close();
-  if(directory)await rm(directory,{recursive:true,force:true});
+  try{if(file)await file.close();}
+  finally{if(directory)await rm(directory,{recursive:true,force:true});}
  }
 }
