@@ -11,7 +11,7 @@ type EventKind='submission_requested'|'submission_received'|'submission_accepted
 type StatusKind='status_changed'|'step_changed'|'group_changed';
 type Status='awaiting_submission'|'in_review'|'completed'|'transferred'|'approved'|'rejected';
 type Base={entryId:string;sequence:number;stepInstanceId:string;createdAt:string};
-export type ChatEntry=Base&({kind:'message';author:'applicant'|'staff';mine:boolean;body:string;submissionId:null;officialStatus:null}|{kind:EventKind;author:'system';mine:false;body:null;submissionId:string;officialStatus:null}|{kind:StatusKind;author:'system';mine:false;body:null;submissionId:null;officialStatus:Status});
+export type ChatEntry=Base&({kind:'message';author:'applicant'|'staff';mine:boolean;body:string;submissionId:null;officialStatus:null}|{kind:EventKind;author:'system';mine:false;body:null;submissionId:string;officialStatus:null}|{kind:StatusKind;author:'system';mine:false;body:null;submissionId:null;officialStatus:Status;directions?:string});
 export type ChatPage={applicationId:string;visitId:string;visitRevision:number;visitState:VisitState;currentStepInstanceId:string|null;canSend:boolean;items:ChatEntry[];nextBefore:number|null};
 export type ChatScope={applicationId:string;visitId:string;access:'applicant'|'staff';before:number|null;limit:number};
 function obj(x:unknown,keys:string):Record<string,unknown>{
@@ -19,22 +19,26 @@ function obj(x:unknown,keys:string):Record<string,unknown>{
  return x as Record<string,unknown>;
 }
 export function parseChatEntry(raw:unknown,access:'applicant'|'staff'):ChatEntry{
- const p=obj(raw,'author,body,createdAt,entryId,kind,mine,officialStatus,sequence,stepInstanceId,submissionId');
+ const hasDirections=!!raw&&typeof raw==='object'&&Object.hasOwn(raw,'directions');
+ const p=obj(raw,hasDirections?'author,body,createdAt,directions,entryId,kind,mine,officialStatus,sequence,stepInstanceId,submissionId':'author,body,createdAt,entryId,kind,mine,officialStatus,sequence,stepInstanceId,submissionId');
+ if(hasDirections&&(typeof p.directions!=='string'||!p.directions.trim()||[...p.directions].length>2000||p.directions.includes('\0')))return fail();
  if(!id(p.entryId)||!id(p.stepInstanceId)||!seq(p.sequence)||!timestamp(p.createdAt)||typeof p.mine!=='boolean'||(access!=='applicant'&&access!=='staff'))return fail();
  const base={entryId:p.entryId,sequence:p.sequence,stepInstanceId:p.stepInstanceId,createdAt:p.createdAt};
  if(p.kind==='message'){
+  if(hasDirections)return fail();
   if((p.author!=='applicant'&&p.author!=='staff')||p.mine&&p.author!==access||access==='applicant'&&p.author==='applicant'&&!p.mine||typeof p.body!=='string'||!p.body.trim()||[...p.body].length>2000||p.body.includes('\0')||p.submissionId!==null||p.officialStatus!==null)return fail();
   return {...base,kind:'message',author:p.author,mine:p.mine,body:p.body,submissionId:null,officialStatus:null};
  }
  if(p.author!=='system'||p.mine||p.body!==null)return fail();
  if(p.kind==='submission_requested'||p.kind==='submission_received'||p.kind==='submission_accepted'){
-  if(!id(p.submissionId)||p.officialStatus!==null)return fail();
+  if(hasDirections||!id(p.submissionId)||p.officialStatus!==null)return fail();
   return {...base,kind:p.kind,author:'system',mine:false,body:null,submissionId:p.submissionId,officialStatus:null};
  }
  if(p.submissionId!==null)return fail();
  const status=p.officialStatus;
  if(p.kind==='status_changed'&&(status==='awaiting_submission'||status==='in_review'||status==='approved'||status==='rejected')||p.kind==='step_changed'&&status==='completed'||p.kind==='group_changed'&&status==='transferred'){
-  return {...base,kind:p.kind as StatusKind,author:'system',mine:false,body:null,submissionId:null,officialStatus:status as Status};
+  if(hasDirections&&(status==='awaiting_submission'||status==='in_review'))return fail();
+  return {...base,kind:p.kind as StatusKind,author:'system',mine:false,body:null,submissionId:null,officialStatus:status as Status,...(hasDirections?{directions:p.directions as string}:{})};
  }
  return fail();
 }
