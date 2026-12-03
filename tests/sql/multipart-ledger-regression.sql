@@ -1,7 +1,7 @@
 -- Disposable synthetic provider evidence. No actual upload or cleanup.
 begin;
 do $$declare f record;r text;begin
- if exists(select 1 from tw_identity.data_intake_gate where multipart_sessions_enabled or multipart_cleanup_enabled or multipart_commit_enabled) then raise exception 'Multipart unexpectedly enabled';end if;
+ if exists(select 1 from tw_identity.data_intake_gate where multipart_sessions_enabled or multipart_cleanup_enabled or multipart_commit_enabled or multipart_committed_cleanup_enabled) then raise exception 'Multipart unexpectedly enabled';end if;
  for f in select p.oid,p.proname from pg_catalog.pg_proc p join pg_catalog.pg_namespace n on n.oid=p.pronamespace where n.nspname='tw_identity' and (p.proname like 'multipart_%' or p.proname='require_multipart_ledger') loop
   foreach r in array array['anon','authenticated','tw_attachment_service','tw_attachment_cleanup'] loop
    if pg_catalog.has_function_privilege(r,f.oid,'EXECUTE') then raise exception 'Multipart function exposed: %',f.proname;end if;
@@ -185,6 +185,27 @@ begin
     perform tw_identity.multipart_begin_cleanup(sid,dst,repeat('a',64),'talaworks_managed');
     raise exception 'Committed upload admitted to uncommitted cleanup';exception when insufficient_privilege then null;
    end;
+   -- Use the existing confirmed applicant removal command. New worker gate
+   -- remains off independently of intake and commit.
+   perform tw_identity.request_attachment_removal(s1,res,2,true);
+   begin perform tw_identity.multipart_begin_cleanup(sid,dst,repeat('a',64),'talaworks_managed');raise exception 'Disabled committed cleanup accepted';exception when insufficient_privilege then null;end;
+   update tw_identity.data_intake_gate set multipart_committed_cleanup_enabled=true where singleton;
+   begin perform tw_identity.attachment_cleanup_target(res);raise exception 'Legacy worker received multipart generation';exception when insufficient_privilege then null;end;
+   begin perform tw_identity.multipart_lookup_commit(s1,null,res,1,1,sid);raise exception 'Pending removal receipt recovered';exception when insufficient_privilege or serialization_failure then null;end;
+   -- Cleanup is independent of actor and new upload/commit enablement.
+   perform set_config('request.jwt.claims','{}',true);
+   update tw_identity.data_intake_gate set multipart_sessions_enabled=false,multipart_commit_enabled=false where singleton;
+   replay_receipt:=tw_identity.multipart_begin_cleanup(sid,dst,repeat('a',64),'talaworks_managed');
+   if replay_receipt->>'action' is distinct from 'delete' or replay_receipt->>'providerId' is distinct from 'fixture-applicant-upload' or replay_receipt->>'cleanupKey' is distinct from (select cleanup_key::text from tw_identity.attachment_reservations where id=res) then raise exception 'Committed applicant deletion target mismatch';end if;
+   if tw_identity.multipart_begin_cleanup(sid,dst,repeat('a',64),'talaworks_managed')->>'action' is distinct from 'verify_absence' then raise exception 'Repeated deletion authorized';end if;
+   begin perform tw_identity.multipart_release_capacity(sid,(replay_receipt->>'cleanupKey')::uuid,ledger.transfer_attempt_id,ledger.object_id,dst,repeat('a',64),'talaworks_managed','fixture-applicant-upload','delete');raise exception 'Committed capacity released before absence';exception when insufficient_privilege then null;end;
+   begin perform tw_identity.multipart_record_cleanup_absent(sid,(replay_receipt->>'cleanupKey')::uuid,ledger.transfer_attempt_id,ledger.object_id,dst,repeat('a',64),'talaworks_managed','other-generation','delete');raise exception 'Wrong committed generation accepted';exception when insufficient_privilege then null;end;
+   perform tw_identity.multipart_record_cleanup_absent(sid,(replay_receipt->>'cleanupKey')::uuid,ledger.transfer_attempt_id,ledger.object_id,dst,repeat('a',64),'talaworks_managed','fixture-applicant-upload','delete');
+   if tw_identity.destination_charged_bytes(dst)<>5000001 then raise exception 'Absence marker prematurely released committed capacity';end if;
+   receipt:=tw_identity.multipart_release_capacity(sid,(replay_receipt->>'cleanupKey')::uuid,ledger.transfer_attempt_id,ledger.object_id,dst,repeat('a',64),'talaworks_managed','fixture-applicant-upload','delete');
+   if receipt->>'revision' is distinct from '4' or tw_identity.destination_charged_bytes(dst)<>0 or not exists(select 1 from tw_identity.attachment_reservations where id=res and multipart_cleanup_session_id=sid and released_at is not null and release_reason='verified_absent') or not exists(select 1 from tw_identity.attachment_transfer_attempts where reservation_id=res and state='committed' and generation='fixture-applicant-upload') then raise exception 'Committed applicant release mismatch';end if;
+   if tw_identity.multipart_release_capacity(sid,(replay_receipt->>'cleanupKey')::uuid,ledger.transfer_attempt_id,ledger.object_id,dst,repeat('a',64),'talaworks_managed','fixture-applicant-upload','delete') is distinct from receipt or (select revision from tw_identity.data_submissions where id=s1)<>4 then raise exception 'Committed applicant double release';end if;
+   if tw_identity.multipart_begin_cleanup(sid,dst,repeat('a',64),'talaworks_managed')->>'action' is distinct from 'confirmed' then raise exception 'Committed terminal lookup failed';end if;
    raise sqlstate 'TW001';
   end;
  exception when sqlstate 'TW001' then null;
@@ -230,6 +251,20 @@ begin
     perform tw_identity.multipart_commit_verified(s2,d,outres,1,1,outsid,ledger.transfer_attempt_id,ledger.object_id,dst,repeat('a',64),'talaworks_managed','fixture-staff-upload',5000001,digest,floor(extract(epoch from ledger.expires_at)*1000)::bigint);
     raise exception 'Applicant replayed staff receipt';exception when insufficient_privilege then null;
    end;
+   begin perform tw_identity.request_output_cleanup(d,outres,2);raise exception 'Applicant authorized staff cleanup';exception when insufficient_privilege then null;end;
+   perform set_config('request.jwt.claims',owner_claim,true);
+   update tw_identity.data_intake_gate set multipart_committed_cleanup_enabled=true where singleton;
+   begin perform tw_identity.multipart_begin_cleanup(outsid,dst,repeat('a',64),'talaworks_managed');raise exception 'Unrequested committed staff cleanup accepted';exception when insufficient_privilege then null;end;
+   perform tw_identity.request_output_cleanup(d,outres,2);
+   begin perform tw_identity.bound_output_cleanup_target(outres,dst,repeat('a',64),'talaworks_managed');raise exception 'Legacy worker received committed staff target';exception when insufficient_privilege then null;end;
+   perform set_config('request.jwt.claims','{}',true);
+   work:=tw_identity.multipart_begin_cleanup(outsid,dst,repeat('a',64),'talaworks_managed');
+   if work->>'action' is distinct from 'delete' or work->>'providerId' is distinct from 'fixture-staff-upload' or work->>'cleanupKey' is distinct from (select cleanup_key::text from tw_identity.approval_output_reservations where id=outres) then raise exception 'Committed staff deletion target mismatch';end if;
+   perform tw_identity.multipart_record_cleanup_absent(outsid,(work->>'cleanupKey')::uuid,ledger.transfer_attempt_id,ledger.object_id,dst,repeat('a',64),'talaworks_managed','fixture-staff-upload','delete');
+   if tw_identity.destination_charged_bytes(dst)<>10000002 then raise exception 'Staff absence marker prematurely freed capacity';end if;
+   receipt:=tw_identity.multipart_release_capacity(outsid,(work->>'cleanupKey')::uuid,ledger.transfer_attempt_id,ledger.object_id,dst,repeat('a',64),'talaworks_managed','fixture-staff-upload','delete');
+   if receipt->>'revision' is distinct from '4' or tw_identity.destination_charged_bytes(dst)<>5000001 or not exists(select 1 from tw_identity.approval_output_reservations where id=outres and multipart_cleanup_session_id=outsid and released_at is not null and generation='fixture-staff-upload' and committed_at is not null and attachment_id is not null) or (select revision from tw_identity.data_submissions where id=s2)<>1 then raise exception 'Committed staff release mismatch';end if;
+   if tw_identity.multipart_release_capacity(outsid,(work->>'cleanupKey')::uuid,ledger.transfer_attempt_id,ledger.object_id,dst,repeat('a',64),'talaworks_managed','fixture-staff-upload','delete') is distinct from receipt or (select revision from tw_identity.approval_output_drafts where id=d)<>4 then raise exception 'Committed staff double release';end if;
    raise sqlstate 'TW001';
   end;
  exception when sqlstate 'TW001' then null;
