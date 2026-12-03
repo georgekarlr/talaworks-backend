@@ -41,3 +41,16 @@ test('legacy forms remain unconditional; released rows do not consume field capa
  const released={...pending,state:'released'};assert.equal(workflowAttachmentReadiness(ctx([row,released])).fields[0].canReserveNew,true);
  assert.equal(preflightNewWorkflowAttachment(ctx([row,released]),request).fieldId,proof);
 });
+test('new reservation needs room for both reserve and commit revisions',()=>{
+ for(const key of ['visitRevision','submissionRevision'] as const){
+  for(const revision of [2147483646,2147483647]){
+   const s={...scope,[key]:revision},c={...ctx(),scope:s,snapshot:{scope:s,rows:[]}};
+   assert.equal(workflowAttachmentReadiness(c).fields[0].canReserveNew,false);
+   assert.throws(()=>preflightNewWorkflowAttachment(c,{...request,[key]:revision}));
+  }
+ }
+ const s={...scope,visitRevision:2147483645,submissionRevision:2147483645,stepRevision:2147483647};
+ const c={...ctx(),scope:s,snapshot:{scope:s,rows:[]}};
+ assert.equal(workflowAttachmentReadiness(c).fields[0].canReserveNew,true);
+ assert.deepEqual(preflightNewWorkflowAttachment(c,{...request,visitRevision:s.visitRevision,submissionRevision:s.submissionRevision,stepRevision:s.stepRevision}).scope,s);
+});

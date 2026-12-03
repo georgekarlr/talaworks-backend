@@ -1,5 +1,5 @@
 import {parseUnifiedForm} from './unified-form.ts';
-import {parseWorkflowAttachmentScope,validateWorkflowAttachmentSubmission,type WorkflowAttachmentScope} from './workflow-attachments.ts';
+import {hasWorkflowAttachmentRevisionHeadroom,parseWorkflowAttachmentScope,validateWorkflowAttachmentSubmission,type WorkflowAttachmentScope} from './workflow-attachments.ts';
 import {validateConditionalSubmission} from './workflow-conditions.ts';
 import {isAttachmentMime} from '../storage/attachment-formats.ts';
 import {MAX_STAGED_BYTES} from '../storage/staged-object-verifier.ts';
@@ -21,7 +21,7 @@ export function workflowAttachmentReadiness(ctx:AttachmentDraftContext){
   if(f.type!=='attachment')return [];
   const c=counts.get(f.id);if(!c)return fail();
   const activeCount=c.committed+c.pending,visible=!hidden.has(f.id);
-  return [{fieldId:f.id,visible,minimum:f.minFiles,maximum:f.maxFiles,activeCount,committedCount:visible?c.committed:0,pendingCount:c.pending,cleanupRequired:!visible&&activeCount>0,requirementsMet:visible?c.committed>=f.minFiles:activeCount===0,canReserveNew:visible&&(f.maxFiles===null||activeCount<f.maxFiles),transportMaxBytes:Math.min(MAX_STAGED_BYTES,f.maxBytes??MAX_STAGED_BYTES)}];
+  return [{fieldId:f.id,visible,minimum:f.minFiles,maximum:f.maxFiles,activeCount,committedCount:visible?c.committed:0,pendingCount:c.pending,cleanupRequired:!visible&&activeCount>0,requirementsMet:visible?c.committed>=f.minFiles:activeCount===0,canReserveNew:hasWorkflowAttachmentRevisionHeadroom(scope)&&visible&&(f.maxFiles===null||activeCount<f.maxFiles),transportMaxBytes:Math.min(MAX_STAGED_BYTES,f.maxBytes??MAX_STAGED_BYTES)}];
  });
  return {submissionId:scope.submissionId,visitRevision:scope.visitRevision,stepRevision:scope.stepRevision,submissionRevision:scope.submissionRevision,fields,pendingCount:full.pendingCount,attachmentRequirementsMet:full.pendingCount===0&&fields.every(f=>f.requirementsMet)};
 }

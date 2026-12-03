@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto';
 import {parseWorkflowReservationRequest,parseWorkflowReservationReceipt,parseWorkflowStoredTarget,parseWorkflowTransferClaim,createWorkflowAttachmentReadback,type WorkflowStoredRepository,type WorkflowStoredTarget,type WorkflowReadBinding,type WorkflowTransferClaim} from './workflow-attachment-transfer-contract.ts';
-import type {WorkflowAttachmentScope} from './workflow-attachments.ts';
+import {hasWorkflowAttachmentRevisionHeadroom,type WorkflowAttachmentScope} from './workflow-attachments.ts';
 import type {PrivateObjectStore,ObjectGeneration} from '../storage/private-object-store.ts';
 import {MAX_STAGED_BYTES,type StagedReservation} from '../storage/staged-object-verifier.ts';
 const fail=():never=>{throw Error('WORKFLOW_ATTACHMENT_TRANSFER_UNCONFIRMED');};
@@ -33,6 +33,7 @@ export function createWorkflowAttachmentTransfer(repo:WorkflowTransferRepository
   if(used)return fail();used=true;
   try{
    const e=parseWorkflowReservationRequest(original),r=parseWorkflowReservationReceipt(rawReceipt,e);
+   if(!hasWorkflowAttachmentRevisionHeadroom(e.scope))return fail();
    const scope={...e.scope,visitRevision:r.visitRevision,stepRevision:r.stepRevision,submissionRevision:r.submissionRevision};
    const live=()=>{const t=now();if(signal.aborted||!Number.isFinite(t)||t>=r.expiresAt)return fail();};
    live();if(!(input instanceof Uint8Array)||input.byteLength!==e.bytes||input.byteLength>MAX_STAGED_BYTES)return fail();

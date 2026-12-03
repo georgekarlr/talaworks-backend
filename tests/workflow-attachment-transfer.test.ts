@@ -42,3 +42,10 @@ test('marker and subsequent status must preserve exact claim and generation',asy
  const drift=setup({statuses:[{...stored,transferAttemptId:u(99)}]});await assert.rejects(drift.run());assert.deepEqual(drift.calls,['claim','put','marker','status']);
  const late=setup({statuses:[stored,{...stored,generation:'different'}]});await assert.rejects(late.run());assert.deepEqual(late.calls,['claim','put','marker','status','reader','status']);
 });
+test('last revision reservation cannot consume a durable claim or provider write',async()=>{
+ for(const key of ['visitRevision','submissionRevision'] as const){
+  const s=setup(),original={...request,scope:{...scope,[key]:2147483646}},last={...receipt,[key]:2147483647};
+  await assert.rejects(createWorkflowAttachmentTransfer(s.repo,[s.binding],()=>1)(original,last,bytes,s.controller.signal));
+  assert.deepEqual(s.calls,[]);
+ }
+});

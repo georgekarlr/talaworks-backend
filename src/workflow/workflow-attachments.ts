@@ -26,6 +26,11 @@ export function parseWorkflowAttachmentScope(raw:unknown):WorkflowAttachmentScop
  if(!rev(p.visitRevision)||!rev(p.stepRevision)||!rev(p.submissionRevision))return fail();
  return {...o,visitRevision:p.visitRevision,stepRevision:p.stepRevision,submissionRevision:p.submissionRevision};
 }
+// A new upload needs one visit/submission revision for reserve and one for
+// commit. This does not change the historical receipt parsing contract.
+export function hasWorkflowAttachmentRevisionHeadroom(scope:WorkflowAttachmentScope):boolean{
+ return scope.visitRevision<=2147483645&&scope.submissionRevision<=2147483645;
+}
 // Pending and expired reservations remain live until the authoritative
 // lifecycle releases them. A committed ID is projected only for a usable row.
 // No storage coordinates, hashes, filenames or ownership data in the result.
