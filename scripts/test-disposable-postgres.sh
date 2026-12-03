@@ -409,6 +409,56 @@ begin
 end $$;
 rollback;
 SQL
+  # Fixture-only synthetic committed generation and unclaimed reservation.
+  # Roll back service mutations, then remove the synthetic seed before quota checks.
+  admin <<'SQL'
+begin;
+update tw_identity.attachment_destinations set quota_bytes=10485760 where id='60000000-0000-4000-8000-000000000001';
+insert into tw_identity.approval_output_drafts(id,submission_id,author_id,case_revision)
+values ('a0000000-0000-4000-8000-000000000003','80000000-0000-4000-8000-000000000003','00000000-0000-4000-8000-000000000001',1);
+insert into tw_identity.approval_output_reservations(id,draft_id,destination_id,slot_id,request_key,expected_bytes,expected_mime,expected_sha256,expires_at)
+values ('c0000000-0000-4000-8000-000000000001','a0000000-0000-4000-8000-000000000003','60000000-0000-4000-8000-000000000001','70000000-0000-4000-8000-000000000002',gen_random_uuid(),10,'application/pdf',repeat('a',64),now()+interval '5 minutes');
+insert into tw_identity.approval_output_reservations(id,draft_id,destination_id,slot_id,request_key,expected_bytes,expected_mime,expected_sha256,expires_at,attempt_id,claim_revision,generation,committed_at,attachment_id)
+values ('c0000000-0000-4000-8000-000000000002','a0000000-0000-4000-8000-000000000003','60000000-0000-4000-8000-000000000001','70000000-0000-4000-8000-000000000002',gen_random_uuid(),10,'application/pdf',repeat('b',64),now()+interval '5 minutes',gen_random_uuid(),1,'fixture-staff-generation',now(),gen_random_uuid());
+commit;
+SQL
+  api verify-full <<'SQL'
+begin;
+set local role tw_attachment_service;
+set local request.jwt.claims='{"sub":"00000000-0000-4000-8000-000000000001","session_id":"10000000-0000-4000-8000-000000000001"}';
+do $$
+declare s uuid:='80000000-0000-4000-8000-000000000003';d uuid:='a0000000-0000-4000-8000-000000000003';p jsonb;receipt jsonb;
+begin
+ if not tw_identity.attachment_bind_runtime(jsonb_build_array(jsonb_build_object('destinationId','60000000-0000-4000-8000-000000000001','mode','talaworks_managed','fingerprint',repeat('a',64)))) then raise exception 'Expected manifest binding failed';end if;
+ p:=tw_identity.service_staff_output_page(s,1,1,false,null,100);
+ if p->'summary'->>'blockingCount' is distinct from '1' or p->'allowedCommands' ? 'approve_release' then raise exception 'Blocker ignored';end if;
+ receipt:=tw_identity.service_staff_output_command(s,1,jsonb_build_object('kind','remove','draftId',d,'reservationId','c0000000-0000-4000-8000-000000000001','revision',1,'confirm',true));
+ if receipt->>'revision' is distinct from '2' or receipt->>'released' is distinct from 'false' or receipt ? 'items' then raise exception 'Removal receipt mismatch';end if;
+ p:=tw_identity.service_staff_output_page(s,1,2,false,null,100);
+ if p->'summary'->>'activeCount' is distinct from '1' or not (p->'allowedCommands' ? 'approve_release') then raise exception 'Readiness did not reflect removal';end if;
+ receipt:=tw_identity.service_staff_output_command(s,1,jsonb_build_object('kind','approve_release','draftId',d,'caseRevision',1,'revision',2,'reason','Fixture reviewed','confirm',true));
+ if receipt->>'caseRevision' is distinct from '2' or receipt->>'revision' is distinct from '2' or receipt->>'released' is distinct from 'true' or receipt ? 'items' then raise exception 'Release receipt mismatch';end if;
+ p:=tw_identity.service_staff_output_page(s,2,2,false,null,100);
+ if p->'summary'->>'released' is distinct from 'true' or jsonb_array_length(p->'allowedCommands')<>0 or p->'items'->0->>'canRemove' is distinct from 'false' then raise exception 'Released draft remained editable';end if;
+end $$;
+rollback;
+SQL
+  worker verify-full <<'SQL'
+begin;
+set local role tw_attachment_cleanup;
+do $$begin
+ begin perform tw_identity.service_staff_output_page('80000000-0000-4000-8000-000000000003',1,null,true,null,100);raise exception 'Worker staff page accepted';exception when insufficient_privilege then null;end;
+ begin perform tw_identity.service_staff_output_command('80000000-0000-4000-8000-000000000003',1,'{"kind":"create","caseRevision":1}');raise exception 'Worker command accepted';exception when insufficient_privilege then null;end;
+end $$;
+rollback;
+SQL
+  admin <<'SQL'
+begin;
+delete from tw_identity.approval_output_reservations where draft_id='a0000000-0000-4000-8000-000000000003';
+delete from tw_identity.approval_output_drafts where id='a0000000-0000-4000-8000-000000000003';
+update tw_identity.attachment_destinations set quota_bytes=1025 where id='60000000-0000-4000-8000-000000000001';
+commit;
+SQL
   admin <<'SQL'
 update tw_identity.data_intake_gate set staff_output_pages_enabled=false where singleton;
 SQL
