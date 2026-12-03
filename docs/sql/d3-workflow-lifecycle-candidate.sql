@@ -227,6 +227,7 @@ begin
  update tw_identity.workflow_submission_units set state='accepted',revision=revision+1 where id=u.id returning * into u;
  update tw_identity.workflow_visits set revision=revision+1 where id=v.id returning * into v;
  update tw_identity.workflow_step_instances set revision=revision+1 where id=s.id returning * into s;
+ insert into tw_identity.workflow_chat_entries(org_id,visit_id,kind,submission_unit_id) values(v.org_id,v.id,'submission_accepted',u.id);
  return tw_identity.workflow_unit_receipt(v,s,u);
 end $$;
 -- Full readiness, not a paginated UI count. Primary and all required requests
