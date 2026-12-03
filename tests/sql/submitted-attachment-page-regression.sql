@@ -86,4 +86,25 @@ begin
  perform set_config('request.jwt.claims','{"sub":"00000000-0000-4000-8000-000000000004","session_id":"10000000-0000-4000-8000-000000000004"}',true);
  begin perform tw_identity.submitted_attachment_page(s,cursor_id,100);raise exception 'Cross-tenant cursor accepted';exception when insufficient_privilege then null;end;
 end $$;
+
+-- Exercise the separately gated invoker wrapper under the actual authenticated role.
+set local role authenticated;
+select set_config('request.jwt.claims','{"sub":"00000000-0000-4000-8000-000000000002","session_id":"10000000-0000-4000-8000-000000000002"}',true);
+do $$begin
+ begin perform public.tw_d2_submitted_attachment_page('80000000-0000-4000-8000-000000000001',null,100);raise exception 'Disabled RPC accepted';exception when insufficient_privilege then null;end;
+ begin perform tw_identity.submitted_attachment_page('80000000-0000-4000-8000-000000000001',null,100);raise exception 'Private function exposed';exception when insufficient_privilege then null;end;
+end $$;
+reset role;
+update tw_identity.data_intake_gate set attachment_pages_enabled=true where singleton;
+set local role authenticated;
+do $$declare p jsonb;begin
+ p:=public.tw_d2_submitted_attachment_page('80000000-0000-4000-8000-000000000001',null,100);
+ if jsonb_array_length(p->'items')<>100 then raise exception 'Authenticated page denied';end if;
+ perform set_config('request.jwt.claims','{"sub":"00000000-0000-4000-8000-000000000004","session_id":"10000000-0000-4000-8000-000000000004"}',true);
+ begin perform public.tw_d2_submitted_attachment_page('80000000-0000-4000-8000-000000000001',(p->>'nextCursor')::uuid,100);raise exception 'Cross-tenant RPC accepted';exception when insufficient_privilege then null;end;
+end $$;
+reset role;
+do $$begin
+ if has_function_privilege('anon','public.tw_d2_submitted_attachment_page(uuid,uuid,integer)','EXECUTE') or has_function_privilege('tw_attachment_service','tw_identity.submitted_attachment_page_authorized(uuid,uuid,integer)','EXECUTE') or has_function_privilege('tw_attachment_cleanup','tw_identity.submitted_attachment_page_authorized(uuid,uuid,integer)','EXECUTE') then raise exception 'Unexpected page RPC grant';end if;
+end $$;
 rollback;
