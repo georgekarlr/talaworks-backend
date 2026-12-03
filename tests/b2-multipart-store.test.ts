@@ -116,3 +116,21 @@ test('expired mutations and invalid transport scope fail before provider access'
  assert.equal(f.calls.length,0);
  f.setState('start');assert.deepEqual(await f.store.reconcileStart({...target,expiresAt:1},sig()),ref);
 });
+
+test('mismatched start and finish responses fail closed without a second mutation',async()=>{
+ const a=fixture('wrong-start');await assert.rejects(a.store.start(target,sig()));
+ assert.deepEqual(await a.store.reconcileStart(target,sig()),ref);
+ assert.equal(a.calls.filter(c=>c==='b2_start_large_file').length,1);
+ const z=fixture('wrong-finish');z.setState('start');await write(z,1);await write(z,2);
+ await assert.rejects(z.store.finish(target,ref,intents,sig()));
+ assert.deepEqual(await z.store.reconcileFinished(target,ref,sig()),{objectId,generation:providerId});
+ assert.equal(z.calls.filter(c=>c==='b2_finish_large_file').length,1);
+});
+test('cancelled operations and invalid reference cannot reach the provider',async()=>{
+ const f=fixture(),c=new AbortController();c.abort();
+ await assert.rejects(f.store.start(target,c.signal));
+ await assert.rejects(f.store.reconcileStart(target,c.signal));
+ await assert.rejects(f.store.reconcilePart(target,{...ref,objectId:sessionId},intents[0],sig()));
+ await assert.rejects(f.store.finish(target,ref,[intents[1],intents[0]],sig()));
+ assert.equal(f.calls.length,0);
+});
