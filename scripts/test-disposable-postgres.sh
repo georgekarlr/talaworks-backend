@@ -80,6 +80,9 @@ sql_sequence=(
   tests/sql/output-visibility-boundary-regression.sql
   docs/sql/d2-output-command-candidate.sql
   tests/sql/output-command-boundary-regression.sql
+  docs/sql/d2-submitted-attachment-page-candidate.sql
+  tests/sql/submitted-attachment-page-boundary-regression.sql
+  tests/sql/submitted-attachment-page-regression.sql
 )
 if [[ $# -gt 1 || ($# -eq 1 && "$1" != "--check-only" && "$1" != "--tls" && "$1" != "--tls-node") ]]; then
   echo "Usage: bash scripts/test-disposable-postgres.sh [--check-only|--tls|--tls-node]" >&2
