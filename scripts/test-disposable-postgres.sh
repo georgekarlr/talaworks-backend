@@ -94,6 +94,8 @@ sql_sequence=(
   docs/sql/d2-attachment-readiness-candidate.sql
   docs/sql/d2-draft-attachment-page-candidate.sql
   tests/sql/attachment-readiness-regression.sql
+  docs/sql/d2-multipart-ledger-candidate.sql
+  tests/sql/multipart-ledger-regression.sql
 )
 if [[ $# -gt 1 || ($# -eq 1 && "$1" != "--check-only" && "$1" != "--tls" && "$1" != "--tls-node") ]]; then
   echo "Usage: bash scripts/test-disposable-postgres.sh [--check-only|--tls|--tls-node]" >&2
