@@ -148,12 +148,12 @@ create trigger workflow_step_write_guard before insert or update on tw_identity.
 create trigger workflow_unit_write_guard before insert or update on tw_identity.workflow_submission_units for each row execute function tw_identity.workflow_guard_child();
 create trigger workflow_chat_write_guard before insert on tw_identity.workflow_chat_entries for each row execute function tw_identity.workflow_guard_child();
 create function tw_identity.workflow_guard_visit() returns trigger
-language plpgsql security definer set search_path='' as $
+language plpgsql security definer set search_path='' as $$
 begin
  if tg_op='DELETE' then raise exception 'Dedicated deletion required' using errcode='42501';end if;
  if (to_jsonb(new)-array['revision','state']) is distinct from (to_jsonb(old)-array['revision','state']) or exists(select 1 from tw_identity.workflow_owner_deletions where visit_id=old.id) then raise exception 'Workflow visit immutable or frozen' using errcode='42501';end if;
  return new;
-end $;
+end $$;
 create trigger workflow_visit_guard before update or delete on tw_identity.workflow_visits for each row execute function tw_identity.workflow_guard_visit();
 create function tw_identity.workflow_immutable_record() returns trigger language plpgsql set search_path='' as $$
 begin raise exception 'Workflow record immutable' using errcode='42501';end $$;
