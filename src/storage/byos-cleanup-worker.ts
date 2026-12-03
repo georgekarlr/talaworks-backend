@@ -21,13 +21,14 @@ export async function runBoundCleanup(reservationId:string,binding:CleanupBindin
  };
  return reconcileAttachmentRemoval(reservationId,bound,id=>id===binding.destinationId?store:undefined,signal);
 }
-export async function runStorageCleanupOnce(env:Record<string,string|undefined>,reservationId:string,mode:DestinationMode,poolFactory=createRestrictedPool,http:typeof fetch=fetch){
+async function runScopedCleanupOnce(env:Record<string,string|undefined>,reservationId:string,mode:DestinationMode,kind:'applicant'|'output',poolFactory=createRestrictedPool,http:typeof fetch=fetch){
  let pool:RestrictedPool|undefined;
  try{
+  if(kind==='output'&&(env.TALAWORKS_STAFF_OUTPUT_CLEANUP_ENABLED!=='true'||env.TALAWORKS_STAFF_OUTPUT_CLEANUP_REVIEWED!=='true'))throw Error();
   const config=boundCleanupConfig(env,mode);
   if(!config||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(reservationId))throw Error();
   pool=poolFactory(config.db);
-  const repo=createCleanupRepository(pool,config.binding);
+  const repo=createCleanupRepository(pool,config.binding,kind);
   // First require an authorized pending target. No provider calls for denied work.
   const target=await repo.target(reservationId);
   if(target.destinationId!==config.binding.destinationId)throw Error();
@@ -38,5 +39,8 @@ export async function runStorageCleanupOnce(env:Record<string,string|undefined>,
  }catch{throw Error('BYOS_CLEANUP_UNCONFIRMED');}
  finally{if(pool)await pool.end().catch(()=>{});}
 }
+
+export const runStorageCleanupOnce=(env:Record<string,string|undefined>,reservationId:string,mode:DestinationMode,poolFactory=createRestrictedPool,http:typeof fetch=fetch)=>runScopedCleanupOnce(env,reservationId,mode,'applicant',poolFactory,http);
+export const runOutputCleanupOnce=(env:Record<string,string|undefined>,reservationId:string,mode:DestinationMode,poolFactory=createRestrictedPool,http:typeof fetch=fetch)=>runScopedCleanupOnce(env,reservationId,mode,'output',poolFactory,http);
 
 export const runByosCleanupOnce=(env:Record<string,string|undefined>,reservationId:string,poolFactory=createRestrictedPool,http:typeof fetch=fetch)=>runStorageCleanupOnce(env,reservationId,'byos',poolFactory,http);
