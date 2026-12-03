@@ -3,6 +3,8 @@ do $$begin
  if exists(select 1 from tw_identity.data_intake_gate where approval_output_enabled) then raise exception 'Unexpected output activation';end if;
  if has_table_privilege('authenticated','tw_identity.approval_output_rule_versions','SELECT,INSERT,UPDATE,DELETE') or has_table_privilege('tw_attachment_service','tw_identity.approval_output_rule_versions','SELECT,INSERT,UPDATE,DELETE') then raise exception 'Output policy privilege boundary failed';end if;
  perform tw_identity.validate_approval_output_slots('status_only','[]');
+ perform tw_identity.validate_approval_output_slots('required_files','[{"slotId":"70000000-0000-4000-8000-000000000001","label":"Unlimited","minFiles":6,"maxFiles":null,"maxBytes":null,"allowedMimeTypes":["application/pdf"]}]');
+ begin perform tw_identity.validate_approval_output_slots('required_files','[{"slotId":"70000000-0000-4000-8000-000000000001","label":"Invalid","minFiles":6,"maxFiles":5,"maxBytes":10000000,"allowedMimeTypes":["application/pdf"]}]');raise exception 'Invalid count accepted';exception when invalid_parameter_value then null;end;
  begin perform tw_identity.validate_approval_output_slots('required_files','[]');raise exception 'Missing required slots accepted';exception when invalid_parameter_value then null;end;
 end $$;
 insert into auth.users(id,email,email_confirmed_at)
