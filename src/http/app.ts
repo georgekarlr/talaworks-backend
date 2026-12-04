@@ -170,11 +170,14 @@ export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch, 
       }
       const multipart=multipartRoute(path);
       if(multipart){
+        // Close rejected requests with an unread body rather than reusing that connection.
+        try{
         if(!filesEnabled||!attachmentService?.fileLifecycle||!multipartHandler||multipart.draftId!==null&&!staffOutputTransfersEnabled())throw new ApiError(503,'SERVICE_UNAVAILABLE');
         if(method!=='POST')throw new ApiError(405,'METHOD_NOT_ALLOWED');
         if(parsed.search)throw new ApiError(400,'INVALID_REQUEST');
         throttle('multipart:'+req.socket.remoteAddress);
         return json(res,200,await multipartHandler(req,res,multipart,()=>gateway.verifiedTransferActor(token)));
+        }catch(e){if(!req.complete&&!res.headersSent)res.setHeader('connection','close');throw e;}
       }
       const staffTransfer=path.match(/^\/api\/v1\/data-submissions\/([^/]+)\/output-drafts\/([^/]+)\/output-reservations(?:\/([^/]+)\/transfer)?$/);
       if(staffTransfer){
