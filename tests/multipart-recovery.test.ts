@@ -57,9 +57,9 @@ test('repository pins cleanup binding and validates release before acknowledged 
  let lost=true,wrong=false;const calls:string[]=[];
  const pool:TransferPool={async connect(){return {async query(sql,args){calls.push(sql);
   if(sql==='COMMIT'&&lost){lost=false;throw Error('unknown commit');}
-  if(sql.includes('multipart_recovery_target'))return {rows:[{value:{...recover('part'),work:{...work,fingerprint:wrong?'e'.repeat(64):fingerprint}}}]};
-  if(sql.includes('multipart_record_recovered')){assert.equal(args?.[8],partAttemptId);assert.equal(args?.[12],intent.sha256);return {rows:[{value:progress('part')}]};}
-  if(sql.includes('multipart_release_capacity')){assert.deepEqual(args,[sessionId,cleanupKey,transferAttemptId,objectId,destinationId,fingerprint,'talaworks_managed',providerId,'cancel']);return {rows:[{value:receipt}]};}
+  if(sql.includes('tw_identity.worker_multipart_recovery_target('))return {rows:[{value:{...recover('part'),work:{...work,fingerprint:wrong?'e'.repeat(64):fingerprint}}}]};
+  if(sql.includes('tw_identity.worker_multipart_record_recovered(')){assert.equal(args?.[8],partAttemptId);assert.equal(args?.[12],intent.sha256);return {rows:[{value:progress('part')}]};}
+  if(sql.includes('tw_identity.worker_multipart_release_capacity(')){assert.deepEqual(args,[sessionId,cleanupKey,transferAttemptId,objectId,destinationId,fingerprint,'talaworks_managed',providerId,'cancel']);return {rows:[{value:receipt}]};}
   return {rows:[]};},release(){}};}};
  const repo=createMultipartRecoveryRepository(pool,{destinationId,fingerprint,mode:'talaworks_managed'});
  await assert.rejects(repo.release(confirmed));assert.ok(calls.includes('ROLLBACK'));
