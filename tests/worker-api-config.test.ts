@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readWorkerApiConfig} from '../src/workers/api-config.ts';
-const fixture={TALAWORKS_WORKER_API_REVIEWED:'true',SUPABASE_URL:'https://example.supabase.co',SUPABASE_PUBLISHABLE_KEY:'sb_publishable_test',FRONTEND_ORIGIN:'https://app.example.test',TALAWORKS_AUTH_PRIVATE_KEY_PEM:'synthetic-not-a-real-key',TALAWORKS_AUTH_KEY_ID:'test',TALAWORKS_AUTH_CHALLENGE_SECRET:'x'.repeat(32)};
+const fixture={TALAWORKS_WORKER_API_REVIEWED:'true',SUPABASE_URL:'https://example.supabase.co',SUPABASE_PUBLISHABLE_KEY:'sb_publishable_test',FRONTEND_ORIGIN:'https://app.example.test',TALAWORKS_AUTH_PRIVATE_KEY_PEM:'synthetic-not-a-real-key',TALAWORKS_AUTH_KEY_ID:'test',TALAWORKS_AUTH_CHALLENGE_SECRET:'a'.repeat(64)};
 test('explicit review and complete bindings required',()=>{
  assert.equal(readWorkerApiConfig({}),undefined);
  assert.equal(readWorkerApiConfig({...fixture,TALAWORKS_WORKER_API_REVIEWED:'false'}),undefined);
@@ -16,4 +16,8 @@ test('all optional feature flags remain off for first API-only release',()=>{
  assert.equal(readWorkerApiConfig({...fixture,[flag]:'true'}),undefined);
  assert.ok(readWorkerApiConfig({...fixture,[flag]:'false'}));
  }
+});
+
+test('credential metadata matches the existing credential service contract',()=>{
+ for(const patch of [{TALAWORKS_AUTH_KEY_ID:'bad key'},{TALAWORKS_AUTH_KEY_ID:'a'.repeat(81)},{TALAWORKS_AUTH_CHALLENGE_SECRET:'a'.repeat(32)},{TALAWORKS_AUTH_CHALLENGE_SECRET:'z'.repeat(64)}])assert.equal(readWorkerApiConfig({...fixture,...patch}),undefined);
 });
