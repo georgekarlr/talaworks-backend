@@ -1,0 +1,53 @@
+name: Backend CI
+
+on:
+  push:
+    branches: [stage-1]
+  pull_request:
+    branches: [stage-1]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backend-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit-tests:
+    name: Node ${{ matrix.node }} backend tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['22.18.0', '22.x']
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up supported Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+          check-latest: true
+          package-manager-cache: false
+      - name: Verify runtime and install locked dependencies
+        env:
+          npm_config_engine_strict: 'true'
+        run: |
+          node --version
+          npm --version
+          npm ci --ignore-scripts --no-audit --no-fund
+          git diff --exit-code -- package.json package-lock.json
+      - name: Run backend tests with loopback-only networking
+        shell: bash
+        run: |
+          # HTTP fixture tests may listen on loopback, but no external service
+          # is reachable. Run the test process as the unprivileged runner.
+          sudo --non-interactive unshare --net -- bash -euc '
+            ip link set lo up
+            exec runuser -u "$1" -- env -i PATH="$2" HOME="$3" CI=true npm test
+          ' _ "$(id -un)" "$PATH" "$HOME"
