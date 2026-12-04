@@ -1,0 +1,19 @@
+import type {OnlineConfig} from '../http/gateway.ts';
+
+// Only the existing HTTP identity routes are admitted in this first Worker release.
+// File services, registration, recovery, renewal and group/data feature flags stay off.
+export function readWorkerApiConfig(env:Record<string,unknown>):OnlineConfig|undefined {
+ if(env.TALAWORKS_WORKER_API_REVIEWED!=='true') return undefined;
+ for(const [name,value] of Object.entries(env)) {
+  if(name.startsWith('TALAWORKS_')&&name.endsWith('_ENABLED')&&value!=='false'&&value!==undefined) return undefined;
+ }
+ const url=env.SUPABASE_URL,key=env.SUPABASE_PUBLISHABLE_KEY,origin=env.FRONTEND_ORIGIN;
+ const privateKeyPem=env.TALAWORKS_AUTH_PRIVATE_KEY_PEM,keyId=env.TALAWORKS_AUTH_KEY_ID,challengeSecret=env.TALAWORKS_AUTH_CHALLENGE_SECRET;
+ if(typeof url!=='string'||typeof key!=='string'||typeof origin!=='string'||typeof privateKeyPem!=='string'||typeof keyId!=='string'||typeof challengeSecret!=='string')return undefined;
+ try{
+  const u=new URL(url),o=new URL(origin);
+  if(u.protocol!=='https:'||!(/^[a-z0-9]+\.supabase\.co$/.test(u.hostname))||u.origin!==url||o.protocol!=='https:'||o.origin!==origin)return undefined;
+  if(!/^sb_publishable_[A-Za-z0-9_-]+$/.test(key)||!privateKeyPem.trim()||privateKeyPem.length>16384||!keyId.trim()||keyId.length>128||challengeSecret.length<32||challengeSecret.length>1024)return undefined;
+  return {url,publishableKey:key,allowedOrigin:origin,credentialConfig:{privateKeyPem,keyId,challengeSecret}};
+ }catch{return undefined;}
+}
