@@ -15,6 +15,7 @@ import {draftPageRequest,draftPageProjection} from './draft-attachment-page.ts';
 import {attachmentPageRequest,attachmentPageProjection} from './attachment-page.ts';
 import {parseOutputReservation,parseOutputReceipt} from '../storage/output-transfer-repository.ts';
 import {reserveInput,transferHeaders,type AttachmentService} from './attachment-service.ts';
+import {createMultipartHttpHandler,multipartRoute,type MultipartServiceFactory} from './multipart.ts';
 
 function json(res: ServerResponse, status: number, body: unknown) {
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
@@ -59,10 +60,11 @@ function authThrottle() {
     buckets.set(key,old?{...old,count:old.count+1}:{count:1,until:now+60000});
   };
 }
-export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch, attachmentService?: AttachmentService) {
+export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch, attachmentService?: AttachmentService, multipartFactory?: MultipartServiceFactory) {
   const gateway = config ? createGateway(config, fetcher) : null;
   const credentials = gateway && config?.credentialConfig ? createCredentialService(config.credentialConfig,gateway) : null;
   const throttle=authThrottle();
+  const multipartHandler=config?.multipartHttpEnabled===true&&multipartFactory?createMultipartHttpHandler(multipartFactory):undefined;
   const dataEnabled=config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true;
   const filesEnabled=dataEnabled&&config?.dataProcessingEnabled===true&&config?.attachmentPlanningEnabled===true;
   // Use the same availability predicates for discovery and dispatch.
@@ -80,7 +82,7 @@ export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch, 
       if(origin && config?.allowedOrigin===origin) {
         res.setHeader('access-control-allow-origin',origin);
         res.setHeader('vary','Origin');
-        res.setHeader('access-control-allow-headers','authorization, content-type, x-talaworks-contract, x-talaworks-session-renewal, x-talaworks-draft-revision');
+        res.setHeader('access-control-allow-headers','authorization, content-type, x-talaworks-contract, x-talaworks-session-renewal, x-talaworks-draft-revision, x-talaworks-case-revision, x-talaworks-part-number, x-talaworks-part-offset');
         res.setHeader('access-control-allow-methods','GET, POST, DELETE, OPTIONS');
       }
       if(origin && origin!==config?.allowedOrigin) throw new ApiError(403,'ACCESS_DENIED');
@@ -165,6 +167,14 @@ export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch, 
           return json(res,200,await attachmentService.fileLifecycle(verify,{kind:'command',submissionId:id(fileCommand[1]),revision:b.p_revision!,command:b.p_command,values:b.p_values??null}));
         }
         throw new ApiError(405,'METHOD_NOT_ALLOWED');
+      }
+      const multipart=multipartRoute(path);
+      if(multipart){
+        if(!filesEnabled||!attachmentService?.fileLifecycle||!multipartHandler||multipart.draftId!==null&&!staffOutputTransfersEnabled())throw new ApiError(503,'SERVICE_UNAVAILABLE');
+        if(method!=='POST')throw new ApiError(405,'METHOD_NOT_ALLOWED');
+        if(parsed.search)throw new ApiError(400,'INVALID_REQUEST');
+        throttle('multipart:'+req.socket.remoteAddress);
+        return json(res,200,await multipartHandler(req,res,multipart,()=>gateway.verifiedTransferActor(token)));
       }
       const staffTransfer=path.match(/^\/api\/v1\/data-submissions\/([^/]+)\/output-drafts\/([^/]+)\/output-reservations(?:\/([^/]+)\/transfer)?$/);
       if(staffTransfer){
