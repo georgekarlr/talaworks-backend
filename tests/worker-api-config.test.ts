@@ -1,0 +1,23 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readWorkerApiConfig} from '../src/workers/api-config.ts';
+const fixture={TALAWORKS_WORKER_API_REVIEWED:'true',SUPABASE_URL:'https://example.supabase.co',SUPABASE_PUBLISHABLE_KEY:'sb_publishable_test',FRONTEND_ORIGIN:'https://app.example.test',TALAWORKS_AUTH_PRIVATE_KEY_PEM:'synthetic-not-a-real-key',TALAWORKS_AUTH_KEY_ID:'test',TALAWORKS_AUTH_CHALLENGE_SECRET:'a'.repeat(64)};
+test('explicit review and complete bindings required',()=>{
+ assert.equal(readWorkerApiConfig({}),undefined);
+ assert.equal(readWorkerApiConfig({...fixture,TALAWORKS_WORKER_API_REVIEWED:'false'}),undefined);
+ for(const k of Object.keys(fixture))assert.equal(readWorkerApiConfig({...fixture,[k]:undefined}),undefined);
+ assert.ok(readWorkerApiConfig(fixture));
+});
+test('rejects privileged key, wrong provider/origin and unsafe URLs',()=>{
+ for(const patch of [{SUPABASE_PUBLISHABLE_KEY:'sb_secret_test'},{SUPABASE_URL:'https://example.supabase.co.evil.test'},{SUPABASE_URL:'https://example.supabase.co/path'},{FRONTEND_ORIGIN:'http://app.example.test'},{FRONTEND_ORIGIN:'https://app.example.test?x=1'},{FRONTEND_ORIGIN:'https://user@app.example.test'}])assert.equal(readWorkerApiConfig({...fixture,...patch}),undefined);
+});
+test('all optional feature flags remain off for first API-only release',()=>{
+ for(const flag of ['TALAWORKS_ATTACHMENT_TRANSFER_ENABLED','TALAWORKS_REGISTRATION_ENABLED','TALAWORKS_SESSION_RENEWAL_ENABLED','TALAWORKS_GROUP_DIRECTORY_ENABLED','TALAWORKS_FUTURE_ENABLED']){
+ assert.equal(readWorkerApiConfig({...fixture,[flag]:'true'}),undefined);
+ assert.ok(readWorkerApiConfig({...fixture,[flag]:'false'}));
+ }
+});
+
+test('credential metadata matches the existing credential service contract',()=>{
+ for(const patch of [{TALAWORKS_AUTH_KEY_ID:'bad key'},{TALAWORKS_AUTH_KEY_ID:'a'.repeat(81)},{TALAWORKS_AUTH_CHALLENGE_SECRET:'a'.repeat(32)},{TALAWORKS_AUTH_CHALLENGE_SECRET:'z'.repeat(64)}])assert.equal(readWorkerApiConfig({...fixture,...patch}),undefined);
+});
