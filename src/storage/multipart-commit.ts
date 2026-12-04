@@ -21,7 +21,7 @@ function receipt(raw:unknown,s:MultipartScope,bytes?:number):MultipartCommitRece
  if(Object.keys(r).sort().join(',')!==(s.draftId===null?'attachmentId,bytes,mime,revision,slotId,submissionId':'attachmentId,bytes,draftId,mime,revision,slotId,submissionId')||!id(r.attachmentId)||!id(r.slotId)||r.submissionId!==s.submissionId||r.revision!==s.revision+1||!integer(r.bytes,5000001,MAX_STAGED_BYTES)||bytes!==undefined&&r.bytes!==bytes||!isAttachmentMime(r.mime)||s.draftId!==null&&r.draftId!==s.draftId)return fail();
  return {attachmentId:r.attachmentId,submissionId:s.submissionId,slotId:r.slotId,revision:s.revision+1,bytes:r.bytes,mime:r.mime,...(s.draftId===null?{}:{draftId:s.draftId})};
 }
-// Internal candidate only. No route or SQL execution grant. One service instance
+// Internal service only. No route or runtime registration. One service instance
 // pins the verified actor/session across lookup, both status reads and commit.
 // Store binding is trusted server configuration; never populated from a client.
 export function createMultipartCommitService(pool:TransferPool,verify:()=>Promise<VerifiedActor>,bindings:readonly MultipartReadBinding[],now=Date.now){
@@ -43,7 +43,7 @@ export function createMultipartCommitService(pool:TransferPool,verify:()=>Promis
  async function lookup(s:MultipartScope,sessionId:string,signal:AbortSignal){
   return transferTransaction(pool,verified,true,async c=>{
    live(signal);
-   const r=await c.query('SELECT tw_identity.multipart_lookup_commit($1::uuid,$2::uuid,$3::uuid,$4::integer,$5::integer,$6::uuid) AS value',args(s,sessionId));
+   const r=await c.query('SELECT tw_identity.service_multipart_lookup_commit($1::uuid,$2::uuid,$3::uuid,$4::integer,$5::integer,$6::uuid) AS value',args(s,sessionId));
    if(r.rows.length!==1)return fail();const v=r.rows[0].value;
    return v===null?null:receipt(v,s);
   },manifest);
@@ -53,7 +53,7 @@ export function createMultipartCommitService(pool:TransferPool,verify:()=>Promis
   live(signal,e.expiresAt);
   return transferTransaction(pool,verified,true,async c=>{
    live(signal,e.expiresAt);
-   const r=await c.query('SELECT tw_identity.multipart_commit_verified($1::uuid,$2::uuid,$3::uuid,$4::integer,$5::integer,$6::uuid,$7::uuid,$8::uuid,$9::uuid,$10::text,$11::text,$12::text,$13::bigint,$14::text,$15::bigint) AS value',[...args(s,sessionId),e.transferAttemptId,e.objectId,e.destinationId,e.fingerprint,e.mode,e.generation,e.bytes,e.sha256,e.expiresAt]);
+   const r=await c.query('SELECT tw_identity.service_multipart_commit_verified($1::uuid,$2::uuid,$3::uuid,$4::integer,$5::integer,$6::uuid,$7::uuid,$8::uuid,$9::uuid,$10::text,$11::text,$12::text,$13::bigint,$14::text,$15::bigint) AS value',[...args(s,sessionId),e.transferAttemptId,e.objectId,e.destinationId,e.fingerprint,e.mode,e.generation,e.bytes,e.sha256,e.expiresAt]);
    if(r.rows.length!==1)return fail();return receipt(r.rows[0].value,s,e.bytes);
   },manifest);
  }
