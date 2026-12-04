@@ -2,6 +2,7 @@ import {buildDestinationManifest,byosTransferAdapterConfig,type RuntimeDestinati
 import {createAttachmentService} from '../http/attachment-service.ts';
 import {createB2PrivateStore,verifyManagedDestination} from './b2-private-store.ts';
 import {attachmentRuntimeConfig} from './attachment-runtime-config.ts';
+import {multipartRuntimeRequested,prepareMultipartService} from './multipart-runtime.ts';
 import type {TransferPool} from './transfer-repository.ts';
 import {createRestrictedPool,type RestrictedPool} from './restricted-pool.ts';
 export {createRestrictedPool} from './restricted-pool.ts';
@@ -21,6 +22,7 @@ export async function preflightAttachmentDatabase(pool:TransferPool,manifest:Run
 export async function prepareAttachmentRuntime(env:Record<string,string|undefined>,poolFactory=createRestrictedPool,http:typeof fetch=fetch){
  let pool:RestrictedPool|undefined;
  try{
+  const multipartRequested=multipartRuntimeRequested(env);
   const config=attachmentRuntimeConfig(env);if(!config)return null;
   pool=poolFactory(config);
   const manifest=buildDestinationManifest(config.stores,config.byosStores);
@@ -29,6 +31,7 @@ export async function prepareAttachmentRuntime(env:Record<string,string|undefine
   const adapterConfigs=[...config.stores,...config.byosStores].map(byosTransferAdapterConfig);
   for(const store of adapterConfigs)await verifyManagedDestination(store,deadline,http);
   const stores=new Map(adapterConfigs.map(x=>[x.destinationId,createB2PrivateStore(x,http)]));
-  return {service:createAttachmentService(pool,stores,env.TALAWORKS_FILE_LIFECYCLE_ENABLED==='true',manifest,{management:env.TALAWORKS_APPROVAL_OUTPUT_MANAGEMENT_ENABLED==='true',downloads:env.TALAWORKS_APPROVAL_OUTPUT_DOWNLOADS_ENABLED==='true',pages:env.TALAWORKS_RELEASED_OUTPUT_PAGES_ENABLED==='true',staffPages:env.TALAWORKS_STAFF_OUTPUT_PAGES_ENABLED==='true',staffTransfers:env.TALAWORKS_STAFF_OUTPUT_TRANSFERS_ENABLED==='true'&&env.TALAWORKS_STAFF_OUTPUT_TRANSFERS_REVIEWED==='true',verifiedDownloadSpool:env.TALAWORKS_VERIFIED_DOWNLOAD_SPOOL_ENABLED==='true'&&env.TALAWORKS_VERIFIED_DOWNLOAD_SPOOL_REVIEWED==='true'}),close:()=>pool!.end()};
+  const multipart=multipartRequested?await prepareMultipartService(pool,config,http,deadline):undefined;
+  return {multipart,service:createAttachmentService(pool,stores,env.TALAWORKS_FILE_LIFECYCLE_ENABLED==='true',manifest,{management:env.TALAWORKS_APPROVAL_OUTPUT_MANAGEMENT_ENABLED==='true',downloads:env.TALAWORKS_APPROVAL_OUTPUT_DOWNLOADS_ENABLED==='true',pages:env.TALAWORKS_RELEASED_OUTPUT_PAGES_ENABLED==='true',staffPages:env.TALAWORKS_STAFF_OUTPUT_PAGES_ENABLED==='true',staffTransfers:env.TALAWORKS_STAFF_OUTPUT_TRANSFERS_ENABLED==='true'&&env.TALAWORKS_STAFF_OUTPUT_TRANSFERS_REVIEWED==='true',verifiedDownloadSpool:env.TALAWORKS_VERIFIED_DOWNLOAD_SPOOL_ENABLED==='true'&&env.TALAWORKS_VERIFIED_DOWNLOAD_SPOOL_REVIEWED==='true'}),close:()=>pool!.end()};
  }catch{if(pool)await pool.end().catch(()=>{});return fail();}
 }
