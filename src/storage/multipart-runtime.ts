@@ -39,9 +39,15 @@ export async function prepareMultipartService(pool:TransferPool,config:Pick<Runt
  // No credentials, provider references, work projections or raw repositories
  // leave this server-only factory. Provider finish is not a canonical commit.
  return (verify:()=>Promise<VerifiedActor>)=>{
-  const repo=createMultipartRepository(pool,verify,manifest);
+  let actor:VerifiedActor|undefined;
+  const verified=async()=>{
+   const a=await verify();
+   if(!a||typeof a.principalId!=='string'||typeof a.sessionId!=='string'||actor&&(a.principalId!==actor.principalId||a.sessionId!==actor.sessionId))return fail();
+   actor={principalId:a.principalId,sessionId:a.sessionId};return {...actor};
+  };
+  const repo=createMultipartRepository(pool,verified,manifest);
   const upload=createMultipartOrchestrator(repo,id=>uploads.get(id));
-  const commit=createMultipartCommitService(pool,verify,bindings);
+  const commit=createMultipartCommitService(pool,verified,bindings);
   return Object.freeze({...upload,commit});
  };
 }
