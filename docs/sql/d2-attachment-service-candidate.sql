@@ -1,5 +1,13 @@
 -- Disposable database candidate after D2.3. No login, credentials or live role membership.
 begin;
+set local lock_timeout='5s';
+set local statement_timeout='60s';
+do $guard$
+begin
+ if (select count(*) from tw_identity.data_intake_gate)<>1 or not exists(select 1 from tw_identity.data_intake_gate where singleton and not enabled and not processing_enabled and not attachment_planning_enabled and not attachment_reservations_enabled and not attachment_transfers_enabled) then raise exception 'D2 service requires all five gates disabled'; end if;
+ if exists(select 1 from pg_roles where rolname='tw_attachment_service') then raise exception 'D2 service role already exists'; end if;
+ if exists(select 1 from pg_proc p join pg_namespace n on n.oid=p.pronamespace where (n.nspname='tw_identity' and p.proname in ('service_reserve_attachment','service_claim_attachment','my_attachment_status','require_committed_file_slots')) or (n.nspname='public' and p.proname='tw_d2_my_attachment_status')) then raise exception 'D2 service objects already exist'; end if;
+end $guard$;
 create role tw_attachment_service nologin noinherit nosuperuser nocreatedb nocreaterole noreplication nobypassrls;
 grant usage on schema tw_identity to tw_attachment_service;
 -- The dedicated trusted backend, never a browser, supplies verified actor claims.
@@ -119,4 +127,29 @@ end $$;
 
 
 -- No activation or file-enabled create/save/submit function. No raw read or cleanup grants.
+-- Preserve private service-only access, including on Supabase installations.
+do $guard$
+declare f record; r text; allowed boolean;
+begin
+ if exists(select 1 from pg_roles where rolname='service_role') then
+  execute 'revoke all on function tw_identity.service_reserve_attachment(uuid,integer,uuid,uuid,bigint,text,text),tw_identity.service_claim_attachment(uuid,uuid,integer),tw_identity.my_attachment_status(uuid),tw_identity.require_committed_file_slots(uuid),tw_identity.data_draft_command(uuid,integer,text,jsonb),public.tw_d2_my_attachment_status(uuid) from service_role';
+ end if;
+ if not exists(select 1 from pg_roles where rolname='tw_attachment_service' and not rolcanlogin and not rolinherit and not rolsuper and not rolcreatedb and not rolcreaterole and not rolreplication and not rolbypassrls) then raise exception 'D2 service role attributes invalid';end if;
+ if not has_schema_privilege('tw_attachment_service','tw_identity','USAGE') or has_schema_privilege('tw_attachment_service','tw_identity','CREATE') then raise exception 'D2 service schema privileges invalid';end if;
+ foreach r in array array['anon','authenticated','service_role'] loop
+  if exists(select 1 from pg_roles where rolname=r) then
+   if pg_has_role(r,'tw_attachment_service','MEMBER') then raise exception 'D2 service role membership exposed';end if;
+  end if;
+ end loop;
+ if exists(select 1 from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='tw_identity' and c.relkind in ('r','p','v','m','f') and has_table_privilege('tw_attachment_service',c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')) then raise exception 'D2 service direct table privileges exposed';end if;
+ if (select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='tw_identity' and has_function_privilege('tw_attachment_service',p.oid,'EXECUTE'))<>4 or exists(select 1 from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='tw_identity' and has_function_privilege('tw_attachment_service',p.oid,'EXECUTE') and p.oid not in ('tw_identity.service_reserve_attachment(uuid,integer,uuid,uuid,bigint,text,text)'::regprocedure,'tw_identity.service_claim_attachment(uuid,uuid,integer)'::regprocedure,'tw_identity.record_attachment_stored(uuid,uuid,uuid,text)'::regprocedure,'tw_identity.commit_verified_attachment(uuid,uuid,integer,uuid,text,bigint,text,text)'::regprocedure)) then raise exception 'D2 service function allowlist invalid';end if;
+ for f in select p.oid,p.proname,n.nspname,p.prosecdef from pg_proc p join pg_namespace n on n.oid=p.pronamespace where (n.nspname='tw_identity' and p.proname in ('service_reserve_attachment','service_claim_attachment','my_attachment_status','require_committed_file_slots','data_draft_command','attachment_transfer_context','claim_attachment_transfer','record_attachment_stored','commit_verified_attachment')) or (n.nspname='public' and p.proname='tw_d2_my_attachment_status') loop
+  allowed:=f.proname in ('my_attachment_status','data_draft_command','tw_d2_my_attachment_status');
+  if f.prosecdef<>(f.nspname='tw_identity') or has_function_privilege('anon',f.oid,'EXECUTE') or has_function_privilege('authenticated',f.oid,'EXECUTE')<>allowed then raise exception 'D2 application function boundary failed: %',f.proname;end if;
+  if exists(select 1 from pg_roles where rolname='service_role') then
+   if has_function_privilege('service_role',f.oid,'EXECUTE') then raise exception 'D2 service_role function boundary failed: %',f.proname;end if;
+  end if;
+ end loop;
+ if (select count(*) from tw_identity.data_intake_gate)<>1 or not exists(select 1 from tw_identity.data_intake_gate where singleton and not enabled and not processing_enabled and not attachment_planning_enabled and not attachment_reservations_enabled and not attachment_transfers_enabled) then raise exception 'D2 service must preserve all disabled gates';end if;
+end $guard$;
 commit;
