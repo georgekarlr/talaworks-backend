@@ -1,5 +1,14 @@
 -- D2.13 foundation only; no output draft/upload/release RPCs or grants.
 begin;
+set local lock_timeout='5s';
+set local statement_timeout='60s';
+do $guard$
+begin
+ if (select count(*) from tw_identity.data_intake_gate)<>1 or not exists(select 1 from tw_identity.data_intake_gate where singleton and not enabled and not processing_enabled and not attachment_planning_enabled and not attachment_reservations_enabled and not attachment_transfers_enabled and not attachment_cleanup_enabled and not attachment_downloads_enabled and not file_lifecycle_enabled and not byos_enabled and not byos_cleanup_worker_enabled and not managed_cleanup_worker_enabled) then raise exception 'D2 approval output requires all eleven gates disabled';end if;
+ if (select count(*) from pg_roles where rolname in ('tw_attachment_service','tw_attachment_cleanup') and not rolcanlogin and not rolinherit and not rolsuper and not rolcreatedb and not rolcreaterole and not rolreplication and not rolbypassrls)<>2 or exists(select 1 from pg_roles where rolname in ('tw_attachment_api_login','tw_attachment_cleanup_login')) then raise exception 'D2 approval output requires restricted roles and no operational login';end if;
+ if to_regclass('tw_identity.approval_output_rule_versions') is not null or exists(select 1 from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname in ('tw_identity','public') and p.proname in ('validate_approval_output_slots','guard_approval_output_rule','guard_approval_output_decision')) then raise exception 'D2 approval output objects already exist';end if;
+ if not exists(select 1 from pg_class where oid='tw_identity.managed_destination_bindings'::regclass and relrowsecurity) or not exists(select 1 from pg_class where oid='tw_identity.byos_destination_bindings'::regclass and relrowsecurity) then raise exception 'D2 approval output requires private destination registries';end if;
+end $guard$;
 alter table tw_identity.data_intake_gate add column approval_output_enabled boolean not null default false;
 create table tw_identity.approval_output_rule_versions(
  org_id uuid not null,group_id uuid not null,rule_version integer not null,
@@ -71,4 +80,55 @@ end $$;
 create trigger approval_output_release_boundary before insert or update on tw_identity.data_case_workflow for each row execute function tw_identity.guard_approval_output_decision();
 revoke all on function tw_identity.validate_approval_output_slots(text,jsonb),tw_identity.guard_approval_output_rule(),tw_identity.guard_approval_output_decision() from public,anon,authenticated,tw_attachment_service,tw_attachment_cleanup;
 -- No application publishing or output file operations. Existing absent rule = status_only.
+-- Output policy and approval boundary remain private until staging/release migrations.
+do $guard$
+declare r text; f record;
+begin
+ if exists(select 1 from pg_roles where rolname='service_role') then
+  execute 'revoke all on tw_identity.approval_output_rule_versions from service_role';
+  execute 'revoke all on function tw_identity.validate_approval_output_slots(text,jsonb),tw_identity.guard_approval_output_rule(),tw_identity.guard_approval_output_decision() from service_role';
+ end if;
+ if not exists(select 1 from pg_class where oid='tw_identity.approval_output_rule_versions'::regclass and relkind='r' and relrowsecurity) then raise exception 'D2 output policy RLS missing';end if;
+ if (select count(*) from pg_constraint where conrelid='tw_identity.approval_output_rule_versions'::regclass and convalidated)<>6 then raise exception 'D2 output policy constraints invalid';end if;
+ if (select count(*) from pg_trigger t where not t.tgisinternal and t.tgenabled='O' and ((t.tgname='approval_output_rule_immutable' and t.tgrelid='tw_identity.approval_output_rule_versions'::regclass and t.tgfoid='tw_identity.guard_approval_output_rule()'::regprocedure and t.tgtype=31) or (t.tgname='approval_output_release_boundary' and t.tgrelid='tw_identity.data_case_workflow'::regclass and t.tgfoid='tw_identity.guard_approval_output_decision()'::regprocedure and t.tgtype=23)))<>2 then raise exception 'D2 output policy trigger binding invalid';end if;
+ if (select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='tw_identity' and p.proname in ('validate_approval_output_slots','guard_approval_output_rule','guard_approval_output_decision'))<>3 or exists(select 1 from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='public' and p.proname in ('validate_approval_output_slots','guard_approval_output_rule','guard_approval_output_decision')) then raise exception 'D2 output policy function inventory invalid';end if;
+ for f in select p.oid,p.proname,p.prosecdef from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='tw_identity' and p.proname in ('validate_approval_output_slots','guard_approval_output_rule','guard_approval_output_decision') loop
+  if f.prosecdef<>(f.proname='guard_approval_output_decision') then raise exception 'D2 output policy definer boundary invalid: %',f.proname;end if;
+  foreach r in array array['anon','authenticated','service_role','tw_attachment_service','tw_attachment_cleanup'] loop
+   if exists(select 1 from pg_roles where rolname=r) then
+    if has_function_privilege(r,f.oid,'EXECUTE') then raise exception 'D2 output policy function exposed: % %',r,f.proname;end if;
+   end if;
+  end loop;
+ end loop;
+ foreach r in array array['anon','authenticated','service_role','tw_attachment_service','tw_attachment_cleanup'] loop
+  if exists(select 1 from pg_roles where rolname=r) then
+   if has_any_column_privilege(r,'tw_identity.approval_output_rule_versions','SELECT,INSERT,UPDATE,REFERENCES') then raise exception 'D2 output policy column access exposed: %',r;end if;
+   if exists(select 1 from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='tw_identity' and c.relkind in ('r','p','v','m','f') and ((not c.relrowsecurity and c.relkind in ('r','p')) or has_table_privilege(r,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER'))) then raise exception 'D2 output policy relation boundary failed: %',r;end if;
+  end if;
+ end loop;
+ if exists(select 1 from pg_class c join pg_namespace n on n.oid=c.relnamespace cross join (values ('tw_attachment_service'),('tw_attachment_cleanup')) a(name) where n.nspname='auth' and c.relkind in ('r','p','v','m','f') and has_table_privilege(a.name,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')) then raise exception 'D2 output policy auth relation boundary failed';end if;
+ if (select array_agg(p.proname::text order by p.proname) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='tw_identity' and has_function_privilege('tw_attachment_service',p.oid,'EXECUTE')) is distinct from array['attachment_bind_runtime','attachment_runtime_preflight','commit_verified_attachment','record_attachment_stored','service_attachment_read_target','service_claim_attachment','service_file_command','service_file_control','service_file_create','service_file_form','service_open_file_intake','service_reserve_attachment'] then raise exception 'D2 output policy service allowlist invalid';end if;
+ if (select array_agg(p.proname::text order by p.proname) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='tw_identity' and has_function_privilege('tw_attachment_cleanup',p.oid,'EXECUTE')) is distinct from array['bound_storage_cleanup_target','finish_bound_storage_cleanup'] then raise exception 'D2 output policy worker allowlist invalid';end if;
+ if (select count(*) from tw_identity.data_intake_gate)<>1 or not exists(select 1 from tw_identity.data_intake_gate where singleton and not enabled and not processing_enabled and not attachment_planning_enabled and not attachment_reservations_enabled and not attachment_transfers_enabled and not attachment_cleanup_enabled and not attachment_downloads_enabled and not file_lifecycle_enabled and not byos_enabled and not byos_cleanup_worker_enabled and not managed_cleanup_worker_enabled and not approval_output_enabled) then raise exception 'D2 approval output requires all twelve gates disabled';end if;
+ if exists(select 1 from tw_identity.approval_output_rule_versions) then raise exception 'D2 output policy registry must start empty';end if;
+ -- Pure validator tests, no fixture rows or gate changes.
+ perform tw_identity.validate_approval_output_slots('status_only','[]'::jsonb);
+ perform tw_identity.validate_approval_output_slots('required_files','[{"slotId":"70000000-0000-4000-8000-000000000001","label":"Fixture","minFiles":6,"maxFiles":null,"maxBytes":null,"allowedMimeTypes":["application/pdf"]}]'::jsonb);
+ perform tw_identity.validate_approval_output_slots('optional_files','[{"slotId":"70000000-0000-4000-8000-000000000001","label":"Fixture","minFiles":0,"maxFiles":null,"maxBytes":null,"allowedMimeTypes":["application/pdf"]}]'::jsonb);
+ begin
+  perform tw_identity.validate_approval_output_slots('required_files','[{"slotId":"70000000-0000-4000-8000-000000000001","label":"Fixture","minFiles":6,"maxFiles":5,"maxBytes":null,"allowedMimeTypes":["application/pdf"]}]'::jsonb);
+  raise exception 'Invalid output count accepted';
+ exception when invalid_parameter_value then null;
+ end;
+ begin
+  perform tw_identity.validate_approval_output_slots('required_files','[]'::jsonb);
+  raise exception 'Missing output slots accepted';
+ exception when invalid_parameter_value then null;
+ end;
+ begin
+  perform tw_identity.validate_approval_output_slots('optional_files','[{"slotId":"70000000-0000-4000-8000-000000000001","label":"Fixture","minFiles":6,"maxFiles":null,"maxBytes":null,"allowedMimeTypes":["application/pdf"]}]'::jsonb);
+  raise exception 'Optional output minimum accepted';
+ exception when invalid_parameter_value then null;
+ end;
+end $guard$;
 commit;
