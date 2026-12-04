@@ -1,5 +1,13 @@
 -- Candidate only after D2.4. No actual provider deletion or worker credentials.
 begin;
+set local lock_timeout='5s';
+set local statement_timeout='60s';
+do $guard$
+begin
+ if (select count(*) from tw_identity.data_intake_gate)<>1 or not exists(select 1 from tw_identity.data_intake_gate where singleton and not enabled and not processing_enabled and not attachment_planning_enabled and not attachment_reservations_enabled and not attachment_transfers_enabled) then raise exception 'D2 cleanup requires all five existing gates disabled';end if;
+ if not exists(select 1 from pg_roles where rolname='tw_attachment_service' and not rolcanlogin and not rolinherit and not rolsuper and not rolcreatedb and not rolcreaterole and not rolreplication and not rolbypassrls) then raise exception 'D2 cleanup requires restricted D2.4 role';end if;
+ if exists(select 1 from pg_proc p join pg_namespace n on n.oid=p.pronamespace where (n.nspname='tw_identity' and p.proname in ('request_attachment_removal','attachment_cleanup_target','finish_attachment_cleanup')) or (n.nspname='public' and p.proname='tw_d2_request_attachment_removal')) then raise exception 'D2 cleanup objects already exist';end if;
+end $guard$;
 alter table tw_identity.data_intake_gate add column attachment_cleanup_enabled boolean not null default false;
 alter table tw_identity.attachment_reservations
  add column cleanup_requested_at timestamptz,
@@ -236,4 +244,29 @@ revoke all on function public.tw_d2_request_attachment_removal(uuid,uuid,integer
 grant execute on function public.tw_d2_request_attachment_removal(uuid,uuid,integer,boolean) to authenticated;
 -- Worker functions remain ungranted. A separate least-privilege cleanup worker and
 -- authenticated provider deletion/absence adapter are mandatory before provisioning.
+-- No cleanup worker role, login, membership or provider grants in D2.5.
+revoke all on function tw_identity.reserve_attachment(uuid,integer,uuid,uuid,bigint,text,text),tw_identity.attachment_transfer_context(uuid,integer),tw_identity.my_attachment_status(uuid),tw_identity.require_committed_file_slots(uuid),tw_identity.data_draft_command(uuid,integer,text,jsonb),tw_identity.request_attachment_removal(uuid,uuid,integer,boolean),tw_identity.attachment_cleanup_target(uuid),tw_identity.finish_attachment_cleanup(uuid,uuid,uuid,text),public.tw_d2_request_attachment_removal(uuid,uuid,integer,boolean) from tw_attachment_service;
+do $guard$
+declare f record; allowed boolean; r text;
+begin
+ if exists(select 1 from pg_roles where rolname='service_role') then
+  execute 'revoke all on function tw_identity.reserve_attachment(uuid,integer,uuid,uuid,bigint,text,text),tw_identity.attachment_transfer_context(uuid,integer),tw_identity.my_attachment_status(uuid),tw_identity.require_committed_file_slots(uuid),tw_identity.data_draft_command(uuid,integer,text,jsonb),tw_identity.request_attachment_removal(uuid,uuid,integer,boolean),tw_identity.attachment_cleanup_target(uuid),tw_identity.finish_attachment_cleanup(uuid,uuid,uuid,text),public.tw_d2_request_attachment_removal(uuid,uuid,integer,boolean) from service_role';
+ end if;
+ if (select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where (n.nspname='tw_identity' and p.proname in ('reserve_attachment','attachment_transfer_context','my_attachment_status','require_committed_file_slots','data_draft_command','request_attachment_removal','attachment_cleanup_target','finish_attachment_cleanup')) or (n.nspname='public' and p.proname='tw_d2_request_attachment_removal'))<>9 then raise exception 'D2 cleanup function inventory invalid';end if;
+ for f in select p.oid,p.proname,p.prosecdef,n.nspname from pg_proc p join pg_namespace n on n.oid=p.pronamespace where (n.nspname='tw_identity' and p.proname in ('reserve_attachment','attachment_transfer_context','my_attachment_status','require_committed_file_slots','data_draft_command','request_attachment_removal','attachment_cleanup_target','finish_attachment_cleanup')) or (n.nspname='public' and p.proname='tw_d2_request_attachment_removal') loop
+  allowed:=f.proname in ('my_attachment_status','data_draft_command','request_attachment_removal','tw_d2_request_attachment_removal');
+  if f.prosecdef<>(f.nspname='tw_identity') or has_function_privilege('anon',f.oid,'EXECUTE') or has_function_privilege('authenticated',f.oid,'EXECUTE')<>allowed or has_function_privilege('tw_attachment_service',f.oid,'EXECUTE') then raise exception 'D2 cleanup function boundary failed: %',f.proname;end if;
+  if exists(select 1 from pg_roles where rolname='service_role') then
+   if has_function_privilege('service_role',f.oid,'EXECUTE') then raise exception 'D2 cleanup service_role boundary failed: %',f.proname;end if;
+  end if;
+ end loop;
+ if (select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='tw_identity' and has_function_privilege('tw_attachment_service',p.oid,'EXECUTE'))<>4 or exists(select 1 from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='tw_identity' and has_function_privilege('tw_attachment_service',p.oid,'EXECUTE') and p.oid not in ('tw_identity.service_reserve_attachment(uuid,integer,uuid,uuid,bigint,text,text)'::regprocedure,'tw_identity.service_claim_attachment(uuid,uuid,integer)'::regprocedure,'tw_identity.record_attachment_stored(uuid,uuid,uuid,text)'::regprocedure,'tw_identity.commit_verified_attachment(uuid,uuid,integer,uuid,text,bigint,text,text)'::regprocedure)) then raise exception 'D2 cleanup changed transfer role allowlist';end if;
+ foreach r in array array['anon','authenticated','service_role','tw_attachment_service'] loop
+  if exists(select 1 from pg_roles where rolname=r) then
+   if exists(select 1 from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='tw_identity' and c.relkind='r' and (not c.relrowsecurity or has_table_privilege(r,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER'))) then raise exception 'D2 cleanup private table boundary failed: %',r;end if;
+  end if;
+ end loop;
+ if (select count(*) from information_schema.columns where table_schema='tw_identity' and table_name='attachment_reservations' and column_name in ('cleanup_requested_at','cleanup_key','released_at','release_reason'))<>4 or not exists(select 1 from pg_constraint where conrelid='tw_identity.attachment_reservations'::regclass and conname='attachment_cleanup_state' and convalidated) or not exists(select 1 from pg_index i join pg_class c on c.oid=i.indexrelid where i.indrelid='tw_identity.attachment_reservations'::regclass and c.relname='attachment_live_capacity' and i.indisvalid and i.indpred is not null) then raise exception 'D2 cleanup schema assertions failed';end if;
+ if (select count(*) from tw_identity.data_intake_gate)<>1 or not exists(select 1 from tw_identity.data_intake_gate where singleton and not enabled and not processing_enabled and not attachment_planning_enabled and not attachment_reservations_enabled and not attachment_transfers_enabled and not attachment_cleanup_enabled) then raise exception 'D2 cleanup requires all six gates disabled';end if;
+end $guard$;
 commit;
