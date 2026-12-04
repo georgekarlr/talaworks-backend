@@ -17,6 +17,14 @@ insert into tw_identity.group_applicants(org_id,group_id,principal_id,added_by) 
 -- Reuse the data-intake fixture, with a separate reviewer and explicit group role.
 insert into tw_identity.memberships(org_id,principal_id) values ('20000000-0000-4000-8000-000000000001','00000000-0000-4000-8000-000000000003');
 insert into tw_identity.group_grants(org_id,group_id,principal_id,preset) values ('20000000-0000-4000-8000-000000000001','30000000-0000-4000-8000-000000000001','00000000-0000-4000-8000-000000000003','Processor');
+do $$
+begin
+ if exists(select 1 from pg_roles where rolname='service_role') then
+  if exists(select 1 from pg_proc p join pg_namespace n on n.oid=p.pronamespace where ((n.nspname='public' and p.proname in ('tw_d1_intake_control','tw_d1_set_intake','tw_d1_received','tw_d1_staff_detail','tw_d1_staff_command','tw_d1_my_history')) or (n.nspname='tw_identity' and p.proname in ('require_data_processing','data_intake_control','data_set_intake','data_staff_role','data_case_public_history','data_case_state','data_staff_list','data_staff_detail','data_staff_command','data_my_history','data_repeat_check'))) and has_function_privilege('service_role',p.oid,'EXECUTE'))
+   or exists(select 1 from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='tw_identity' and c.relkind='r' and c.relname in ('data_case_workflow','data_case_events') and has_table_privilege('service_role',c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER'))
+  then raise exception 'D1 processing service role boundary failed';end if;
+ end if;
+end $$;
 update tw_identity.data_intake_gate set enabled=true where singleton;
 set local role authenticated;
 do $$begin

@@ -1,5 +1,13 @@
--- Candidate only, after D1 data-intake SQL. No linked project activation.
+-- D1 data processing production-review candidate, after D1 intake.
+-- Apply once after baseline review; both gates remain disabled.
 begin;
+set local lock_timeout = '5s';
+set local statement_timeout = '60s';
+do $$
+begin
+ if (select count(*) from tw_identity.data_intake_gate)<>1 or not exists(select 1 from tw_identity.data_intake_gate where singleton and not enabled)
+ then raise exception 'D1 intake gate must remain disabled';end if;
+end $$;
 alter table tw_identity.data_intake_gate add column processing_enabled boolean not null default false;
 create table tw_identity.data_case_workflow(
  submission_id uuid primary key references tw_identity.data_submissions(id),
@@ -159,4 +167,35 @@ create function public.tw_d1_staff_command(p_org uuid,p_group uuid,p_id uuid,p_r
 create function public.tw_d1_my_history(p_id uuid) returns jsonb language sql security invoker set search_path='' as $$select tw_identity.data_my_history(p_id)$$;
 revoke all on function public.tw_d1_intake_control(uuid,uuid),public.tw_d1_set_intake(uuid,uuid,integer,text,boolean),public.tw_d1_received(uuid),public.tw_d1_staff_detail(uuid,uuid,uuid),public.tw_d1_staff_command(uuid,uuid,uuid,integer,text,text),public.tw_d1_my_history(uuid) from public,anon,authenticated;
 grant execute on function public.tw_d1_intake_control(uuid,uuid),public.tw_d1_set_intake(uuid,uuid,integer,text,boolean),public.tw_d1_received(uuid),public.tw_d1_staff_detail(uuid,uuid,uuid),public.tw_d1_staff_command(uuid,uuid,uuid,integer,text,text),public.tw_d1_my_history(uuid) to authenticated;
+
+-- Scope permissions to the processing objects and the replaced private helper.
+revoke all on function tw_identity.data_repeat_check(uuid,uuid,uuid,text) from public,anon,authenticated;
+do $$
+begin
+ if exists(select 1 from pg_roles where rolname='service_role') then
+  execute 'revoke all on tw_identity.data_case_workflow,tw_identity.data_case_events from service_role';
+  execute 'revoke all on function tw_identity.require_data_processing(),tw_identity.data_intake_control(uuid,uuid),tw_identity.data_set_intake(uuid,uuid,integer,text,boolean),tw_identity.data_staff_role(uuid,uuid,uuid),tw_identity.data_case_public_history(uuid),tw_identity.data_case_state(uuid),tw_identity.data_staff_list(uuid),tw_identity.data_staff_detail(uuid,uuid,uuid),tw_identity.data_staff_command(uuid,uuid,uuid,integer,text,text),tw_identity.data_my_history(uuid) from service_role';
+  execute 'revoke all on function public.tw_d1_intake_control(uuid,uuid),public.tw_d1_set_intake(uuid,uuid,integer,text,boolean),public.tw_d1_received(uuid),public.tw_d1_staff_detail(uuid,uuid,uuid),public.tw_d1_staff_command(uuid,uuid,uuid,integer,text,text),public.tw_d1_my_history(uuid) from service_role';
+  execute 'revoke all on function tw_identity.data_repeat_check(uuid,uuid,uuid,text) from service_role';
+ end if;
+ if exists(select 1 from pg_roles where rolname='service_role') then
+  if exists(select 1 from pg_proc p join pg_namespace n on n.oid=p.pronamespace where ((n.nspname='public' and p.proname in ('tw_d1_intake_control','tw_d1_set_intake','tw_d1_received','tw_d1_staff_detail','tw_d1_staff_command','tw_d1_my_history')) or (n.nspname='tw_identity' and p.proname in ('require_data_processing','data_intake_control','data_set_intake','data_staff_role','data_case_public_history','data_case_state','data_staff_list','data_staff_detail','data_staff_command','data_my_history','data_repeat_check'))) and has_function_privilege('service_role',p.oid,'EXECUTE'))
+   or exists(select 1 from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='tw_identity' and c.relkind='r' and c.relname in ('data_case_workflow','data_case_events') and has_table_privilege('service_role',c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER'))
+  then raise exception 'D1 processing service role boundary failed';end if;
+ end if;
+ if (select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='public' and p.proname in ('tw_d1_intake_control','tw_d1_set_intake','tw_d1_received','tw_d1_staff_detail','tw_d1_staff_command','tw_d1_my_history'))<>6
+ or (select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='tw_identity' and p.proname in ('require_data_processing','data_intake_control','data_set_intake','data_staff_role','data_case_public_history','data_case_state','data_staff_list','data_staff_detail','data_staff_command','data_my_history','data_repeat_check'))<>11
+ or exists(select 1 from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='public' and p.proname in ('tw_d1_intake_control','tw_d1_set_intake','tw_d1_received','tw_d1_staff_detail','tw_d1_staff_command','tw_d1_my_history')
+  and (p.prosecdef or has_function_privilege('anon',p.oid,'EXECUTE') or not has_function_privilege('authenticated',p.oid,'EXECUTE')))
+ or exists(select 1 from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='tw_identity' and p.proname in ('require_data_processing','data_intake_control','data_set_intake','data_staff_role','data_case_public_history','data_case_state','data_staff_list','data_staff_detail','data_staff_command','data_my_history','data_repeat_check')
+  and (p.prosecdef is distinct from (p.proname not in ('data_case_public_history','data_case_state')) or has_function_privilege('anon',p.oid,'EXECUTE')
+   or has_function_privilege('authenticated',p.oid,'EXECUTE') is distinct from (p.proname in ('data_intake_control','data_set_intake','data_staff_list','data_staff_detail','data_staff_command','data_my_history'))))
+ then raise exception 'D1 processing RPC boundary failed';end if;
+ if (select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='tw_identity' and c.relkind='r' and c.relname in ('data_case_workflow','data_case_events'))<>2
+ or exists(select 1 from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='tw_identity' and c.relkind='r'
+  and (not c.relrowsecurity or has_table_privilege('anon',c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') or has_table_privilege('authenticated',c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')))
+ then raise exception 'D1 processing private table boundary failed';end if;
+ if (select count(*) from tw_identity.data_intake_gate)<>1 or not exists(select 1 from tw_identity.data_intake_gate where singleton and not enabled and not processing_enabled)
+ then raise exception 'D1 gates must remain disabled';end if;
+end $$;
 commit;
