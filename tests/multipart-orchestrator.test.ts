@@ -84,8 +84,8 @@ test('repository waits for commit, validates pinned binding and records facts wi
  let lostCommit=false,wrongBinding=false,verified=0;const calls:string[]=[];
  const pool:TransferPool={async connect(){return {async query(sql,args){calls.push(sql);if(sql==='COMMIT'&&lostCommit){lostCommit=false;throw Error('lost commit');}
   if(sql.includes('attachment_bind_runtime'))return {rows:[{ready:true}]};
-  if(sql.includes('multipart_begin_work'))return {rows:[{value:{...envelope('start',progress('start_pending')),fingerprint:wrongBinding?'b'.repeat(64):fingerprint}}]};
-  if(sql.includes('multipart_record_evidence')){assert.equal(args?.[0],sessionId);assert.equal(args?.[1],transferAttemptId);assert.equal(args?.[7],providerId);return {rows:[{value:progress('uploading')}]};}
+  if(sql.includes('tw_identity.service_multipart_begin_work('))return {rows:[{value:{...envelope('start',progress('start_pending')),fingerprint:wrongBinding?'b'.repeat(64):fingerprint}}]};
+  if(sql.includes('tw_identity.service_multipart_record_evidence(')){assert.equal(args?.[0],sessionId);assert.equal(args?.[1],transferAttemptId);assert.equal(args?.[7],providerId);return {rows:[{value:progress('uploading')}]};}
   return {rows:[]};},release(){}};}};
  const repo=createMultipartRepository(pool,async()=>{verified++;return {principalId:uid(8),sessionId:uid(9)};},[{destinationId,mode:'talaworks_managed',fingerprint}]);
  lostCommit=true;await assert.rejects(repo.begin(scope));assert.ok(calls.includes('ROLLBACK'));
