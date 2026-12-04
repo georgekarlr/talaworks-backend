@@ -77,10 +77,12 @@ export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch, 
   const outputManagementEnabled=()=>filesEnabled&&typeof attachmentService?.outputManagement==='function';
   const outputPagesEnabled=()=>filesEnabled&&typeof attachmentService?.outputPage==='function'&&typeof attachmentService?.outputDownload==='function';
   const outputDownloadsEnabled=()=>filesEnabled&&typeof attachmentService?.outputList==='function'&&typeof attachmentService?.outputDownload==='function';
-  return createServer(async (req,res)=>{
+  const server=createServer(async (req,res)=>{
+    let multipartRequest=false;
     try {
       const parsed=new URL(req.url ?? '/','http://localhost');
       const path=parsed.pathname,method=req.method ?? 'GET',origin=req.headers.origin;
+      multipartRequest=multipartRoute(path)!==null;
       if(origin && config?.allowedOrigin===origin) {
         res.setHeader('access-control-allow-origin',origin);
         res.setHeader('vary','Origin');
@@ -390,8 +392,25 @@ export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch, 
       throw new ApiError(503,'SERVICE_UNAVAILABLE');
     }catch(error){
       if(res.headersSent||res.destroyed)return;
+      if(multipartRequest&&(!req.complete||req.headers['transfer-encoding']!==undefined||req.headers['content-length']!==undefined&&req.headers['content-length']!=='0'))res.setHeader('connection','close');
       const e=error instanceof ApiError?error:new ApiError(500,'REQUEST_FAILED');
       return json(res,e.status,{error:e.code});
     }
   });
+  // Node otherwise emits 100 Continue before the request listener, bypassing
+  // multipart header admission. Preserve existing behavior for other routes.
+  function expectation(req:IncomingMessage,res:ServerResponse,known:boolean){
+    let multipart=false;
+    try{multipart=multipartRoute(new URL(req.url??'/','http://localhost').pathname)!==null;}catch{
+      res.setHeader('connection','close');return json(res,400,{error:'INVALID_REQUEST'});
+    }
+    if(multipart||!known){
+      res.setHeader('connection','close');
+      return json(res,multipart?400:417,{error:'INVALID_REQUEST'});
+    }
+    res.writeContinue();server.emit('request',req,res);
+  }
+  server.on('checkContinue',(req,res)=>expectation(req,res,true));
+  server.on('checkExpectation',(req,res)=>expectation(req,res,false));
+  return server;
 }
