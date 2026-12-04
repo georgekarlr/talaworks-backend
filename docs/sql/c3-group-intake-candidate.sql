@@ -1,5 +1,8 @@
--- Candidate only. Apply after the C3 group directory candidate on a disposable database.
+-- C3 intake production-review candidate. Apply after the C3 directory migration.
+-- Portable Supabase SQL; apply once after baseline review and authorization.
 begin;
+set local lock_timeout = '5s';
+set local statement_timeout = '60s';
 create table tw_identity.group_intake_settings (
  org_id uuid not null, group_id uuid primary key,
  instructions text not null default '' check(length(instructions)<=2000),
@@ -110,4 +113,42 @@ create function public.tw_c3_group_intake_detail(p_org uuid,p_group uuid) return
 create function public.tw_c3_group_intake_command(p_org uuid,p_group uuid,p_revision integer,p_command text,p_payload jsonb) returns jsonb language sql security invoker set search_path='' as $$select tw_identity.group_intake_command(p_org,p_group,p_revision,p_command,p_payload)$$;
 revoke all on function public.tw_c3_group_intake_detail(uuid,uuid),public.tw_c3_group_intake_command(uuid,uuid,integer,text,jsonb) from public,anon,authenticated;
 grant execute on function public.tw_c3_group_intake_detail(uuid,uuid),public.tw_c3_group_intake_command(uuid,uuid,integer,text,jsonb) to authenticated;
+
+-- Supabase may grant service_role privileges by default. Scope revocations
+-- to the new intake objects; retain existing C2/C3 directory grants.
+do $$
+begin
+ if exists(select 1 from pg_roles where rolname='service_role') then
+  execute 'revoke all on tw_identity.group_intake_settings,tw_identity.group_applicants from service_role';
+  execute 'revoke all on function tw_identity.group_intake_detail(uuid,uuid),tw_identity.group_intake_command(uuid,uuid,integer,text,jsonb),tw_identity.native_applicant_eligible(uuid,uuid) from service_role';
+  execute 'revoke all on function public.tw_c3_group_intake_detail(uuid,uuid),public.tw_c3_group_intake_command(uuid,uuid,integer,text,jsonb) from service_role';
+  if exists(select 1 from pg_proc p join pg_namespace n on n.oid=p.pronamespace
+   where ((n.nspname='public' and p.proname like 'tw_c3_group_intake_%') or
+     (n.nspname='tw_identity' and p.proname in ('group_intake_detail','group_intake_command','native_applicant_eligible')))
+    and has_function_privilege('service_role',p.oid,'EXECUTE'))
+   or exists(select 1 from pg_class c join pg_namespace n on n.oid=c.relnamespace
+    where n.nspname='tw_identity' and c.relname in ('group_intake_settings','group_applicants')
+    and has_table_privilege('service_role',c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER'))
+  then raise exception 'C3 intake service role boundary failed';end if;
+ end if;
+ if (select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespace
+  where n.nspname='public' and p.proname like 'tw_c3_group_intake_%')<>2
+ or exists(select 1 from pg_proc p join pg_namespace n on n.oid=p.pronamespace
+  where n.nspname='public' and p.proname like 'tw_c3_group_intake_%'
+   and (p.prosecdef or has_function_privilege('anon',p.oid,'EXECUTE') or not has_function_privilege('authenticated',p.oid,'EXECUTE')))
+ or (select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespace
+  where n.nspname='tw_identity' and p.proname in ('group_intake_detail','group_intake_command','native_applicant_eligible'))<>3
+ or exists(select 1 from pg_proc p join pg_namespace n on n.oid=p.pronamespace
+  where n.nspname='tw_identity' and p.proname in ('group_intake_detail','group_intake_command','native_applicant_eligible')
+   and (not p.prosecdef or has_function_privilege('anon',p.oid,'EXECUTE')
+    or has_function_privilege('authenticated',p.oid,'EXECUTE') is distinct from (p.proname<>'native_applicant_eligible')))
+ then raise exception 'C3 intake RPC boundary failed';end if;
+ if (select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace
+  where n.nspname='tw_identity' and c.relkind='r' and c.relname in ('group_intake_settings','group_applicants'))<>2
+ or exists(select 1 from pg_class c join pg_namespace n on n.oid=c.relnamespace
+  where n.nspname='tw_identity' and c.relkind='r'
+   and (not c.relrowsecurity or has_table_privilege('anon',c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+    or has_table_privilege('authenticated',c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')))
+ then raise exception 'C3 intake private table boundary failed';end if;
+end $$;
 commit;

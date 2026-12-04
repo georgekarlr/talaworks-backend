@@ -14,6 +14,15 @@ do $$
 begin
  if has_function_privilege('anon','public.tw_c3_group_intake_detail(uuid,uuid)','EXECUTE') or has_function_privilege('authenticated','tw_identity.native_applicant_eligible(uuid,uuid)','EXECUTE') then raise exception 'Intake function boundary failed';end if;
  if has_table_privilege('authenticated','tw_identity.group_applicants','SELECT,INSERT,UPDATE,DELETE') or has_table_privilege('anon','tw_identity.group_intake_settings','SELECT,INSERT,UPDATE,DELETE') then raise exception 'Intake table boundary failed';end if;
+ if exists(select 1 from pg_roles where rolname='service_role') then
+  if exists(select 1 from pg_proc p join pg_namespace n on n.oid=p.pronamespace
+   where ((n.nspname='public' and p.proname like 'tw_c3_group_intake_%') or
+    (n.nspname='tw_identity' and p.proname in ('group_intake_detail','group_intake_command','native_applicant_eligible')))
+   and has_function_privilege('service_role',p.oid,'EXECUTE'))
+  or has_table_privilege('service_role','tw_identity.group_intake_settings','SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+  or has_table_privilege('service_role','tw_identity.group_applicants','SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+  then raise exception 'Intake service role boundary failed';end if;
+ end if;
 end $$;
 set local role authenticated;
 do $$
