@@ -39,8 +39,8 @@ function fixture(leak=false){
  };
  return {calls,auth,attachment,factory};
 }
-async function withApp(f:ReturnType<typeof fixture>,c:OnlineConfig,work:(request:(path:string,init?:RequestInit)=>Promise<Response>)=>Promise<void>,attachment=f.attachment){
- const app=createApp(c,f.auth,attachment,f.factory);app.listen(0,'127.0.0.1');await once(app,'listening');
+async function withApp(f:ReturnType<typeof fixture>,c:OnlineConfig,work:(request:(path:string,init?:RequestInit)=>Promise<Response>)=>Promise<void>,attachment=f.attachment,factory:MultipartServiceFactory|null=f.factory){
+ const app=createApp(c,f.auth,attachment,factory??undefined);app.listen(0,'127.0.0.1');await once(app,'listening');
  const origin='http://127.0.0.1:'+(app.address() as AddressInfo).port;
  try{await work((path,init={})=>{const h=new Headers({authorization:'Bearer '+token,...revisions});new Headers(init.headers).forEach((v,k)=>h.set(k,v));return fetch(origin+path,{method:'POST',...init,headers:h,signal:AbortSignal.timeout(5000)});});}
  finally{app.closeAllConnections();await new Promise<void>(resolve=>app.close(()=>resolve()));}
@@ -91,4 +91,26 @@ test('staff multipart requires staff page and transfer interfaces, then binds bo
   const receipt=await r.json();assert.equal(receipt.draftId,draft);assert.equal(receipt.submissionId,submission);assert.equal(receipt.revision,3);
  },attachment);
  assert.deepEqual(f.calls,['commit']);
+});
+
+test('authenticated capability discovery matches applicant and staff route admission and defaults false',async()=>{
+ const f=fixture();
+ const full:AttachmentService={...f.attachment,async staffOutputPage(){throw Error();},async staffOutputCommand(){throw Error();},async reserveOutput(){throw Error();},async transferOutput(){throw Error();}};
+ for(const [cfg,service,factory,want] of [
+  [{...config,multipartHttpEnabled:undefined},full,f.factory,[false,false]],
+  [{...config,multipartHttpEnabled:false},full,f.factory,[false,false]],
+  [config,full,null,[false,false]],
+  [config,{...full,fileLifecycle:undefined},f.factory,[false,false]],
+  [{...config,dataProcessingEnabled:false},full,f.factory,[false,false]],
+  [config,f.attachment,f.factory,[true,false]],
+  [config,full,f.factory,[true,true]]
+ ] as const){
+  await withApp(f,cfg,async request=>{
+   const r=await request('/api/v1/capabilities',{method:'GET'});
+   assert.equal(r.status,200);assert.equal(r.headers.get('cache-control'),'no-store');
+   const c=(await r.json()).capabilities;assert.deepEqual([c.attachmentMultipart,c.staffOutputMultipart],want);
+   const unauth=await request('/api/v1/capabilities',{method:'GET',headers:{authorization:'invalid'}});await denied(unauth,401,'SIGN_IN_REQUIRED');
+  },service,factory);
+ }
+ assert.deepEqual(f.calls,[]);
 });
