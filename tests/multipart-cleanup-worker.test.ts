@@ -16,9 +16,9 @@ function fixture(mode:DestinationMode,fault?:'binding'|'account'|'public'|'lost-
  const work=()=>({action:stage,cleanupKey,cleanupKind:'delete',providerId,transferAttemptId,mode,fingerprint:fault==='binding'?'e'.repeat(64):fingerprint,target});
  const evidence=[sessionId,cleanupKey,transferAttemptId,objectId,config.destinationId,fingerprint,mode,providerId,'delete'];
  const pool:TransferPool={async connect(){let pending:'begin'|'record'|'release'|undefined;return {async query(sql,args){
-  if(sql.includes('multipart_begin_cleanup')){calls.push('db:begin');assert.deepEqual(args,[sessionId,config.destinationId,fingerprint,mode]);if(fault==='denied')throw Error('denied');pending='begin';return {rows:[{value:work()}]};}
-  if(sql.includes('multipart_record_cleanup_absent')){calls.push('db:record');assert.deepEqual(args,evidence);assert.equal(present,false);pending='record';return {rows:[{value:{...work(),action:'confirmed'}}]};}
-  if(sql.includes('multipart_release_capacity')){calls.push('db:release');assert.deepEqual(args,evidence);assert.equal(stage,'confirmed');pending='release';return {rows:[{value:receipt}]};}
+  if(sql.includes('tw_identity.worker_multipart_begin_cleanup(')){calls.push('db:begin');assert.deepEqual(args,[sessionId,config.destinationId,fingerprint,mode]);if(fault==='denied')throw Error('denied');pending='begin';return {rows:[{value:work()}]};}
+  if(sql.includes('tw_identity.worker_multipart_record_cleanup_absent(')){calls.push('db:record');assert.deepEqual(args,evidence);assert.equal(present,false);pending='record';return {rows:[{value:{...work(),action:'confirmed'}}]};}
+  if(sql.includes('tw_identity.worker_multipart_release_capacity(')){calls.push('db:release');assert.deepEqual(args,evidence);assert.equal(stage,'confirmed');pending='release';return {rows:[{value:receipt}]};}
   if(sql==='COMMIT'){
    if(pending==='begin'&&stage==='delete')stage='verify_absence';
    if(pending==='record')stage='confirmed';
