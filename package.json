@@ -9,7 +9,8 @@
   "scripts": {
     "start": "node --experimental-strip-types src/server.ts",
     "dev": "node --experimental-strip-types --watch src/server.ts",
-    "test": "node --experimental-strip-types --test tests/*.test.ts"
+    "test": "node --experimental-strip-types --test tests/*.test.ts",
+    "multipart-cleanup-once": "node --experimental-strip-types scripts/run-multipart-cleanup-once.ts"
   },
   "dependencies": {
     "jose": "6.2.18"
