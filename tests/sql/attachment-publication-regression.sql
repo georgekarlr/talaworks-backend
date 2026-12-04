@@ -1,6 +1,17 @@
 \set ON_ERROR_STOP on
 -- Run only in disposable database after C2, C3 directory/settings and D1 candidates.
 begin;
+-- Check production-role boundary only when the disposable fixture defines service_role.
+do $$
+begin
+ if exists(select 1 from pg_roles where rolname='service_role') then
+  if exists(select 1 from pg_proc p join pg_namespace n on n.oid=p.pronamespace
+   where ((n.nspname='public' and p.proname='tw_d2_publish_attachment_rules') or (n.nspname='tw_identity' and p.proname in ('attachment_plan_detail','publish_attachment_rules','reserve_attachment','data_intake_control','data_rule_for_applicant')))
+   and has_function_privilege('service_role',p.oid,'EXECUTE'))
+   or exists(select 1 from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='tw_identity' and c.relkind='r' and c.relname in ('attachment_rule_versions','attachment_reservations') and has_table_privilege('service_role',c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER'))
+  then raise exception 'D2 publication service role boundary failed';end if;
+ end if;
+end $$;
 insert into auth.users(id,email,email_confirmed_at)
 select ('00000000-0000-4000-8000-'||lpad(i::text,12,'0'))::uuid,'data'||i||'@example.invalid',now() from generate_series(1,3) i;
 insert into auth.sessions(id,user_id)
