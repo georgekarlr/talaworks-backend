@@ -15,6 +15,12 @@ do $$
 begin
  if has_function_privilege('anon','public.tw_c3_group_directory_list(uuid)','EXECUTE') then raise exception 'anonymous execute granted'; end if;
  if has_function_privilege('authenticated','tw_identity.group_directory_summary(uuid,uuid,uuid)','EXECUTE') then raise exception 'helper exposed'; end if;
+ if exists(select 1 from pg_roles where rolname='service_role') then
+  if exists(select 1 from pg_proc p join pg_namespace n on n.oid=p.pronamespace
+   where ((n.nspname='public' and p.proname like 'tw_c3_group_directory_%') or (n.nspname='tw_identity' and p.proname like 'group_directory_%'))
+    and has_function_privilege('service_role',p.oid,'EXECUTE'))
+   then raise exception 'C3 service role execute granted';end if;
+ end if;
  if has_table_privilege('authenticated','tw_identity.groups','SELECT,INSERT,UPDATE,DELETE') then raise exception 'direct grants exposed'; end if;
 end $$;
 set local role authenticated;

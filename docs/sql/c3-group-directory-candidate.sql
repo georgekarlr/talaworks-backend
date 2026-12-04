@@ -1,5 +1,18 @@
--- C3 group directory candidate. Apply only after isolated validation; not a deployed migration.
+-- C3 group directory production-review candidate, not a deployed migration.
+-- Apply once, after C2 parity and recovery review, with explicit authorization.
 begin;
+set local lock_timeout = '5s';
+set local statement_timeout = '60s';
+-- Fail closed on inconsistent pre-existing ownership; do not repair live data
+-- implicitly. DDL below also fails if C3 objects are already present.
+do $$
+begin
+ if exists(select 1 from tw_identity.groups g where not exists(
+  select 1 from tw_identity.group_grants r where (r.org_id,r.group_id,r.principal_id,r.preset)=(g.org_id,g.id,g.owner_id,'Owner')))
+ or exists(select 1 from tw_identity.group_grants r join tw_identity.groups g on (g.org_id,g.id)=(r.org_id,r.group_id)
+  where r.preset='Owner' and r.principal_id<>g.owner_id)
+ then raise exception 'Existing group ownership inconsistent; review before C3' using errcode='40001';end if;
+end $$;
 alter table tw_identity.groups add column revision integer not null default 1 check(revision>0);
 alter table tw_identity.groups add column creation_key uuid;
 alter table tw_identity.groups add column created_by uuid references tw_identity.principals(id);
@@ -156,9 +169,29 @@ create function public.tw_c3_group_directory_create(p_org uuid,p_name text,p_key
 create function public.tw_c3_group_directory_command(p_org uuid,p_group uuid,p_revision integer,p_command text,p_target uuid,p_preset text) returns jsonb language sql security invoker set search_path='' as $$select tw_identity.group_directory_command(p_org,p_group,p_revision,p_command,p_target,p_preset)$$;
 revoke all on function public.tw_c3_group_directory_list(uuid),public.tw_c3_group_directory_detail(uuid,uuid),public.tw_c3_group_directory_create(uuid,text,uuid),public.tw_c3_group_directory_command(uuid,uuid,integer,text,uuid,text) from public,anon,authenticated;
 grant execute on function public.tw_c3_group_directory_list(uuid),public.tw_c3_group_directory_detail(uuid,uuid),public.tw_c3_group_directory_create(uuid,text,uuid),public.tw_c3_group_directory_command(uuid,uuid,integer,text,uuid,text) to authenticated;
+-- Supabase public-schema default privileges may include service_role.
+-- Restrict only these new functions, not existing C2 or global ACL defaults.
+-- Conditional role support also keeps the optional vanilla fixture usable.
+do $$
+begin
+ if exists(select 1 from pg_roles where rolname='service_role') then
+  execute 'revoke all on function tw_identity.group_directory_lock(uuid,uuid),tw_identity.group_directory_summary(uuid,uuid,uuid),tw_identity.group_directory_list(uuid),tw_identity.group_directory_detail(uuid,uuid),tw_identity.group_directory_create(uuid,text,uuid),tw_identity.group_directory_command(uuid,uuid,integer,text,uuid,text) from service_role';
+  execute 'revoke all on function public.tw_c3_group_directory_list(uuid),public.tw_c3_group_directory_detail(uuid,uuid),public.tw_c3_group_directory_create(uuid,text,uuid),public.tw_c3_group_directory_command(uuid,uuid,integer,text,uuid,text) from service_role';
+  if exists(select 1 from pg_proc p join pg_namespace n on n.oid=p.pronamespace
+   where ((n.nspname='public' and p.proname like 'tw_c3_group_directory_%') or (n.nspname='tw_identity' and p.proname like 'group_directory_%'))
+   and has_function_privilege('service_role',p.oid,'EXECUTE'))
+  then raise exception 'C3 service role boundary assertion failed';end if;
+ end if;
+end $$;
 do $$
 begin
  if exists(select 1 from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='public' and p.proname like 'tw_c3_group_directory_%' and (p.prosecdef or has_function_privilege('anon',p.oid,'EXECUTE') or not has_function_privilege('authenticated',p.oid,'EXECUTE'))) then raise exception 'RPC boundary assertion failed'; end if;
+ if (select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='public' and p.proname like 'tw_c3_group_directory_%')<>4
+ or (select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='tw_identity' and p.proname like 'group_directory_%')<>6
+ or exists(select 1 from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='tw_identity' and p.proname like 'group_directory_%' and
+  (not p.prosecdef or has_function_privilege('anon',p.oid,'EXECUTE') or
+   has_function_privilege('authenticated',p.oid,'EXECUTE') is distinct from (p.proname in ('group_directory_list','group_directory_detail','group_directory_create','group_directory_command'))))
+ then raise exception 'C3 private function boundary assertion failed';end if;
  if exists(select 1 from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='tw_identity' and c.relkind='r' and (not c.relrowsecurity or has_table_privilege('anon',c.oid,'SELECT,INSERT,UPDATE,DELETE') or has_table_privilege('authenticated',c.oid,'SELECT,INSERT,UPDATE,DELETE'))) then raise exception 'Table boundary assertion failed'; end if;
 end $$;
 commit;
