@@ -1,5 +1,12 @@
 -- Candidate only. Apply after D2.2 in a disposable database. No grants to app roles.
 begin;
+set local lock_timeout='5s';
+set local statement_timeout='60s';
+do $$
+begin
+ if (select count(*) from tw_identity.data_intake_gate)<>1 or not exists(select 1 from tw_identity.data_intake_gate where singleton and not enabled and not processing_enabled and not attachment_planning_enabled and not attachment_reservations_enabled)
+ then raise exception 'D2 transfer requires disabled intake, processing, planning and reservation gates';end if;
+end $$;
 alter table tw_identity.data_intake_gate add column attachment_transfers_enabled boolean not null default false;
 create table tw_identity.attachment_transfer_attempts(
  reservation_id uuid primary key references tw_identity.attachment_reservations(id),
@@ -78,4 +85,25 @@ end $$;
 revoke all on function tw_identity.attachment_transfer_context(uuid,integer),tw_identity.claim_attachment_transfer(uuid,integer),tw_identity.record_attachment_stored(uuid,uuid,uuid,text),tw_identity.commit_verified_attachment(uuid,uuid,integer,uuid,text,bigint,text,text) from public,anon,authenticated;
 -- No public wrappers or service grants yet. Reservations remain charged once, even after commit;
 -- expired/uncertain attempts are not freed. Cleanup/reconciliation and committed reads are next.
+-- Preserve the service-only boundary; no service or application role receives grants.
+do $$
+begin
+ if exists(select 1 from pg_roles where rolname='service_role') then
+  execute 'revoke all on tw_identity.attachment_transfer_attempts,tw_identity.committed_attachments from service_role';
+  execute 'revoke all on function tw_identity.attachment_transfer_context(uuid,integer),tw_identity.claim_attachment_transfer(uuid,integer),tw_identity.record_attachment_stored(uuid,uuid,uuid,text),tw_identity.commit_verified_attachment(uuid,uuid,integer,uuid,text,bigint,text,text) from service_role';
+  if exists(select 1 from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='tw_identity' and p.proname in ('attachment_transfer_context','claim_attachment_transfer','record_attachment_stored','commit_verified_attachment') and has_function_privilege('service_role',p.oid,'EXECUTE'))
+   or exists(select 1 from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='tw_identity' and c.relkind='r' and has_table_privilege('service_role',c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER'))
+  then raise exception 'D2 transfer service role boundary failed';end if;
+ end if;
+ if (select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='tw_identity' and p.proname in ('attachment_transfer_context','claim_attachment_transfer','record_attachment_stored','commit_verified_attachment'))<>4
+ or exists(select 1 from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='public' and p.proname in ('attachment_transfer_context','claim_attachment_transfer','record_attachment_stored','commit_verified_attachment'))
+ or exists(select 1 from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='tw_identity' and p.proname in ('attachment_transfer_context','claim_attachment_transfer','record_attachment_stored','commit_verified_attachment')
+  and (not p.prosecdef or has_function_privilege('anon',p.oid,'EXECUTE') or has_function_privilege('authenticated',p.oid,'EXECUTE')))
+ then raise exception 'D2 transfer function boundary failed';end if;
+ if (select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='tw_identity' and c.relkind='r' and c.relname in ('attachment_transfer_attempts','committed_attachments'))<>2
+ or exists(select 1 from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='tw_identity' and c.relkind='r' and (not c.relrowsecurity or has_table_privilege('anon',c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') or has_table_privilege('authenticated',c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')))
+ then raise exception 'D2 transfer private table boundary failed';end if;
+ if (select count(*) from tw_identity.data_intake_gate)<>1 or not exists(select 1 from tw_identity.data_intake_gate where singleton and not enabled and not processing_enabled and not attachment_planning_enabled and not attachment_reservations_enabled and not attachment_transfers_enabled)
+ then raise exception 'D2 transfer gates must remain disabled';end if;
+end $$;
 commit;
