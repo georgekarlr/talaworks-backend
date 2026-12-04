@@ -1,0 +1,35 @@
+# Candidate for an authorized Linux systemd host; not installed automatically.
+[Unit]
+Description=TalaWorks API restricted TLS connection-only probe
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=talaworks-api
+Group=talaworks-api
+WorkingDirectory=/opt/talaworks-backend
+EnvironmentFile=/etc/talaworks/probe-api.env
+LoadCredential=db-password:/etc/talaworks/credentials/api/db-password
+LoadCredential=db-ca:/etc/talaworks/credentials/api/db-ca
+Environment=TALAWORKS_ATTACHMENT_DB_PASSWORD_FILE=%d/db-password
+Environment=TALAWORKS_ATTACHMENT_DB_CA_FILE=%d/db-ca
+UnsetEnvironment=NODE_OPTIONS NODE_PATH NODE_TLS_REJECT_UNAUTHORIZED PGHOST PGPORT PGUSER PGPASSWORD PGDATABASE PGSSLMODE PGSERVICE PGSERVICEFILE PGOPTIONS
+ExecStart=/usr/bin/node --experimental-strip-types /opt/talaworks-backend/scripts/verify-restricted-tls.ts api --confirm
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+TimeoutStartSec=120
+TimeoutStopSec=10
+Restart=no
