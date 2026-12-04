@@ -1,5 +1,15 @@
 -- After D2.10. Disabled byos gate unchanged. Private trusted service manifest.
 begin;
+set local lock_timeout='5s';
+set local statement_timeout='60s';
+do $guard$
+begin
+ if (select count(*) from tw_identity.data_intake_gate)<>1 or not exists(select 1 from tw_identity.data_intake_gate where singleton and not enabled and not processing_enabled and not attachment_planning_enabled and not attachment_reservations_enabled and not attachment_transfers_enabled and not attachment_cleanup_enabled and not attachment_downloads_enabled and not file_lifecycle_enabled and not byos_enabled) then raise exception 'D2 mixed runtime requires all nine gates disabled';end if;
+ if (select count(*) from pg_roles where rolname in ('tw_attachment_service','tw_attachment_cleanup') and not rolcanlogin and not rolinherit and not rolsuper and not rolcreatedb and not rolcreaterole and not rolreplication and not rolbypassrls)<>2 or exists(select 1 from pg_roles where rolname='tw_attachment_api_login') then raise exception 'D2 mixed runtime requires restricted roles and no operational login';end if;
+ if not exists(select 1 from pg_class where oid='tw_identity.byos_destination_bindings'::regclass and relrowsecurity) then raise exception 'D2 mixed runtime requires private BYOS registry';end if;
+ if (select count(*) from pg_trigger where not tgisinternal and tgenabled='O' and ((tgname='byos_binding_immutable' and tgrelid='tw_identity.byos_destination_bindings'::regclass) or (tgname in ('byos_destination_scope_immutable','byos_registration_disabled') and tgrelid='tw_identity.attachment_destinations'::regclass)))<>3 then raise exception 'D2 mixed runtime requires BYOS registry guards';end if;
+ if exists(select 1 from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname in ('tw_identity','public') and p.proname in ('runtime_destination_registered','runtime_destination_configured','attachment_bind_runtime')) then raise exception 'D2 mixed runtime objects already exist';end if;
+end $guard$;
 -- For application status/list only: never exposes a fingerprint or provider coordinates.
 create function tw_identity.runtime_destination_registered(p_id uuid) returns boolean
 language sql stable security definer set search_path='' as $$
@@ -192,4 +202,32 @@ grant execute on function tw_identity.attachment_bind_runtime(jsonb) to tw_attac
 -- Existing security-definer entry points call private predicates; no direct registry grants.
 -- Stored-marker reconciliation does not require an active manifest, so known writes can be recorded.
 -- Cleanup remains separate. No gate changes or worker provisioning.
+-- Preserve applicant status/list grants and narrowly expand the service allowlist.
+revoke all on function tw_identity.runtime_destination_registered(uuid),tw_identity.runtime_destination_configured(uuid),tw_identity.attachment_bind_runtime(jsonb),tw_identity.attachment_runtime_preflight(uuid[]),tw_identity.service_file_control(uuid,uuid,uuid[]),tw_identity.require_configured_file_rule(uuid,uuid,integer,uuid[]),tw_identity.file_rule_for_applicant(uuid,uuid),tw_identity.service_reserve_attachment(uuid,integer,uuid,uuid,bigint,text,text),tw_identity.service_claim_attachment(uuid,uuid,integer),tw_identity.attachment_transfer_context(uuid,integer),tw_identity.my_attachment_status(uuid),tw_identity.submitted_attachment_list(uuid),tw_identity.service_attachment_read_target(uuid,uuid) from public,anon,tw_attachment_cleanup;
+do $guard$
+declare r text; f record; auth_allowed boolean; service_allowed boolean;
+begin
+ if exists(select 1 from pg_roles where rolname='service_role') then
+  execute 'revoke all on function tw_identity.runtime_destination_registered(uuid),tw_identity.runtime_destination_configured(uuid),tw_identity.attachment_bind_runtime(jsonb),tw_identity.attachment_runtime_preflight(uuid[]),tw_identity.service_file_control(uuid,uuid,uuid[]),tw_identity.require_configured_file_rule(uuid,uuid,integer,uuid[]),tw_identity.file_rule_for_applicant(uuid,uuid),tw_identity.service_reserve_attachment(uuid,integer,uuid,uuid,bigint,text,text),tw_identity.service_claim_attachment(uuid,uuid,integer),tw_identity.attachment_transfer_context(uuid,integer),tw_identity.my_attachment_status(uuid),tw_identity.submitted_attachment_list(uuid),tw_identity.service_attachment_read_target(uuid,uuid) from service_role';
+ end if;
+ if (select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='tw_identity' and p.proname in ('runtime_destination_registered','runtime_destination_configured','attachment_bind_runtime','attachment_runtime_preflight','service_file_control','require_configured_file_rule','file_rule_for_applicant','service_reserve_attachment','service_claim_attachment','attachment_transfer_context','my_attachment_status','submitted_attachment_list','service_attachment_read_target'))<>13 or exists(select 1 from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='public' and p.proname in ('runtime_destination_registered','runtime_destination_configured','attachment_bind_runtime')) then raise exception 'D2 mixed runtime function inventory invalid';end if;
+ for f in select p.oid,p.proname,p.prosecdef from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='tw_identity' and p.proname in ('runtime_destination_registered','runtime_destination_configured','attachment_bind_runtime','attachment_runtime_preflight','service_file_control','require_configured_file_rule','file_rule_for_applicant','service_reserve_attachment','service_claim_attachment','attachment_transfer_context','my_attachment_status','submitted_attachment_list','service_attachment_read_target') loop
+  auth_allowed:=f.proname in ('my_attachment_status','submitted_attachment_list');
+  service_allowed:=f.proname in ('attachment_bind_runtime','attachment_runtime_preflight','service_file_control','service_reserve_attachment','service_claim_attachment','service_attachment_read_target');
+  if not f.prosecdef or has_function_privilege('anon',f.oid,'EXECUTE') or has_function_privilege('authenticated',f.oid,'EXECUTE')<>auth_allowed or has_function_privilege('tw_attachment_service',f.oid,'EXECUTE')<>service_allowed or has_function_privilege('tw_attachment_cleanup',f.oid,'EXECUTE') then raise exception 'D2 mixed runtime function boundary failed: %',f.proname;end if;
+  if exists(select 1 from pg_roles where rolname='service_role') then
+   if has_function_privilege('service_role',f.oid,'EXECUTE') then raise exception 'D2 mixed runtime service_role boundary failed: %',f.proname;end if;
+  end if;
+ end loop;
+ if (select array_agg(p.proname::text order by p.proname) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='tw_identity' and has_function_privilege('tw_attachment_service',p.oid,'EXECUTE')) is distinct from array['attachment_bind_runtime','attachment_runtime_preflight','commit_verified_attachment','record_attachment_stored','service_attachment_read_target','service_claim_attachment','service_file_command','service_file_control','service_file_create','service_file_form','service_open_file_intake','service_reserve_attachment'] then raise exception 'D2 mixed runtime service allowlist invalid';end if;
+ if (select array_agg(p.proname::text order by p.proname) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='tw_identity' and has_function_privilege('tw_attachment_cleanup',p.oid,'EXECUTE')) is distinct from array['attachment_cleanup_target','finish_attachment_cleanup'] then raise exception 'D2 mixed runtime cleanup allowlist invalid';end if;
+ foreach r in array array['anon','authenticated','service_role','tw_attachment_service','tw_attachment_cleanup'] loop
+  if exists(select 1 from pg_roles where rolname=r) then
+   if exists(select 1 from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='tw_identity' and c.relkind in ('r','p','v','m','f') and ((not c.relrowsecurity and c.relkind in ('r','p')) or has_table_privilege(r,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER'))) then raise exception 'D2 mixed runtime private relation boundary failed: %',r;end if;
+  end if;
+ end loop;
+ if exists(select 1 from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='auth' and c.relkind in ('r','p','v','m','f') and has_table_privilege('tw_attachment_service',c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')) then raise exception 'D2 mixed runtime auth relation boundary failed';end if;
+ if (select count(*) from tw_identity.data_intake_gate)<>1 or not exists(select 1 from tw_identity.data_intake_gate where singleton and not enabled and not processing_enabled and not attachment_planning_enabled and not attachment_reservations_enabled and not attachment_transfers_enabled and not attachment_cleanup_enabled and not attachment_downloads_enabled and not file_lifecycle_enabled and not byos_enabled) then raise exception 'D2 mixed runtime changed disabled gates';end if;
+ if tw_identity.attachment_runtime_preflight(array[]::uuid[]) is distinct from false or tw_identity.attachment_bind_runtime('[]'::jsonb) is distinct from false or tw_identity.runtime_destination_registered(null::uuid) is distinct from false or tw_identity.runtime_destination_configured(null::uuid) is distinct from false then raise exception 'D2 mixed runtime must deny unconfigured access';end if;
+end $guard$;
 commit;
