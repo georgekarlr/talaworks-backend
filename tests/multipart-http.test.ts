@@ -81,3 +81,14 @@ test('wrong geometry and unexpected private response fields fail closed',async()
  const leak=fixture(true);
  await withApp(leak,config,async request=>{await denied(await request(route),503,'MULTIPART_OUTCOME_UNCONFIRMED');});
 });
+
+test('staff multipart requires staff page and transfer interfaces, then binds both revisions and draft scope',async()=>{
+ const f=fixture();
+ const attachment:AttachmentService={...f.attachment,async staffOutputPage(){throw Error();},async staffOutputCommand(){throw Error();},async reserveOutput(){throw Error();},async transferOutput(){throw Error();}};
+ await withApp(f,config,async request=>{
+  const r=await request(staff+'/'+sessionId+'/commit',{headers:{'x-talaworks-case-revision':'4','x-talaworks-draft-revision':'2'}});
+  assert.equal(r.status,200);
+  const receipt=await r.json();assert.equal(receipt.draftId,draft);assert.equal(receipt.submissionId,submission);assert.equal(receipt.revision,3);
+ },attachment);
+ assert.deepEqual(f.calls,['commit']);
+});
