@@ -13,7 +13,7 @@ export function readWorkerApiConfig(env:Record<string,unknown>):OnlineConfig|und
  try{
   const u=new URL(url),o=new URL(origin);
   if(u.protocol!=='https:'||!(/^[a-z0-9]+\.supabase\.co$/.test(u.hostname))||u.origin!==url||o.protocol!=='https:'||o.origin!==origin)return undefined;
-  if(!/^sb_publishable_[A-Za-z0-9_-]+$/.test(key)||!privateKeyPem.trim()||privateKeyPem.length>16384||!keyId.trim()||keyId.length>128||challengeSecret.length<32||challengeSecret.length>1024)return undefined;
+  if(!/^sb_publishable_[A-Za-z0-9_-]+$/.test(key)||!privateKeyPem.trim()||privateKeyPem.length>16384||!(/^[A-Za-z0-9_-]{1,80}$/.test(keyId))||!(/^[0-9a-f]{64}$/.test(challengeSecret)))return undefined;
   return {url,publishableKey:key,allowedOrigin:origin,credentialConfig:{privateKeyPem,keyId,challengeSecret}};
  }catch{return undefined;}
 }
