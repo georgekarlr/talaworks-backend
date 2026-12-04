@@ -11,7 +11,8 @@
     "dev": "node --experimental-strip-types --watch src/server.ts",
     "test": "node --experimental-strip-types --test tests/*.test.ts",
     "multipart-cleanup-once": "node --experimental-strip-types scripts/run-multipart-cleanup-once.ts",
-    "verify-restricted-tls": "node --experimental-strip-types scripts/verify-restricted-tls.ts"
+    "verify-restricted-tls": "node --experimental-strip-types scripts/verify-restricted-tls.ts",
+    "verify-multipart-provider": "node --experimental-strip-types scripts/verify-multipart-provider.ts"
   },
   "dependencies": {
     "jose": "6.2.18",
