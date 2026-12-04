@@ -1,5 +1,14 @@
 -- After D2.8. Private service-only file routes. All runtime/lifecycle gates still false.
 begin;
+set local lock_timeout='5s';
+set local statement_timeout='60s';
+do $guard$
+begin
+ if (select count(*) from tw_identity.data_intake_gate)<>1 or not exists(select 1 from tw_identity.data_intake_gate where singleton and not enabled and not processing_enabled and not attachment_planning_enabled and not attachment_reservations_enabled and not attachment_transfers_enabled and not attachment_cleanup_enabled and not attachment_downloads_enabled and not file_lifecycle_enabled) then raise exception 'D2 file service requires all eight gates disabled';end if;
+ if (select count(*) from pg_roles where rolname in ('tw_attachment_service','tw_attachment_cleanup') and not rolcanlogin and not rolinherit and not rolsuper and not rolcreatedb and not rolcreaterole and not rolreplication and not rolbypassrls)<>2 or exists(select 1 from pg_roles where rolname='tw_attachment_api_login') then raise exception 'D2 file service requires restricted roles and no operational login';end if;
+ if to_regprocedure('tw_identity.attachment_runtime_preflight(uuid[])') is null or not has_function_privilege('tw_attachment_service','tw_identity.attachment_runtime_preflight(uuid[])','EXECUTE') then raise exception 'D2 runtime preflight prerequisite missing';end if;
+ if exists(select 1 from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname in ('tw_identity','public') and p.proname in ('service_file_control','service_open_file_intake','require_configured_file_rule','service_file_form','service_file_create','service_file_command')) then raise exception 'D2 file service objects already exist';end if;
+end $guard$;
 create or replace function tw_identity.data_intake_control(p_org uuid,p_group uuid) returns jsonb
 language plpgsql stable security definer set search_path='' as $$
 declare a uuid:=tw_identity.actor(); g jsonb; s tw_identity.group_intake_settings%rowtype; v tw_identity.intake_rule_versions%rowtype; ready boolean;
@@ -125,4 +134,32 @@ begin
  return tw_identity.claim_attachment_transfer(p_res,p_revision);
 end $$;
 -- No public RPCs; file lifecycle cannot bypass backend. No gate update.
+-- Preserve existing data-only access and the restricted service boundary.
+revoke all on function tw_identity.data_intake_control(uuid,uuid),tw_identity.data_submission_projection(tw_identity.data_submissions),tw_identity.service_reserve_attachment(uuid,integer,uuid,uuid,bigint,text,text),tw_identity.service_claim_attachment(uuid,uuid,integer),tw_identity.service_file_control(uuid,uuid,uuid[]),tw_identity.service_open_file_intake(uuid,uuid,integer,boolean,uuid[]),tw_identity.require_configured_file_rule(uuid,uuid,integer,uuid[]),tw_identity.service_file_form(uuid,uuid,uuid[]),tw_identity.service_file_create(uuid,uuid,integer,uuid,uuid[]),tw_identity.service_file_command(uuid,integer,text,jsonb,uuid[]) from public,anon,tw_attachment_cleanup;
+revoke all on function tw_identity.data_submission_projection(tw_identity.data_submissions),tw_identity.require_configured_file_rule(uuid,uuid,integer,uuid[]) from tw_attachment_service;
+do $guard$
+declare r text; f record; auth_allowed boolean; service_allowed boolean;
+begin
+ if exists(select 1 from pg_roles where rolname='service_role') then
+  execute 'revoke all on function tw_identity.data_intake_control(uuid,uuid),tw_identity.data_submission_projection(tw_identity.data_submissions),tw_identity.service_reserve_attachment(uuid,integer,uuid,uuid,bigint,text,text),tw_identity.service_claim_attachment(uuid,uuid,integer),tw_identity.service_file_control(uuid,uuid,uuid[]),tw_identity.service_open_file_intake(uuid,uuid,integer,boolean,uuid[]),tw_identity.require_configured_file_rule(uuid,uuid,integer,uuid[]),tw_identity.service_file_form(uuid,uuid,uuid[]),tw_identity.service_file_create(uuid,uuid,integer,uuid,uuid[]),tw_identity.service_file_command(uuid,integer,text,jsonb,uuid[]) from service_role';
+ end if;
+ if (select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='tw_identity' and p.proname in ('data_intake_control','data_submission_projection','service_reserve_attachment','service_claim_attachment','service_file_control','service_open_file_intake','require_configured_file_rule','service_file_form','service_file_create','service_file_command'))<>10 or exists(select 1 from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='public' and p.proname in ('service_file_control','service_open_file_intake','require_configured_file_rule','service_file_form','service_file_create','service_file_command')) then raise exception 'D2 file service function inventory invalid';end if;
+ for f in select p.oid,p.proname,p.prosecdef from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='tw_identity' and p.proname in ('data_intake_control','data_submission_projection','service_reserve_attachment','service_claim_attachment','service_file_control','service_open_file_intake','require_configured_file_rule','service_file_form','service_file_create','service_file_command') loop
+  auth_allowed:=f.proname='data_intake_control';
+  service_allowed:=f.proname in ('service_reserve_attachment','service_claim_attachment','service_file_control','service_open_file_intake','service_file_form','service_file_create','service_file_command');
+  if f.prosecdef<>(f.proname<>'data_submission_projection') or has_function_privilege('anon',f.oid,'EXECUTE') or has_function_privilege('authenticated',f.oid,'EXECUTE')<>auth_allowed or has_function_privilege('tw_attachment_service',f.oid,'EXECUTE')<>service_allowed or has_function_privilege('tw_attachment_cleanup',f.oid,'EXECUTE') then raise exception 'D2 file service function boundary failed: %',f.proname;end if;
+  if exists(select 1 from pg_roles where rolname='service_role') then
+   if has_function_privilege('service_role',f.oid,'EXECUTE') then raise exception 'D2 file service service_role boundary failed: %',f.proname;end if;
+  end if;
+ end loop;
+ if (select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='tw_identity' and has_function_privilege('tw_attachment_service',p.oid,'EXECUTE'))<>11 or exists(select 1 from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='tw_identity' and has_function_privilege('tw_attachment_service',p.oid,'EXECUTE') and p.oid not in ('tw_identity.service_reserve_attachment(uuid,integer,uuid,uuid,bigint,text,text)'::regprocedure,'tw_identity.service_claim_attachment(uuid,uuid,integer)'::regprocedure,'tw_identity.record_attachment_stored(uuid,uuid,uuid,text)'::regprocedure,'tw_identity.commit_verified_attachment(uuid,uuid,integer,uuid,text,bigint,text,text)'::regprocedure,'tw_identity.service_attachment_read_target(uuid,uuid)'::regprocedure,'tw_identity.attachment_runtime_preflight(uuid[])'::regprocedure,'tw_identity.service_file_control(uuid,uuid,uuid[])'::regprocedure,'tw_identity.service_open_file_intake(uuid,uuid,integer,boolean,uuid[])'::regprocedure,'tw_identity.service_file_form(uuid,uuid,uuid[])'::regprocedure,'tw_identity.service_file_create(uuid,uuid,integer,uuid,uuid[])'::regprocedure,'tw_identity.service_file_command(uuid,integer,text,jsonb,uuid[])'::regprocedure)) then raise exception 'D2 file service allowlist invalid';end if;
+ if (select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='tw_identity' and has_function_privilege('tw_attachment_cleanup',p.oid,'EXECUTE'))<>2 or exists(select 1 from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='tw_identity' and has_function_privilege('tw_attachment_cleanup',p.oid,'EXECUTE') and p.oid not in ('tw_identity.attachment_cleanup_target(uuid)'::regprocedure,'tw_identity.finish_attachment_cleanup(uuid,uuid,uuid,text)'::regprocedure)) then raise exception 'D2 cleanup allowlist invalid';end if;
+ foreach r in array array['anon','authenticated','service_role','tw_attachment_service','tw_attachment_cleanup'] loop
+  if exists(select 1 from pg_roles where rolname=r) then
+   if exists(select 1 from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='tw_identity' and c.relkind in ('r','p','v','m','f') and ((not c.relrowsecurity and c.relkind in ('r','p')) or has_table_privilege(r,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER'))) then raise exception 'D2 file service private relation boundary failed: %',r;end if;
+  end if;
+ end loop;
+ if exists(select 1 from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='auth' and c.relkind in ('r','p','v','m','f') and has_table_privilege('tw_attachment_service',c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')) then raise exception 'D2 file service auth relation boundary failed';end if;
+ if (select count(*) from tw_identity.data_intake_gate)<>1 or not exists(select 1 from tw_identity.data_intake_gate where singleton and not enabled and not processing_enabled and not attachment_planning_enabled and not attachment_reservations_enabled and not attachment_transfers_enabled and not attachment_cleanup_enabled and not attachment_downloads_enabled and not file_lifecycle_enabled) then raise exception 'D2 file service changed disabled gates';end if;
+end $guard$;
 commit;
