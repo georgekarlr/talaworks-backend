@@ -14,6 +14,14 @@ insert into tw_identity.groups(id,org_id,name,owner_id,status) values ('30000000
 insert into tw_identity.group_grants(org_id,group_id,principal_id,preset) values ('20000000-0000-4000-8000-000000000001','30000000-0000-4000-8000-000000000001','00000000-0000-4000-8000-000000000001','Owner');
 insert into tw_identity.group_intake_settings(org_id,group_id,instructions,metadata_fields,eligibility_mode) values ('20000000-0000-4000-8000-000000000001','30000000-0000-4000-8000-000000000001','Fixture instructions','[{"id":"40000000-0000-4000-8000-000000000001","label":"Amount","type":"number","required":true}]','allowlist');
 insert into tw_identity.group_applicants(org_id,group_id,principal_id,added_by) values ('20000000-0000-4000-8000-000000000001','30000000-0000-4000-8000-000000000001','00000000-0000-4000-8000-000000000002','00000000-0000-4000-8000-000000000001');
+do $$
+begin
+ if exists(select 1 from pg_roles where rolname='service_role') then
+  if exists(select 1 from pg_proc p join pg_namespace n on n.oid=p.pronamespace where ((n.nspname='public' and p.proname in ('tw_d1_publish_rules','tw_d1_data_form','tw_d1_create_draft','tw_d1_my_submission','tw_d1_my_list','tw_d1_draft_command')) or (n.nspname='tw_identity' and p.proname in ('require_data_intake','publish_data_rules','data_rule_for_applicant','data_form','validate_data_values','data_submission_projection','data_repeat_check','data_create_draft','data_my_submission','data_my_list','data_draft_command'))) and has_function_privilege('service_role',p.oid,'EXECUTE'))
+   or exists(select 1 from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='tw_identity' and c.relkind='r' and c.relname in ('data_intake_gate','intake_rule_versions','data_submissions') and has_table_privilege('service_role',c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER'))
+  then raise exception 'D1 service role boundary failed';end if;
+ end if;
+end $$;
 set local role authenticated;
 do $$begin
  perform set_config('request.jwt.claims','{"sub":"00000000-0000-4000-8000-000000000001","session_id":"10000000-0000-4000-8000-000000000001"}',true);

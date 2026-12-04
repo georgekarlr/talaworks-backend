@@ -1,5 +1,8 @@
--- D1 candidate; apply only in a disposable fixture after C3 intake settings.
+-- D1 data intake production-review candidate, after C3 intake configuration.
+-- Apply once after baseline review; intake remains disabled.
 begin;
+set local lock_timeout = '5s';
+set local statement_timeout = '60s';
 -- HTTP flags are not authorization: direct authenticated RPC calls must also be gated.
 create table tw_identity.data_intake_gate(singleton boolean primary key default true check(singleton),enabled boolean not null default false);
 insert into tw_identity.data_intake_gate(singleton,enabled) values(true,false);
@@ -223,4 +226,33 @@ create function public.tw_d1_my_list() returns jsonb language sql security invok
 create function public.tw_d1_draft_command(p_id uuid,p_revision integer,p_command text,p_values jsonb) returns jsonb language sql security invoker set search_path='' as $$select tw_identity.data_draft_command(p_id,p_revision,p_command,p_values)$$;
 revoke all on function public.tw_d1_publish_rules(uuid,uuid,integer,text),public.tw_d1_data_form(uuid,uuid),public.tw_d1_create_draft(uuid,uuid,integer,uuid),public.tw_d1_my_submission(uuid),public.tw_d1_my_list(),public.tw_d1_draft_command(uuid,integer,text,jsonb) from public,anon,authenticated;
 grant execute on function public.tw_d1_publish_rules(uuid,uuid,integer,text),public.tw_d1_data_form(uuid,uuid),public.tw_d1_create_draft(uuid,uuid,integer,uuid),public.tw_d1_my_submission(uuid),public.tw_d1_my_list(),public.tw_d1_draft_command(uuid,integer,text,jsonb) to authenticated;
+
+-- Restrict only the new D1 objects, including Supabase default privileges.
+do $$
+begin
+ if exists(select 1 from pg_roles where rolname='service_role') then
+  execute 'revoke all on tw_identity.data_intake_gate,tw_identity.intake_rule_versions,tw_identity.data_submissions from service_role';
+  execute 'revoke all on function tw_identity.require_data_intake(),tw_identity.publish_data_rules(uuid,uuid,integer,text),tw_identity.data_rule_for_applicant(uuid,uuid),tw_identity.data_form(uuid,uuid),tw_identity.validate_data_values(jsonb,jsonb,boolean),tw_identity.data_submission_projection(tw_identity.data_submissions),tw_identity.data_repeat_check(uuid,uuid,uuid,text),tw_identity.data_create_draft(uuid,uuid,integer,uuid),tw_identity.data_my_submission(uuid),tw_identity.data_my_list(),tw_identity.data_draft_command(uuid,integer,text,jsonb) from service_role';
+  execute 'revoke all on function public.tw_d1_publish_rules(uuid,uuid,integer,text),public.tw_d1_data_form(uuid,uuid),public.tw_d1_create_draft(uuid,uuid,integer,uuid),public.tw_d1_my_submission(uuid),public.tw_d1_my_list(),public.tw_d1_draft_command(uuid,integer,text,jsonb) from service_role';
+ end if;
+ if exists(select 1 from pg_roles where rolname='service_role') then
+  if exists(select 1 from pg_proc p join pg_namespace n on n.oid=p.pronamespace where ((n.nspname='public' and p.proname in ('tw_d1_publish_rules','tw_d1_data_form','tw_d1_create_draft','tw_d1_my_submission','tw_d1_my_list','tw_d1_draft_command')) or (n.nspname='tw_identity' and p.proname in ('require_data_intake','publish_data_rules','data_rule_for_applicant','data_form','validate_data_values','data_submission_projection','data_repeat_check','data_create_draft','data_my_submission','data_my_list','data_draft_command'))) and has_function_privilege('service_role',p.oid,'EXECUTE'))
+   or exists(select 1 from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='tw_identity' and c.relkind='r' and c.relname in ('data_intake_gate','intake_rule_versions','data_submissions') and has_table_privilege('service_role',c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER'))
+  then raise exception 'D1 service role boundary failed';end if;
+ end if;
+ if (select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='public' and p.proname in ('tw_d1_publish_rules','tw_d1_data_form','tw_d1_create_draft','tw_d1_my_submission','tw_d1_my_list','tw_d1_draft_command'))<>6
+ or (select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='tw_identity' and p.proname in ('require_data_intake','publish_data_rules','data_rule_for_applicant','data_form','validate_data_values','data_submission_projection','data_repeat_check','data_create_draft','data_my_submission','data_my_list','data_draft_command'))<>11
+ or exists(select 1 from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='public' and p.proname in ('tw_d1_publish_rules','tw_d1_data_form','tw_d1_create_draft','tw_d1_my_submission','tw_d1_my_list','tw_d1_draft_command')
+  and (p.prosecdef or has_function_privilege('anon',p.oid,'EXECUTE') or not has_function_privilege('authenticated',p.oid,'EXECUTE')))
+ or exists(select 1 from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='tw_identity' and p.proname in ('require_data_intake','publish_data_rules','data_rule_for_applicant','data_form','validate_data_values','data_submission_projection','data_repeat_check','data_create_draft','data_my_submission','data_my_list','data_draft_command')
+  and (p.prosecdef is distinct from (p.proname not in ('validate_data_values','data_submission_projection')) or has_function_privilege('anon',p.oid,'EXECUTE')
+   or has_function_privilege('authenticated',p.oid,'EXECUTE') is distinct from (p.proname in ('publish_data_rules','data_form','data_create_draft','data_my_submission','data_my_list','data_draft_command'))))
+ then raise exception 'D1 RPC boundary failed';end if;
+ if (select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='tw_identity' and c.relkind='r' and c.relname in ('data_intake_gate','intake_rule_versions','data_submissions'))<>3
+ or exists(select 1 from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='tw_identity' and c.relkind='r'
+  and (not c.relrowsecurity or has_table_privilege('anon',c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') or has_table_privilege('authenticated',c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')))
+ then raise exception 'D1 private table boundary failed';end if;
+ if (select count(*) from tw_identity.data_intake_gate)<>1 or not exists(select 1 from tw_identity.data_intake_gate where singleton and not enabled)
+ then raise exception 'D1 gate must remain disabled';end if;
+end $$;
 commit;
