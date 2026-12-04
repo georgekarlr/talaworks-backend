@@ -13,6 +13,7 @@
     "multipart-cleanup-once": "node --experimental-strip-types scripts/run-multipart-cleanup-once.ts"
   },
   "dependencies": {
-    "jose": "6.2.18"
+    "jose": "6.2.18",
+    "pg": "8.23.1"
   }
 }
