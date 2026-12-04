@@ -1,6 +1,15 @@
 \set ON_ERROR_STOP on
 -- Run only in disposable database after C2, C3 directory/settings and D1 candidates.
 begin;
+-- Verify service-role denials only when that role exists in the disposable database.
+do $$
+begin
+ if exists(select 1 from pg_roles where rolname='service_role') then
+  if exists(select 1 from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='tw_identity' and p.proname in ('attachment_transfer_context','claim_attachment_transfer','record_attachment_stored','commit_verified_attachment') and has_function_privilege('service_role',p.oid,'EXECUTE'))
+   or exists(select 1 from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='tw_identity' and c.relkind='r' and c.relname in ('attachment_transfer_attempts','committed_attachments') and has_table_privilege('service_role',c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER'))
+  then raise exception 'D2 transfer service role boundary failed';end if;
+ end if;
+end $$;
 insert into auth.users(id,email,email_confirmed_at)
 select ('00000000-0000-4000-8000-'||lpad(i::text,12,'0'))::uuid,'data'||i||'@example.invalid',now() from generate_series(1,3) i;
 insert into auth.sessions(id,user_id)
