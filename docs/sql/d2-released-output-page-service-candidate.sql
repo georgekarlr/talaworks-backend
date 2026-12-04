@@ -63,8 +63,9 @@ begin
  if (select count(*) from tw_identity.data_intake_gate)<>1 or not exists(select 1 from tw_identity.data_intake_gate where singleton and not enabled and not processing_enabled and not attachment_planning_enabled and not attachment_reservations_enabled and not attachment_transfers_enabled and not attachment_cleanup_enabled and not attachment_downloads_enabled and not file_lifecycle_enabled and not byos_enabled and not byos_cleanup_worker_enabled and not managed_cleanup_worker_enabled and not approval_output_enabled and not approval_output_downloads_enabled and not attachment_pages_enabled and not released_output_pages_enabled) then raise exception 'D2 released output service requires all fifteen gates disabled';end if;
  if not exists(select 1 from information_schema.columns where table_schema='tw_identity' and table_name='data_intake_gate' and column_name='released_output_pages_enabled' and data_type='boolean' and is_nullable='NO' and column_default='false') then raise exception 'D2 released output service gate default invalid';end if;
 end $guard$;
--- Exercise the role ACL without creating a login or enabling any gate.
-set local role tw_attachment_service;
+-- Hosted migration account cannot SET ROLE to the restricted service.
+-- Verify effective ACLs above, and the disabled runtime guard as migration owner.
+-- Restricted-login/TLS integration tests remain mandatory before activation.
 do $guard$
 begin
  begin
@@ -79,18 +80,5 @@ begin
  exception when insufficient_privilege then
   if SQLERRM<>'Released output pages unavailable' then raise;end if;
  end;
- begin
-  perform tw_identity.released_output_page(null::uuid,null::uuid,1);
-  raise exception 'Private page exposed';
- exception when insufficient_privilege then
-  if SQLERRM not like 'permission denied for function released_output_page%' then raise;end if;
- end;
- begin
-  perform tw_identity.service_output_read_target(null::uuid,null::uuid);
-  raise exception 'Private target exposed';
- exception when insufficient_privilege then
-  if SQLERRM not like 'permission denied for function service_output_read_target%' then raise;end if;
- end;
 end $guard$;
-reset role;
 commit;
