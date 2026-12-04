@@ -48,6 +48,13 @@ select set_config('request.jwt.claims','{"sub":"00000000-0000-4000-8000-00000000
 do $$declare p jsonb;begin
  p:=tw_identity.my_attachment_readiness('80000000-0000-4000-8000-000000000001');
  if p->>'canUpload' is distinct from 'true' or p->>'attachmentRequirementsMet' is distinct from 'false' or p->>'activeCount' is distinct from '0' then raise exception 'Empty required slot readiness failure';end if;
+ update tw_identity.data_intake_gate set managed_cleanup_worker_enabled=false where singleton;
+ p:=tw_identity.my_attachment_readiness('80000000-0000-4000-8000-000000000001');
+ if p->>'canUpload' is distinct from 'false' then raise exception 'Readiness admitted upload without managed cleanup';end if;
+ update tw_identity.data_intake_gate set managed_cleanup_worker_enabled=true,file_lifecycle_enabled=false where singleton;
+ p:=tw_identity.my_attachment_readiness('80000000-0000-4000-8000-000000000001');
+ if p->>'canUpload' is distinct from 'false' then raise exception 'Readiness admitted upload without file lifecycle';end if;
+ update tw_identity.data_intake_gate set file_lifecycle_enabled=true where singleton;
 end $$;
 insert into tw_identity.attachment_reservations(id,org_id,group_id,rule_version,destination_id,submission_id,applicant_id,slot_id,request_key,expected_bytes,expected_sha256,expected_mime,expires_at)
 select ('90000000-0000-4000-8000-'||lpad(i::text,12,'0'))::uuid,'20000000-0000-4000-8000-000000000001','30000000-0000-4000-8000-000000000001',1,'60000000-0000-4000-8000-000000000001','80000000-0000-4000-8000-000000000001','00000000-0000-4000-8000-000000000002','70000000-0000-4000-8000-000000000001',gen_random_uuid(),10,repeat('a',64),'application/pdf',now()+interval '5 minutes' from generate_series(1,102) i;
