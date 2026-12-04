@@ -19,9 +19,9 @@ function fixture(scope=applicant){
  const args=[scope.submissionId,scope.draftId,scope.reservationId,scope.caseRevision,scope.revision,sessionId];
  const pool:TransferPool={async connect(){let pending=false;return {async query(sql,params){
   if(sql.includes('attachment_bind_runtime')){assert.deepEqual(JSON.parse(String(params?.[0])),[{destinationId,mode:'talaworks_managed',fingerprint}]);return {rows:[{ready:true}]};}
-  if(sql.includes('multipart_lookup_commit')){calls.push('lookup');assert.deepEqual(params,args);if(failLookup)throw Error('denied');return {rows:[{value:committed?expected:null}]};}
-  if(sql.includes('multipart_scoped_work')){calls.push('status');assert.deepEqual(params,[...args,'status',null,null,null,null,null]);return {rows:[{value:status}]};}
-  if(sql.includes('multipart_commit_verified')){calls.push('write');assert.deepEqual(params,[...args,attemptId,objectId,destinationId,fingerprint,'talaworks_managed',generation,data.length,sha256,200]);pending=true;return {rows:[{value:invalid?{...expected,generation}:expected}]};}
+  if(sql.includes('tw_identity.service_multipart_lookup_commit(')){calls.push('lookup');assert.deepEqual(params,args);if(failLookup)throw Error('denied');return {rows:[{value:committed?expected:null}]};}
+  if(sql.includes('tw_identity.service_multipart_scoped_work(')){calls.push('status');assert.deepEqual(params,[...args,'status',null,null,null,null,null]);return {rows:[{value:status}]};}
+  if(sql.includes('tw_identity.service_multipart_commit_verified(')){calls.push('write');assert.deepEqual(params,[...args,attemptId,objectId,destinationId,fingerprint,'talaworks_managed',generation,data.length,sha256,200]);pending=true;return {rows:[{value:invalid?{...expected,generation}:expected}]};}
   if(sql==='COMMIT'&&pending){calls.push('ack');committed=true;if(lose){lose=false;throw Error('lost commit');}}
   if(sql==='ROLLBACK'){pending=false;calls.push('rollback');}
   return {rows:[]};},release(){}};}};
