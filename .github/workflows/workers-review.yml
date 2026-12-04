@@ -1,0 +1,37 @@
+name: Workers compatibility review
+on:
+  push:
+    branches: [stage-1]
+    paths:
+      - 'src/**'
+      - 'tests/workers/**'
+      - '.github/workflows/workers-review.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  runtime:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22.23.5'
+          package-manager-cache: false
+      - name: Install reviewed app dependencies and local-only tooling
+        run: |
+          npm ci --ignore-scripts --omit=optional --no-audit --no-fund
+          d="$(mktemp -d)"
+          printf '%s\n' '{"private":true,"dependencies":{"miniflare":"4.20260730.0","esbuild":"0.25.12"}}' > "$d/package.json"
+          npm install --prefix "$d" --ignore-scripts --no-audit --no-fund
+          "$d/node_modules/.bin/esbuild" src/workers/compatibility-entry.ts --bundle --platform=node --format=esm --external:cloudflare:* --outfile="$d/worker.mjs"
+          printf 'WORKERS_TEST_DIR=%s\n' "$d" >> "$GITHUB_ENV"
+      - name: Exercise actual Worker runtime without external networking
+        run: |
+          sudo --non-interactive unshare --net -- bash -euc '
+            ip link set lo up
+            exec runuser -u "$1" -- env -i PATH="$2" HOME="$3" CI=true WORKERS_TEST_DIR="$4" node tests/workers/compatibility.mjs
+          ' _ "$(id -un)" "$PATH" "$HOME" "$WORKERS_TEST_DIR"
