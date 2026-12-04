@@ -1,3 +1,4 @@
+import {allowedRpcPath} from './rpc-policy.ts';
 /** Server-owned Supabase transport. No SQL driver, browser proxy or shared cache. */
 export type SupabaseHttpMethod = 'GET' | 'POST' | 'PUT';
 const AUTH_ROUTES = new Map<string, SupabaseHttpMethod>([
@@ -19,7 +20,7 @@ export function createSupabaseHttp(config: {url:string;publishableKey:string}, h
   }
   return async (path:string, token:string|undefined, body:unknown, method:SupabaseHttpMethod):Promise<Response> => {
     const authAllowed=AUTH_ROUTES.get(path)===method || (path==='/auth/v1/user' && method==='PUT');
-    const rpcAllowed=method==='POST' && /^\/rest\/v1\/rpc\/tw_[a-z0-9_]+$/.test(path);
+    const rpcAllowed=method==='POST' && allowedRpcPath(path, token);
     if(!authAllowed&&!rpcAllowed) throw Error('Unsupported Supabase operation');
     return http(url.origin+path,{
       method,headers:{apikey:key,...(token?{authorization:'Bearer '+token}:{}),'content-type':'application/json'},
