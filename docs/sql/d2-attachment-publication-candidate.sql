@@ -1,5 +1,12 @@
 -- Candidate only, after D2 planning. No upload or activation RPC.
 begin;
+set local lock_timeout='5s';
+set local statement_timeout='60s';
+do $$
+begin
+ if (select count(*) from tw_identity.data_intake_gate)<>1 or not exists(select 1 from tw_identity.data_intake_gate where singleton and not enabled and not processing_enabled and not attachment_planning_enabled)
+ then raise exception 'D2 publication requires disabled intake, processing and planning gates';end if;
+end $$;
 alter table tw_identity.data_intake_gate add column attachment_reservations_enabled boolean not null default false;
 create table tw_identity.attachment_rule_versions(
  org_id uuid not null,group_id uuid not null,rule_version integer not null,
@@ -155,4 +162,30 @@ begin
  return v;
 end $$;
 
+-- Explicitly preserve existing replacement ACLs and prevent implicit service-role grants.
+revoke all on function tw_identity.attachment_plan_detail(uuid,uuid),tw_identity.data_intake_control(uuid,uuid),tw_identity.data_rule_for_applicant(uuid,uuid) from public,anon,authenticated;
+grant execute on function tw_identity.attachment_plan_detail(uuid,uuid),tw_identity.data_intake_control(uuid,uuid) to authenticated;
+do $$
+begin
+ if exists(select 1 from pg_roles where rolname='service_role') then
+  execute 'revoke all on tw_identity.attachment_rule_versions,tw_identity.attachment_reservations from service_role';
+  execute 'revoke all on function tw_identity.attachment_plan_detail(uuid,uuid),tw_identity.publish_attachment_rules(uuid,uuid,integer,boolean),tw_identity.reserve_attachment(uuid,integer,uuid,uuid,bigint,text,text),tw_identity.data_intake_control(uuid,uuid),tw_identity.data_rule_for_applicant(uuid,uuid) from service_role';
+  execute 'revoke all on function public.tw_d2_publish_attachment_rules(uuid,uuid,integer,boolean) from service_role';
+  if exists(select 1 from pg_proc p join pg_namespace n on n.oid=p.pronamespace where ((n.nspname='public' and p.proname='tw_d2_publish_attachment_rules') or (n.nspname='tw_identity' and p.proname in ('attachment_plan_detail','publish_attachment_rules','reserve_attachment','data_intake_control','data_rule_for_applicant'))) and has_function_privilege('service_role',p.oid,'EXECUTE'))
+   or exists(select 1 from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='tw_identity' and c.relkind='r' and has_table_privilege('service_role',c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER'))
+  then raise exception 'D2 publication service role boundary failed';end if;
+ end if;
+ if (select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='public' and p.proname='tw_d2_publish_attachment_rules')<>1
+ or (select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='tw_identity' and p.proname in ('attachment_plan_detail','publish_attachment_rules','reserve_attachment','data_intake_control','data_rule_for_applicant'))<>5
+ or exists(select 1 from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='public' and p.proname='tw_d2_publish_attachment_rules'
+  and (p.prosecdef or has_function_privilege('anon',p.oid,'EXECUTE') or not has_function_privilege('authenticated',p.oid,'EXECUTE')))
+ or exists(select 1 from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='tw_identity' and p.proname in ('attachment_plan_detail','publish_attachment_rules','reserve_attachment','data_intake_control','data_rule_for_applicant')
+  and (not p.prosecdef or has_function_privilege('anon',p.oid,'EXECUTE') or has_function_privilege('authenticated',p.oid,'EXECUTE') is distinct from (p.proname in ('attachment_plan_detail','publish_attachment_rules','data_intake_control'))))
+ then raise exception 'D2 publication RPC boundary failed';end if;
+ if (select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='tw_identity' and c.relkind='r' and c.relname in ('attachment_rule_versions','attachment_reservations'))<>2
+ or exists(select 1 from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='tw_identity' and c.relkind='r' and (not c.relrowsecurity or has_table_privilege('anon',c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') or has_table_privilege('authenticated',c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')))
+ then raise exception 'D2 publication private table boundary failed';end if;
+ if (select count(*) from tw_identity.data_intake_gate)<>1 or not exists(select 1 from tw_identity.data_intake_gate where singleton and not enabled and not processing_enabled and not attachment_planning_enabled and not attachment_reservations_enabled)
+ then raise exception 'D2 publication gates must remain disabled';end if;
+end $$;
 commit;
