@@ -1,5 +1,13 @@
--- Candidate only. Run after D1 data-processing on a disposable database.
+-- D2 attachment planning production-review candidate, after D1 processing.
+-- Apply once after baseline review; all admission gates remain disabled.
 begin;
+set local lock_timeout = '5s';
+set local statement_timeout = '60s';
+do $$
+begin
+ if (select count(*) from tw_identity.data_intake_gate)<>1 or not exists(select 1 from tw_identity.data_intake_gate where singleton and not enabled and not processing_enabled)
+ then raise exception 'D1 gates must remain disabled';end if;
+end $$;
 alter table tw_identity.data_intake_gate add column attachment_planning_enabled boolean not null default false;
 -- Operator-managed registry, not provider credentials or arbitrary browser URLs.
 create table tw_identity.attachment_destinations(
@@ -118,4 +126,36 @@ create function public.tw_d2_attachment_plan(p_org uuid,p_group uuid) returns js
 create function public.tw_d2_save_attachment_plan(p_org uuid,p_group uuid,p_revision integer,p_payload jsonb) returns jsonb language sql security invoker set search_path='' as $$select tw_identity.attachment_plan_save(p_org,p_group,p_revision,p_payload)$$;
 revoke all on function public.tw_d2_attachment_plan(uuid,uuid),public.tw_d2_save_attachment_plan(uuid,uuid,integer,jsonb) from public,anon,authenticated;
 grant execute on function public.tw_d2_attachment_plan(uuid,uuid),public.tw_d2_save_attachment_plan(uuid,uuid,integer,jsonb) to authenticated;
+
+-- Scope revocations to new planning objects and the replaced intake control.
+revoke all on function tw_identity.data_intake_control(uuid,uuid) from public,anon,authenticated;
+grant execute on function tw_identity.data_intake_control(uuid,uuid) to authenticated;
+do $$
+begin
+ if exists(select 1 from pg_roles where rolname='service_role') then
+  execute 'revoke all on tw_identity.attachment_destinations,tw_identity.group_attachment_plans from service_role';
+  execute 'revoke all on function tw_identity.require_attachment_planning(),tw_identity.attachment_plan_detail(uuid,uuid),tw_identity.attachment_plan_save(uuid,uuid,integer,jsonb) from service_role';
+  execute 'revoke all on function public.tw_d2_attachment_plan(uuid,uuid),public.tw_d2_save_attachment_plan(uuid,uuid,integer,jsonb) from service_role';
+  execute 'revoke all on function tw_identity.data_intake_control(uuid,uuid) from service_role';
+ end if;
+ if exists(select 1 from pg_roles where rolname='service_role') then
+  if exists(select 1 from pg_proc p join pg_namespace n on n.oid=p.pronamespace where ((n.nspname='public' and p.proname in ('tw_d2_attachment_plan','tw_d2_save_attachment_plan')) or (n.nspname='tw_identity' and p.proname in ('require_attachment_planning','attachment_plan_detail','attachment_plan_save','data_intake_control'))) and has_function_privilege('service_role',p.oid,'EXECUTE'))
+   or exists(select 1 from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='tw_identity' and c.relkind='r' and c.relname in ('attachment_destinations','group_attachment_plans') and has_table_privilege('service_role',c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER'))
+  then raise exception 'D2 planning service role boundary failed';end if;
+ end if;
+ if (select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='public' and p.proname in ('tw_d2_attachment_plan','tw_d2_save_attachment_plan'))<>2
+ or (select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='tw_identity' and p.proname in ('require_attachment_planning','attachment_plan_detail','attachment_plan_save','data_intake_control'))<>4
+ or exists(select 1 from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='public' and p.proname in ('tw_d2_attachment_plan','tw_d2_save_attachment_plan')
+  and (p.prosecdef or has_function_privilege('anon',p.oid,'EXECUTE') or not has_function_privilege('authenticated',p.oid,'EXECUTE')))
+ or exists(select 1 from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='tw_identity' and p.proname in ('require_attachment_planning','attachment_plan_detail','attachment_plan_save','data_intake_control')
+  and (not p.prosecdef or has_function_privilege('anon',p.oid,'EXECUTE')
+   or has_function_privilege('authenticated',p.oid,'EXECUTE') is distinct from (p.proname in ('attachment_plan_detail','attachment_plan_save','data_intake_control'))))
+ then raise exception 'D2 planning RPC boundary failed';end if;
+ if (select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='tw_identity' and c.relkind='r' and c.relname in ('attachment_destinations','group_attachment_plans'))<>2
+ or exists(select 1 from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='tw_identity' and c.relkind='r'
+  and (not c.relrowsecurity or has_table_privilege('anon',c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') or has_table_privilege('authenticated',c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')))
+ then raise exception 'D2 planning private table boundary failed';end if;
+ if (select count(*) from tw_identity.data_intake_gate)<>1 or not exists(select 1 from tw_identity.data_intake_gate where singleton and not enabled and not processing_enabled and not attachment_planning_enabled)
+ then raise exception 'D2 planning gates must remain disabled';end if;
+end $$;
 commit;

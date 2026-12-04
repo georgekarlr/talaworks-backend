@@ -18,6 +18,14 @@ insert into tw_identity.memberships(org_id,principal_id) values ('20000000-0000-
 insert into tw_identity.group_grants(org_id,group_id,principal_id,preset) values ('20000000-0000-4000-8000-000000000001','30000000-0000-4000-8000-000000000001','00000000-0000-4000-8000-000000000003','Manager');
 insert into tw_identity.attachment_destinations(id,org_id,group_id,mode,label,quota_bytes,enabled,verified_at) values
  ('60000000-0000-4000-8000-000000000001','20000000-0000-4000-8000-000000000001','30000000-0000-4000-8000-000000000001','talaworks_managed','Primary',10485760,true,now());
+do $$
+begin
+ if exists(select 1 from pg_roles where rolname='service_role') then
+  if exists(select 1 from pg_proc p join pg_namespace n on n.oid=p.pronamespace where ((n.nspname='public' and p.proname in ('tw_d2_attachment_plan','tw_d2_save_attachment_plan')) or (n.nspname='tw_identity' and p.proname in ('require_attachment_planning','attachment_plan_detail','attachment_plan_save','data_intake_control'))) and has_function_privilege('service_role',p.oid,'EXECUTE'))
+   or exists(select 1 from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='tw_identity' and c.relkind='r' and c.relname in ('attachment_destinations','group_attachment_plans') and has_table_privilege('service_role',c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER'))
+  then raise exception 'D2 planning service role boundary failed';end if;
+ end if;
+end $$;
 do $$begin
  if has_table_privilege('authenticated','tw_identity.group_attachment_plans','SELECT,INSERT,UPDATE,DELETE') or has_function_privilege('anon','public.tw_d2_attachment_plan(uuid,uuid)','EXECUTE') then raise exception 'Plan privilege boundary failed';end if;
 end $$;
