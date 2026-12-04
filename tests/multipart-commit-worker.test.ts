@@ -22,9 +22,9 @@ function fixture(mode:DestinationMode,fault?:'binding'|'account'|'public'|'gener
  let committed=false;
  const pool:TransferPool={async connect(){let write=false;return {async query(sql,args){
   if(sql.includes('attachment_bind_runtime')){assert.deepEqual(JSON.parse(String(args?.[0])),manifest);return {rows:[{ready:true}]};}
-  if(sql.includes('multipart_lookup_commit')){calls.push('lookup');return {rows:[{value:committed?receipt:null}]};}
-  if(sql.includes('multipart_scoped_work')){calls.push('status');return {rows:[{value:status}]};}
-  if(sql.includes('multipart_commit_verified')){calls.push('write');assert.deepEqual(args,[scope.submissionId,null,scope.reservationId,1,1,sessionId,attemptId,objectId,selected.destinationId,binding.fingerprint,mode,generation,bytes.length,sha256,200]);write=true;return {rows:[{value:receipt}]};}
+  if(sql.includes('tw_identity.service_multipart_lookup_commit(')){calls.push('lookup');return {rows:[{value:committed?receipt:null}]};}
+  if(sql.includes('tw_identity.service_multipart_scoped_work(')){calls.push('status');return {rows:[{value:status}]};}
+  if(sql.includes('tw_identity.service_multipart_commit_verified(')){calls.push('write');assert.deepEqual(args,[scope.submissionId,null,scope.reservationId,1,1,sessionId,attemptId,objectId,selected.destinationId,binding.fingerprint,mode,generation,bytes.length,sha256,200]);write=true;return {rows:[{value:receipt}]};}
   if(sql==='COMMIT'&&write){committed=true;if(fault==='lost')throw Error('lost acknowledgement');}
   if(sql==='ROLLBACK')write=false;
   return {rows:[]};},release(){}};}};
