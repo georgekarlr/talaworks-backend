@@ -30,7 +30,7 @@ test('separate activation gates cannot overlap',async()=>{
 });
 test('auth limiter fails closed and uses a shared edge-client bucket',async()=>{
  const f=fixture(),env={TALAWORKS_WORKER_PUBLIC_API_REVIEWED:'true'};
- const post={method:'POST',headers:{'cf-connecting-ip':ip,origin:frontend}};
+ const post={method:'POST',headers:{'cf-connecting-ip':ip,origin:frontend,'content-type':'application/json'},body:'{}'};
  assert.equal((await dispatchDirectApi(request(sign,post),env,frontend,f.dispatch)).status,503);
  const enabled={...env,TALAWORKS_AUTH_RATE_LIMITER:f.binding};
  assert.equal((await dispatchDirectApi(request(sign,{method:'POST',headers:{'x-forwarded-for':ip}}),enabled,frontend,f.dispatch)).status,503);
