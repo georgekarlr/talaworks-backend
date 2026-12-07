@@ -1,5 +1,6 @@
 // Direct production API policy; no generic proxy, no secret in a URL.
 import {normalizeIdentityPost} from './json-request.ts';
+import {organizationMethods} from './organization-routes.ts';
 import {readinessFailureStages} from './native-identity-probe.ts';
 export const API_ORIGIN='https://talaworks-api.ceintelly.com';
 const routes=new Map([
@@ -97,23 +98,28 @@ export async function dispatchDirectApi(request:Request,env:Bindings,frontend:st
    return result();
   }
   if(!publicOn&&!acceptanceOn)return unavailable();
-  // CLI-only acceptance: exact identity routes, independent gate, bounded expiry,
+  const organization=organizationMethods(path);
+  const orgOn=env.TALAWORKS_WORKER_ORGANIZATION_REVIEWED==='true';
+  if(organization&&!orgOn)return unavailable();
+  // CLI-only acceptance: exact identity/approved organization routes, bounded expiry,
   // proof on every request, no browser origin or CORS preflight.
   if(acceptanceOn){
-   if(!acceptanceRoutes.has(path)||origin!==null||request.method==='OPTIONS'||!acceptanceWindow(env.TALAWORKS_WORKER_ACCEPTANCE_UNTIL)||!await proofMatches(request.headers.get('x-talaworks-operator-proof'),env.TALAWORKS_API_PROBE_SECRET))return unavailable();
+   if((!acceptanceRoutes.has(path)&&!(organization&&orgOn))||origin!==null||request.method==='OPTIONS'||!acceptanceWindow(env.TALAWORKS_WORKER_ACCEPTANCE_UNTIL)||!await proofMatches(request.headers.get('x-talaworks-operator-proof'),env.TALAWORKS_API_PROBE_SECRET))return unavailable();
   }
-  const method=routes.get(path);
-  if(!method)return unavailable();
+  const identityMethod=routes.get(path);
+  const methods=organization??(identityMethod?[identityMethod]:undefined);
+  if(!methods)return unavailable();
   if(request.method==='OPTIONS'){
-   if(origin!==frontend||request.headers.get('access-control-request-method')!==method)return error(request,frontend,403,'ACCESS_DENIED');
+   if(origin!==frontend||!methods.includes(request.headers.get('access-control-request-method')??''))return error(request,frontend,403,'ACCESS_DENIED');
    const requested=(request.headers.get('access-control-request-headers')||'').split(',').map(s=>s.trim().toLowerCase()).filter(Boolean);
    if(requested.some(s=>!['authorization','content-type','x-talaworks-contract'].includes(s)))return error(request,frontend,403,'ACCESS_DENIED');
-   const h=headers(request,frontend);h.set('access-control-allow-methods',method);h.set('access-control-allow-headers','authorization, content-type, x-talaworks-contract');
+   const h=headers(request,frontend);h.set('access-control-allow-methods',methods.join(', '));h.set('access-control-allow-headers','authorization, content-type, x-talaworks-contract');
    h.set('vary','Origin, Access-Control-Request-Method, Access-Control-Request-Headers');return new Response(null,{status:204,headers:h});
   }
-  if(request.method!==method)return error(request,frontend,405,'METHOD_NOT_ALLOWED');
-  if(acceptanceOn||credentialRoutes.has(path)){
-   const allowed=await limit(request,env,acceptanceOn?'acceptance':'auth');
+  const method=request.method;
+  if(!methods.includes(method))return error(request,frontend,405,'METHOD_NOT_ALLOWED');
+  if(acceptanceOn||organization||credentialRoutes.has(path)){
+   const allowed=await limit(request,env,acceptanceOn?'acceptance':organization?'organization':'auth');
    if(allowed!=='allowed')return allowed==='limited'?error(request,frontend,429,'RATE_LIMITED'):unavailable();
   }
   if(method==='POST'){
@@ -121,12 +127,12 @@ export async function dispatchDirectApi(request:Request,env:Bindings,frontend:st
    if('status' in normalized)return error(request,frontend,normalized.status,normalized.code);
    return await dispatch(normalized.request);
   }
-  if(acceptanceOn){
-   // GET acceptance requests never forward the proof or arbitrary headers.
+  if(acceptanceOn||organization){
+   // Bodyless GET/DELETE requests never forward proof or arbitrary headers.
    if(request.body||request.headers.has('transfer-encoding')||request.headers.get('content-length')&&request.headers.get('content-length')!=='0')return error(request,frontend,400,'INVALID_REQUEST');
    const clean=new Headers();
-   for(const name of ['authorization','x-talaworks-contract']){const value=request.headers.get(name);if(value!==null)clean.set(name,value);}
-   return await dispatch(new Request(request.url,{method:'GET',headers:clean,redirect:'manual'}));
+   for(const name of ['authorization','x-talaworks-contract','origin']){const value=request.headers.get(name);if(value!==null)clean.set(name,value);}
+   return await dispatch(new Request(request.url,{method,headers:clean,redirect:'manual'}));
   }
   return await dispatch(request);
  }catch{return unavailable();}
