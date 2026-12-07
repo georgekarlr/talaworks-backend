@@ -19,7 +19,7 @@ const response=(status:number,error:string)=>Response.json({error},{status,heade
 export default {
  async fetch(request:Request,bindings:unknown,ctx:unknown):Promise<Response>{
   const url=new URL(request.url),path=url.pathname;
-  if(request.headers.has('expect')||request.headers.has('transfer-encoding')||request.headers.has('content-encoding'))return response(400,'INVALID_REQUEST');
+  if(request.headers.has('expect')||request.headers.has('content-encoding')||(request.headers.has('transfer-encoding')&&!(active&&config&&request.method==='POST'&&['/api/v1/auth/sign-in','/api/v1/auth/sign-out'].includes(path))))return response(400,'INVALID_REQUEST');
   if(path!=='/health'&&path!=='/ready'&&path!=='/api/v1'&&!path.startsWith('/api/v1/'))return response(404,'NOT_FOUND');
   // A valid operator proof can diagnose readiness even when credential initialization failed.
   const runtimeBindings=bindings as Record<string,unknown>;
