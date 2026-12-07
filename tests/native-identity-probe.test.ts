@@ -22,3 +22,16 @@ test('native identity probe fails closed for missing services or provider reject
  const r=await nativeIdentityProbe('/api/v1/auth/encryption-key',runtime);
  assert.equal(r.status,403);assert.equal(await r.text(),'');
 });
+
+test('readiness diagnostics use fixed categories without provider details',async()=>{
+ const empty={gateway:null,credentials:null};
+ for(const stage of ['configuration','credentialInitialization','httpAdapter'] as const){
+  const r=await nativeIdentityProbe('/ready',empty,stage);
+  assert.equal(r.status,503);assert.equal(r.headers.get('x-talaworks-internal-readiness-stage'),stage);assert.equal(await r.text(),'');
+ }
+ for(const [ready,stage] of [[async()=>false,'providerVersion'],[async()=>{throw Error('private fixture');},'providerRequest']] as const){
+  const runtime={gateway:{ready},credentials:{}} as unknown as IdentityRuntime;
+  const r=await nativeIdentityProbe('/ready',runtime);
+  assert.equal(r.status,503);assert.equal(r.headers.get('x-talaworks-internal-readiness-stage'),stage);assert.equal(await r.text(),'');
+ }
+});
