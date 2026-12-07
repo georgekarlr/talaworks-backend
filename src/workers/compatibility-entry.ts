@@ -5,15 +5,21 @@ import {createApp} from '../http/app.ts';
 import {readWorkerApiConfig} from './api-config.ts';
 import {dispatchDirectApi} from './direct-api-policy.ts';
 import {createIdentityRuntime} from '../http/identity-runtime.ts';
-import {nativeIdentityProbe} from './native-identity-probe.ts';
+import {nativeIdentityProbe,type InitializationStage} from './native-identity-probe.ts';
 const unavailableFetch:typeof fetch=async()=>{throw Error('WORKER_RUNTIME_NOT_CONFIGURED');};
 const config=readWorkerApiConfig(env as Record<string,unknown>);
 function createRuntime(){
-  if(config){try{const identity=createIdentityRuntime(config);return {server:createApp(config,fetch,undefined,undefined,identity),identity,active:true};}catch{/* Fail closed; do not log key or provider configuration. */}}
+  let initialization:InitializationStage=config?'credentialInitialization':'configuration';
+  if(config){try{
+   const identity=createIdentityRuntime(config);
+   initialization='httpAdapter';
+   const server=createApp(config,fetch,undefined,undefined,identity);
+   return {server,identity,active:true,initialization:'initialized' as const};
+  }catch{/* Fail closed; never log key or provider configuration. */}}
   const identity=createIdentityRuntime(undefined,unavailableFetch);
-  return {server:createApp(undefined,unavailableFetch,undefined,undefined,identity),identity,active:false};
+  return {server:createApp(undefined,unavailableFetch,undefined,undefined,identity),identity,active:false,initialization};
 }
-const {server,identity,active}=createRuntime();
+const {server,identity,active,initialization}=createRuntime();
 const handler=httpServerHandler(server);
 const response=(status:number,error:string)=>Response.json({error},{status,headers:{'cache-control':'no-store','x-content-type-options':'nosniff'}});
 export default {
@@ -24,7 +30,7 @@ export default {
   // A valid operator proof can diagnose readiness even when credential initialization failed.
   const runtimeBindings=bindings as Record<string,unknown>;
   if(path==='/api/v1/_operator/worker-check'&&runtimeBindings.TALAWORKS_WORKER_API_REVIEWED==='true'){
-   return dispatchDirectApi(request,runtimeBindings,'https://talaworks.ceintelly.com',r=>handler.fetch(r,bindings,ctx),path=>nativeIdentityProbe(path,identity));
+   return dispatchDirectApi(request,runtimeBindings,'https://talaworks.ceintelly.com',r=>handler.fetch(r,bindings,ctx),path=>nativeIdentityProbe(path,identity,initialization));
   }
   if(active&&config)return dispatchDirectApi(request,runtimeBindings,config.allowedOrigin!,r=>handler.fetch(r,bindings,ctx));
   return handler.fetch(request,bindings,ctx);
