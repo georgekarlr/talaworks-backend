@@ -64,7 +64,7 @@ const probeRuntime=new Miniflare({modules:true,modulesRoot:process.env.WORKERS_T
 try{
  const url='https://talaworks-api.ceintelly.com/api/v1/_operator/worker-check',request={method:'POST',headers:{'x-talaworks-operator-proof':'b'.repeat(64),'cf-connecting-ip':'192.0.2.1'}};
  const first=await probeRuntime.dispatchFetch(url,request);
- assert.equal(first.status,503);assert.deepEqual(await first.json(),{ready:false,checks:{health:200,readiness:503}});
+ assert.equal(first.status,503);assert.deepEqual(await first.json(),{ready:false,checks:{health:200,readiness:503,credentialInitialization:503}});
  const denied=await probeRuntime.dispatchFetch(url,request);
  assert.equal(denied.status,503);assert.deepEqual(await denied.json(),{ready:false,checks:{rateLimiter:429}});
  console.log('NATIVE PROTECTED PROBE: 2 checks passed');
@@ -98,7 +98,7 @@ try{
   try{
    const res=await mock.dispatchFetch('https://talaworks-api.ceintelly.com/api/v1/_operator/worker-check',{method:'POST',headers:{'x-talaworks-operator-proof':'b'.repeat(64),'cf-connecting-ip':'192.0.2.1'}});
    assert.equal(res.status,redirect?503:200);
-   assert.deepEqual(await res.json(),redirect?{ready:false,checks:{health:200,readiness:503}}:{ready:true,checks:{health:200,readiness:200,options:200,challenge:200}});
+   assert.deepEqual(await res.json(),redirect?{ready:false,checks:{health:200,readiness:503,providerRequest:503}}:{ready:true,checks:{health:200,readiness:200,options:200,challenge:200}});
    assert.deepEqual(calls,redirect?['/rest/v1/rpc/tw_c2_version']:['/rest/v1/rpc/tw_c2_version','/rest/v1/rpc/tw_c2_issue_challenge']);
   }finally{await mock.dispose();}
  }
@@ -152,7 +152,7 @@ try{
   const oversized=await identityHttp.dispatchFetch(base+'/auth/sign-in',{method:'POST',headers:hdr,body:'x'.repeat(16385)});
   assert.equal(oversized.status,413);assert.equal(oversized.headers.get('access-control-allow-origin'),origin);
   const sign=await identityHttp.dispatchFetch(base+'/auth/sign-in',{method:'POST',headers:hdr,body:JSON.stringify({version:1,encryptedPayload})});
-  assert.equal(sign.status,200);assert.equal(sign.headers.get('cache-control'),'no-store');assert.equal(sign.headers.get('access-control-allow-origin'),origin);
+  assert.equal(sign.status,200,sign.status===200?'synthetic sign-in':JSON.stringify(await sign.clone().json()));assert.equal(sign.headers.get('cache-control'),'no-store');assert.equal(sign.headers.get('access-control-allow-origin'),origin);
   const signed=await sign.json();assert.equal(signed.accessToken,accessToken);assert.equal(signed.principal.principalId,principalId);
   const session=await identityHttp.dispatchFetch(base+'/auth/session',{headers:{origin,authorization:'Bearer '+accessToken}});
   assert.equal(session.status,200);assert.deepEqual(await session.json(),details);
