@@ -1,6 +1,7 @@
 import { createPrivateKey, createPublicKey } from 'node:crypto';
 import { compactDecrypt, decodeProtectedHeader, importPKCS8 } from 'jose';
 import { ApiError } from './gateway.ts';
+import {decodeCredentialKey} from './credential-key-format.ts';
 import type { OnlineGateway } from './gateway.ts';
 
 export interface CredentialConfig {
@@ -15,7 +16,7 @@ export const CREDENTIAL_AUDIENCE = 'talaworks:auth:v1';
 export type CredentialPurpose = 'sign-in' | 'register' | 'verify-email' | 'resend-confirmation' | 'request-recovery' | 'reset-password';
 export interface CredentialPayload { email: string; password?: string; code?: string }
 
-export const credentialInitializationStages=['credentialConfig','privateKeyParse','privateKeyPolicy','publicKeyExport','publicKeyPolicy'] as const;
+export const credentialInitializationStages=['credentialConfig','privateKeyFormat','privateKeyParse','privateKeyPolicy','publicKeyExport','publicKeyPolicy'] as const;
 export type CredentialInitializationStage=typeof credentialInitializationStages[number];
 export class CredentialInitializationError extends Error{
   readonly stage:CredentialInitializationStage;
@@ -26,11 +27,12 @@ export function createCredentialService(config: CredentialConfig, gateway: Onlin
   if (!/^[A-Za-z0-9_-]{1,80}$/.test(config.keyId) || !/^[0-9a-f]{64}$/.test(config.challengeSecret)) {
     throw new CredentialInitializationError('credentialConfig','Invalid credential key configuration');
   }
-  // Normalize ordinary line endings and outer whitespace only. Do not silently
-  // repair malformed key contents, quotes or literal escape sequences.
-  const pem=config.privateKeyPem.trim().replace(/\r\n/g,'\n');
+  let material:ReturnType<typeof decodeCredentialKey>;
+  try{material=decodeCredentialKey(config.privateKeyPem);}catch{throw new CredentialInitializationError('privateKeyFormat','Invalid PKCS8 encoding');}
+  const {pem,der}=material;
   let privateKey:ReturnType<typeof createPrivateKey>;
-  try{privateKey=createPrivateKey(pem);}catch{throw new CredentialInitializationError('privateKeyParse','Invalid private key');}
+  try{privateKey=createPrivateKey({key:der,format:'der',type:'pkcs8'});}catch{throw new CredentialInitializationError('privateKeyParse','Invalid private key');}
+  finally{der.fill(0);}
   if (privateKey.asymmetricKeyType !== 'rsa' || (privateKey.asymmetricKeyDetails?.modulusLength ?? 0) < 3072) {
     throw new CredentialInitializationError('privateKeyPolicy','Credential key must be RSA with at least 3072 bits');
   }
