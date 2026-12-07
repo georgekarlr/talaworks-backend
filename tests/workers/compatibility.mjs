@@ -36,8 +36,8 @@ try{
  assert.equal(query.status,400);
  const origin=await enabled.dispatchFetch('https://talaworks-api.ceintelly.com/api/v1/auth/options',{headers:{origin:'https://other.invalid'}});
  assert.equal(origin.status,403);
- const invalid=await enabled.dispatchFetch('https://talaworks-api.ceintelly.com/api/v1/auth/sign-in',{method:'POST',headers:{'content-type':'application/json'},body:'{}'});
- assert.equal(invalid.status,503); // Missing native limiter must fail closed.
+ const invalid=await enabled.dispatchFetch('https://talaworks-api.ceintelly.com/api/v1/auth/encryption-key',{headers:{'cf-connecting-ip':'192.0.2.1'}});
+ assert.equal(invalid.status,503); // Missing native limiter must fail closed, without a POST transport-body guard.
  const preflight=await enabled.dispatchFetch('https://talaworks-api.ceintelly.com/api/v1/auth/sign-in',{method:'OPTIONS',headers:{origin:'https://app.example.test','access-control-request-method':'POST','access-control-request-headers':'content-type,x-talaworks-contract'}});
  assert.equal(preflight.status,204);assert.equal(preflight.headers.get('access-control-allow-origin'),'https://app.example.test');
  const alternate=await enabled.dispatchFetch('https://worker.invalid/api/v1/auth/options');assert.equal(alternate.status,503);
