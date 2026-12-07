@@ -1,4 +1,5 @@
 // Direct production API policy; no generic proxy, no secret in a URL.
+import {normalizeIdentityPost} from './json-request.ts';
 export const API_ORIGIN='https://talaworks-api.ceintelly.com';
 const routes=new Map([
  ['/health','GET'],['/ready','GET'],['/api/v1/health','GET'],
@@ -99,6 +100,11 @@ export async function dispatchDirectApi(request:Request,env:Bindings,frontend:st
   if(credentialRoutes.has(path)){
    const allowed=await limit(request,env,'auth');
    if(allowed!=='allowed')return allowed==='limited'?error(request,frontend,429,'RATE_LIMITED'):unavailable();
+  }
+  if(method==='POST'){
+   const normalized=await normalizeIdentityPost(request);
+   if('status' in normalized)return error(request,frontend,normalized.status,normalized.code);
+   return await dispatch(normalized.request);
   }
   return await dispatch(request);
  }catch{return unavailable();}
