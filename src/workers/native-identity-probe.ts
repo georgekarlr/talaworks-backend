@@ -1,15 +1,22 @@
 import type {IdentityRuntime} from '../http/identity-runtime.ts';
 import {ApiError} from '../http/gateway.ts';
 
-// Fixed probe operations, not a general request router. No synthetic Node
-// HTTP requests and no response payloads, credentials, or provider details.
-export async function nativeIdentityProbe(path:string,runtime:IdentityRuntime):Promise<Response>{
- const status=(code:number)=>new Response(null,{status:code,headers:{'cache-control':'no-store'}});
+export type InitializationStage='configuration'|'credentialInitialization'|'httpAdapter'|'initialized';
+export const readinessFailureStages=['configuration','credentialInitialization','httpAdapter','providerRequest','providerVersion'] as const;
+type FailureStage=typeof readinessFailureStages[number];
+
+// Fixed internal operations. Only the verified operator policy can project
+// the allowlisted diagnostic header; no raw exception or provider payload.
+export async function nativeIdentityProbe(path:string,runtime:IdentityRuntime,initialization:InitializationStage='initialized'):Promise<Response>{
+ const status=(code:number,stage?:FailureStage)=>new Response(null,{status:code,headers:{'cache-control':'no-store',...(stage?{'x-talaworks-internal-readiness-stage':stage}:{})}});
  try{
   if(path==='/health')return status(200);
   const {gateway,credentials}=runtime;
-  if(!gateway||!credentials)return status(503);
-  if(path==='/ready')return status(await gateway.ready()?200:503);
+  if(!gateway||!credentials)return status(503,initialization==='initialized'?'credentialInitialization':initialization);
+  if(path==='/ready'){
+   try{return await gateway.ready()?status(200):status(503,'providerVersion');}
+   catch{return status(503,'providerRequest');}
+  }
   if(path==='/api/v1/auth/options')return status(200);
   if(path==='/api/v1/auth/encryption-key'){await credentials.issue();return status(200);}
   return status(404);
