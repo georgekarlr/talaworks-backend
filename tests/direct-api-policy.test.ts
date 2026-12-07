@@ -64,7 +64,7 @@ test('probe requires independent proof and native rate limit; returns only statu
  assert.equal((await dispatchDirectApi(probe('b'.repeat(64)),env,frontend,f.dispatch)).status,503);
  assert.equal((await dispatchDirectApi(probe(proof),{...env,TALAWORKS_AUTH_RATE_LIMITER:undefined},frontend,f.dispatch)).status,503);
  assert.equal(f.calls.length,0);
- const r=await dispatchDirectApi(probe(proof),env,frontend,f.dispatch);
+ const r=await dispatchDirectApi(probe(proof),env,frontend,f.dispatch,path=>f.dispatch(request(path)));
  assert.equal(r.status,200);assert.deepEqual(await r.json(),{ready:true,checks:{health:200,readiness:200,options:200,challenge:200}});
  assert.deepEqual(f.keys,['operator:'+ip]);
  assert.deepEqual(f.calls.map(x=>new URL(x.url).pathname),['/health','/ready',options,challenge]);
@@ -73,14 +73,14 @@ test('probe requires independent proof and native rate limit; returns only statu
 test('failed readiness stops before challenge',async()=>{
  const f=fixture(),env={TALAWORKS_WORKER_PROBE_REVIEWED:'true',TALAWORKS_API_PROBE_SECRET:proof,TALAWORKS_AUTH_RATE_LIMITER:f.binding};
  const paths:string[]=[];
- const r=await dispatchDirectApi(request(op,{method:'POST',headers:{'x-talaworks-operator-proof':proof,'cf-connecting-ip':ip}}),env,frontend,async req=>{paths.push(new URL(req.url).pathname);return Response.json({}, {status:paths.length===1?200:503});});
+ const r=await dispatchDirectApi(request(op,{method:'POST',headers:{'x-talaworks-operator-proof':proof,'cf-connecting-ip':ip}}),env,frontend,f.dispatch,async path=>{paths.push(path);return Response.json({}, {status:paths.length===1?200:503});});
  assert.equal(r.status,503);assert.deepEqual(await r.json(),{ready:false,checks:{health:200,readiness:503}});assert.deepEqual(paths,['/health','/ready']);
 });
 
 test('authenticated probe accepts an explicitly empty POST stream, rejects nonempty payloads, and distinguishes unavailable limiter',async()=>{
  const f=fixture(),env={TALAWORKS_WORKER_PROBE_REVIEWED:'true',TALAWORKS_API_PROBE_SECRET:proof,TALAWORKS_AUTH_RATE_LIMITER:f.binding};
  const make=(body?:string)=>request(op,{method:'POST',headers:{'x-talaworks-operator-proof':proof,'cf-connecting-ip':ip},...(body===undefined?{}:{body})});
- const empty=await dispatchDirectApi(make(''),env,frontend,f.dispatch);
+ const empty=await dispatchDirectApi(make(''),env,frontend,f.dispatch,path=>f.dispatch(request(path)));
  assert.equal(empty.status,200);
  f.calls.length=0;
  const nonempty=await dispatchDirectApi(make('x'),env,frontend,f.dispatch);
@@ -91,6 +91,6 @@ test('authenticated probe accepts an explicitly empty POST stream, rejects nonem
 });
 test('authenticated probe reports dispatch failure without leaking provider details',async()=>{
  const f=fixture(),env={TALAWORKS_WORKER_PROBE_REVIEWED:'true',TALAWORKS_API_PROBE_SECRET:proof,TALAWORKS_AUTH_RATE_LIMITER:f.binding};
- const r=await dispatchDirectApi(request(op,{method:'POST',headers:{'x-talaworks-operator-proof':proof,'cf-connecting-ip':ip}}),env,frontend,async()=>{throw Error('private fixture');});
+ const r=await dispatchDirectApi(request(op,{method:'POST',headers:{'x-talaworks-operator-proof':proof,'cf-connecting-ip':ip}}),env,frontend,f.dispatch,async()=>{throw Error('private fixture');});
  assert.equal(r.status,503);assert.deepEqual(await r.json(),{ready:false,checks:{health:503}});
 });
