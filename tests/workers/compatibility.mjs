@@ -69,3 +69,37 @@ try{
  assert.equal(denied.status,503);assert.deepEqual(await denied.json(),{ready:false,checks:{rateLimiter:429}});
  console.log('NATIVE PROTECTED PROBE: 2 checks passed');
 }finally{await probeRuntime.dispose();}
+
+ // Test every protected stage using actual workerd fetch and a strictly local provider mock.
+ // Do not use real project URLs, keys, or credentials in CI.
+ for(const redirect of [false,true]){
+  const calls=[];
+  const mock=new Miniflare({
+   modules:true,modulesRoot:process.env.WORKERS_TEST_DIR,scriptPath:resolve(process.env.WORKERS_TEST_DIR,'worker.mjs'),
+   compatibilityDate:'2026-07-30',compatibilityFlags:['nodejs_compat','enable_nodejs_http_server_modules'],cf:false,host:'127.0.0.1',
+   bindings:{...bindings,TALAWORKS_WORKER_PROBE_REVIEWED:'true',TALAWORKS_API_PROBE_SECRET:'b'.repeat(64)},
+   ratelimits:{TALAWORKS_AUTH_RATE_LIMITER:{namespace_id:'12346',simple:{limit:20,period:60}}},
+   outboundService:async req=>{
+    const url=new URL(req.url);calls.push(url.pathname);
+    assert.equal(url.origin,'https://example.supabase.co');assert.equal(req.method,'POST');
+    assert.equal(req.headers.get('apikey'),'sb_publishable_test');assert.equal(req.headers.has('authorization'),false);
+    if(url.pathname==='/rest/v1/rpc/tw_c2_version'){
+     assert.deepEqual(await req.json(),{});
+     if(redirect)return new Response(null,{status:307,headers:{location:'https://untrusted.invalid/'}});
+     return Response.json('c2.1');
+    }
+    if(url.pathname==='/rest/v1/rpc/tw_c2_issue_challenge'){
+     assert.deepEqual(await req.json(),{p_proof:'a'.repeat(64),p_kid:'test'});
+     return Response.json({challenge:'10000000-0000-4000-8000-000000000001',expiresAt:'2030-01-01T00:00:00Z'});
+    }
+    throw Error('Unexpected outbound request');
+   },
+  });
+  try{
+   const res=await mock.dispatchFetch('https://talaworks-api.ceintelly.com/api/v1/_operator/worker-check',{method:'POST',headers:{'x-talaworks-operator-proof':'b'.repeat(64),'cf-connecting-ip':'192.0.2.1'}});
+   assert.equal(res.status,redirect?503:200);
+   assert.deepEqual(await res.json(),redirect?{ready:false,checks:{health:200,readiness:503}}:{ready:true,checks:{health:200,readiness:200,options:200,challenge:200}});
+   assert.deepEqual(calls,redirect?['/rest/v1/rpc/tw_c2_version']:['/rest/v1/rpc/tw_c2_version','/rest/v1/rpc/tw_c2_issue_challenge']);
+  }finally{await mock.dispose();}
+ }
+ console.log('WORKER PROVIDER TRANSPORT: 2 checks passed');
