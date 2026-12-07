@@ -1,0 +1,81 @@
+// Direct production API policy; no generic proxy, no secret in a URL.
+export const API_ORIGIN='https://talaworks-api.ceintelly.com';
+const routes=new Map([
+ ['/health','GET'],['/ready','GET'],['/api/v1/health','GET'],
+ ['/api/v1/auth/options','GET'],['/api/v1/auth/encryption-key','GET'],
+ ['/api/v1/auth/sign-in','POST'],['/api/v1/auth/session','GET'],
+ ['/api/v1/auth/sign-out','POST'],['/api/v1/capabilities','GET'],
+]);
+const probePath='/api/v1/_operator/worker-check';
+const credentialRoutes=new Set(['/api/v1/auth/encryption-key','/api/v1/auth/sign-in']);
+type Dispatch=(request:Request)=>Promise<Response>;
+type Bindings=Record<string,unknown>;
+function headers(request:Request,frontend:string){
+ const h=new Headers({'cache-control':'no-store','x-content-type-options':'nosniff'});
+ if(request.headers.get('origin')===frontend){h.set('access-control-allow-origin',frontend);h.set('vary','Origin');}
+ return h;
+}
+function error(request:Request,frontend:string,status:number,code:string){
+ return Response.json({error:code},{status,headers:headers(request,frontend)});
+}
+async function limit(request:Request,env:Bindings,kind:string):Promise<'allowed'|'limited'|'unavailable'>{
+ const binding=env.TALAWORKS_AUTH_RATE_LIMITER as {limit?:(args:{key:string})=>Promise<{success:boolean}>}|undefined;
+ // Only Cloudflare's edge-provided address on the dedicated direct hostname.
+ // Never trust a client-supplied forwarding chain or user-selected identifier.
+ const ip=request.headers.get('cf-connecting-ip');
+ if(!binding||typeof binding.limit!=='function'||!ip||ip.length>45||!(/^[0-9a-fA-F:.]+$/.test(ip)))return 'unavailable';
+ try{const r=await binding.limit({key:kind+':'+ip});return r?.success===true?'allowed':r?.success===false?'limited':'unavailable';}catch{return 'unavailable';}
+}
+async function proofMatches(actual:string|null,expected:unknown){
+ const hex=/^[0-9a-f]{64}$/;
+ if(typeof expected!=='string'||actual===null||!hex.test(actual)||!hex.test(expected))return false;
+ const enc=new TextEncoder(),msg=enc.encode('talaworks-worker-probe-v1');
+ const key=await crypto.subtle.importKey('raw',enc.encode(expected),{name:'HMAC',hash:'SHA-256'},false,['verify']);
+ const candidate=await crypto.subtle.importKey('raw',enc.encode(actual),{name:'HMAC',hash:'SHA-256'},false,['sign']);
+ return crypto.subtle.verify('HMAC',key,await crypto.subtle.sign('HMAC',candidate,msg),msg);
+}
+export async function dispatchDirectApi(request:Request,env:Bindings,frontend:string,dispatch:Dispatch):Promise<Response>{
+ const url=new URL(request.url),path=url.pathname;
+ const unavailable=()=>error(request,frontend,503,'SERVICE_UNAVAILABLE');
+ try{
+  if(url.origin!==API_ORIGIN)return unavailable();
+  if(url.search)return error(request,frontend,400,'INVALID_REQUEST');
+  const origin=request.headers.get('origin');
+  if(origin!==null&&origin!==frontend)return error(request,frontend,403,'ACCESS_DENIED');
+  const publicOn=env.TALAWORKS_WORKER_PUBLIC_API_REVIEWED==='true';
+  const probeOn=env.TALAWORKS_WORKER_PROBE_REVIEWED==='true';
+  if(publicOn&&probeOn)return unavailable();
+  if(path==='/health'||path==='/api/v1/health'){
+   if(request.method!=='GET')return error(request,frontend,405,'METHOD_NOT_ALLOWED');
+   return dispatch(request);
+  }
+  if(path===probePath){
+   if(!probeOn||publicOn||request.method!=='POST'||request.body!==null||!await proofMatches(request.headers.get('x-talaworks-operator-proof'),env.TALAWORKS_API_PROBE_SECRET))return unavailable();
+   const allowed=await limit(request,env,'operator');
+   if(allowed!=='allowed')return allowed==='limited'?error(request,frontend,429,'RATE_LIMITED'):unavailable();
+   const checks:Record<string,number>={};
+   for(const [name,route] of [['health','/health'],['readiness','/ready'],['options','/api/v1/auth/options'],['challenge','/api/v1/auth/encryption-key']]){
+    const r=await dispatch(new Request(API_ORIGIN+route,{method:'GET',redirect:'error',signal:AbortSignal.timeout(10000)}));
+    checks[name]=r.status;if(r.body)await r.body.cancel();if(r.status!==200)break;
+   }
+   const ready=Object.keys(checks).length===4&&Object.values(checks).every(s=>s===200);
+   return Response.json({ready,checks},{status:ready?200:503,headers:headers(request,frontend)});
+  }
+  if(!publicOn)return unavailable();
+  const method=routes.get(path);
+  if(!method)return unavailable();
+  if(request.method==='OPTIONS'){
+   if(origin!==frontend||request.headers.get('access-control-request-method')!==method)return error(request,frontend,403,'ACCESS_DENIED');
+   const requested=(request.headers.get('access-control-request-headers')||'').split(',').map(s=>s.trim().toLowerCase()).filter(Boolean);
+   if(requested.some(s=>!['authorization','content-type','x-talaworks-contract'].includes(s)))return error(request,frontend,403,'ACCESS_DENIED');
+   const h=headers(request,frontend);h.set('access-control-allow-methods',method);h.set('access-control-allow-headers','authorization, content-type, x-talaworks-contract');
+   h.set('vary','Origin, Access-Control-Request-Method, Access-Control-Request-Headers');return new Response(null,{status:204,headers:h});
+  }
+  if(request.method!==method)return error(request,frontend,405,'METHOD_NOT_ALLOWED');
+  if(credentialRoutes.has(path)){
+   const allowed=await limit(request,env,'auth');
+   if(allowed!=='allowed')return allowed==='limited'?error(request,frontend,429,'RATE_LIMITED'):unavailable();
+  }
+  return await dispatch(request);
+ }catch{return unavailable();}
+}
