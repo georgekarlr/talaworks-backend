@@ -215,9 +215,11 @@ try{
   assert.equal((await run('DELETE','/organizations/'+oid+'/members/'+target,undefined,member)).status,403);
   assert.equal((await run('POST','/organizations',{name:'Fixture',ownerId:target})).status,400);
   assert.equal((await run('POST','/invitations/'+iid+'/accept',{principalId:target},member)).status,400);
-  assert.equal((await run('PATCH','/organizations/'+oid,{})).status,405);
-  assert.equal((await run('POST','/organizations/'+oid+'/transfer-ownership',{})).status,503);
+  // workerd can frame body-bearing unsupported methods as chunked; reject framing first.
+  assert.equal((await run('PATCH','/organizations/'+oid,{})).status,400);
+  assert.equal((await run('PATCH','/organizations/'+oid)).status,405);
+  assert.equal((await run('POST','/organizations/'+oid+'/transfer-ownership')).status,503);
   assert.equal(calls.length,10);assert.deepEqual(calls.slice(0,7).map(x=>x.rpc),ops.map(x=>x[3]));
-  console.log('SYNTHETIC ORGANIZATION HTTP: 16 checks passed');
+  console.log('SYNTHETIC ORGANIZATION HTTP: 17 checks passed');
  }finally{await orgHttp.dispose();}
  }
