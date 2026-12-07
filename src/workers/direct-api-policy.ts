@@ -41,8 +41,12 @@ async function emptyProbeBody(request:Request):Promise<boolean>{
  if(!request.body)return true;
  const reader=request.body.getReader();
  try{
-  const chunk=await reader.read();
-  return chunk.done===true;
+  for(let i=0;i<4;i++){
+   const chunk=await reader.read();
+   if(chunk.done)return true;
+   if(chunk.value?.byteLength)return false;
+  }
+  return false;
  }finally{
   try{await reader.cancel();}catch{/* No body content is logged. */}
   reader.releaseLock();
