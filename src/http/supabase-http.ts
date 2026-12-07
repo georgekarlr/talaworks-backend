@@ -22,10 +22,17 @@ export function createSupabaseHttp(config: {url:string;publishableKey:string}, h
     const authAllowed=AUTH_ROUTES.get(path)===method || (path==='/auth/v1/user' && method==='PUT');
     const rpcAllowed=method==='POST' && allowedRpcPath(path, token);
     if(!authAllowed&&!rpcAllowed) throw Error('Unsupported Supabase operation');
-    return http(url.origin+path,{
+    const response=await http(url.origin+path,{
       method,headers:{apikey:key,...(token?{authorization:'Bearer '+token}:{}),'content-type':'application/json'},
       ...(body===undefined?{}:{body:JSON.stringify(body)}),
-      signal:AbortSignal.timeout(10000),redirect:'error',cache:'no-store',
+      signal:AbortSignal.timeout(10000),redirect:'manual',cache:'no-store',
     });
+    // Workers with earlier compatibility dates do not implement redirect:error.
+    // Manual mode never follows a redirect; reject all 3xx before parsing data.
+    if(response.status>=300&&response.status<400){
+      try{await response.body?.cancel();}catch{/* Do not expose provider response. */}
+      throw Error('Unexpected Supabase redirect');
+    }
+    return response;
   };
 }
