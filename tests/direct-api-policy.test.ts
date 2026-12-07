@@ -114,3 +114,35 @@ test('acceptance is CLI-only, time-bounded, proof-gated and strips proof before 
  assert.deepEqual(f.keys,['acceptance:'+ip,'acceptance:'+ip]);
  assert.equal((await dispatchDirectApi(get('/api/v1/auth/session'),{...env,TALAWORKS_AUTH_RATE_LIMITER:undefined},frontend,f.dispatch)).status,503);
 });
+
+test('organization gate admits only existing C2 method and UUID combinations',async()=>{
+ const f=fixture(),pub={TALAWORKS_WORKER_PUBLIC_API_REVIEWED:'true',TALAWORKS_AUTH_RATE_LIMITER:f.binding},env={...pub,TALAWORKS_WORKER_ORGANIZATION_REVIEWED:'true'};
+ const oid='10000000-0000-4000-8000-000000000001',mid='10000000-0000-4000-8000-000000000002',org='/api/v1/organizations',inv='/api/v1/invitations';
+ const hdr={'cf-connecting-ip':ip,origin:frontend,authorization:'Bearer fixture.token.value','x-talaworks-operator-proof':proof};
+ const admitted=[[org,'GET'],[org,'POST'],[org+'/'+oid,'GET'],[inv,'GET'],[org+'/'+oid+'/invitations','POST'],[inv+'/'+mid+'/accept','POST'],[org+'/'+oid+'/members/'+mid,'DELETE']];
+ const make=(path:string,method:string)=>request(path,{method,headers:{...hdr,...(method==='POST'?{'content-type':'application/json'}:{})},...(method==='POST'?{body:'{}'}:{})});
+ for(const [path,method] of admitted)assert.equal((await dispatchDirectApi(make(path,method),pub,frontend,f.dispatch)).status,503);
+ for(const [path,method] of [[org+'/'+oid,'PATCH'],[org+'/'+oid+'/invitations','GET'],[inv+'/'+mid+'/accept','GET']])assert.equal((await dispatchDirectApi(make(path,method),env,frontend,f.dispatch)).status,405);
+ for(const path of [org+'/not-a-uuid',org+'/'+oid+'/transfer-ownership',org+'/'+oid+'/assign-multi-group',org+'/'+oid+'/group-directory',org+'/'+oid+'/members',inv+'/%2f/accept'])assert.equal((await dispatchDirectApi(make(path,'POST'),env,frontend,f.dispatch)).status,503);
+ assert.equal((await dispatchDirectApi(make(org+'?q=1','GET'),env,frontend,f.dispatch)).status,400);
+ assert.equal((await dispatchDirectApi(request(org,{method:'OPTIONS',headers:{origin:frontend,'access-control-request-method':'POST','access-control-request-headers':'authorization,content-type'}}),env,frontend,f.dispatch)).status,204);
+ assert.equal((await dispatchDirectApi(request(org,{method:'OPTIONS',headers:{origin:frontend,'access-control-request-method':'PATCH'}}),env,frontend,f.dispatch)).status,403);
+ assert.equal(f.calls.length,0);
+ for(const [path,method] of admitted)assert.equal((await dispatchDirectApi(make(path,method),env,frontend,f.dispatch)).status,200);
+ assert.equal(f.calls.length,7);
+ assert.deepEqual(f.calls.map(r=>r.method),admitted.map(a=>a[1]));
+ for(const r of f.calls){assert.equal(r.headers.has('x-talaworks-operator-proof'),false);assert.equal(r.headers.get('authorization'),hdr.authorization);assert.equal(r.headers.get('origin'),frontend);}
+ assert.deepEqual(f.keys,Array(7).fill('organization:'+ip));
+ const badDelete=request(org+'/'+oid+'/members/'+mid,{method:'DELETE',headers:hdr,body:'{}'});
+ assert.equal((await dispatchDirectApi(badDelete,env,frontend,f.dispatch)).status,400);
+});
+test('protected organization acceptance is independently gated and never bypasses operator proof',async()=>{
+ const f=fixture(),base={TALAWORKS_WORKER_ACCEPTANCE_REVIEWED:'true',TALAWORKS_WORKER_ACCEPTANCE_UNTIL:new Date(Date.now()+600000).toISOString().replace(/\.\d{3}Z$/,'Z'),TALAWORKS_API_PROBE_SECRET:proof,TALAWORKS_AUTH_RATE_LIMITER:f.binding};
+ const env={...base,TALAWORKS_WORKER_ORGANIZATION_REVIEWED:'true'},path='/api/v1/organizations';
+ const hdr={'x-talaworks-operator-proof':proof,'cf-connecting-ip':ip};
+ assert.equal((await dispatchDirectApi(request(path,{headers:hdr}),base,frontend,f.dispatch)).status,503);
+ assert.equal((await dispatchDirectApi(request(path,{headers:{'cf-connecting-ip':ip}}),env,frontend,f.dispatch)).status,503);
+ assert.equal((await dispatchDirectApi(request(path,{headers:{...hdr,origin:frontend}}),env,frontend,f.dispatch)).status,503);
+ assert.equal((await dispatchDirectApi(request(path,{headers:hdr}),env,frontend,f.dispatch)).status,200);
+ assert.equal(f.calls.length,1);assert.equal(f.calls[0].headers.has('x-talaworks-operator-proof'),false);
+});
