@@ -1,5 +1,5 @@
 import { createPrivateKey, createPublicKey } from 'node:crypto';
-import { compactDecrypt, decodeProtectedHeader } from 'jose';
+import { compactDecrypt, decodeProtectedHeader, importPKCS8 } from 'jose';
 import { ApiError } from './gateway.ts';
 import type { OnlineGateway } from './gateway.ts';
 
@@ -44,7 +44,9 @@ export function createCredentialService(config: CredentialConfig, gateway: Onlin
       const header = decodeProtectedHeader(body.encryptedPayload);
       if (Object.keys(header).sort().join(',') !== 'alg,enc,kid' ||
           header.alg !== algorithm || header.enc !== encryption || header.kid !== config.keyId) throw new Error();
-      const result = await compactDecrypt(body.encryptedPayload, privateKey, {
+      // Use an explicit WebCrypto key instead of JOSE's Node KeyObject conversion.
+      const decryptKey=await importPKCS8(config.privateKeyPem,algorithm);
+      const result = await compactDecrypt(body.encryptedPayload, decryptKey, {
         keyManagementAlgorithms: [algorithm], contentEncryptionAlgorithms: [encryption],
       });
       payload = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(result.plaintext));
