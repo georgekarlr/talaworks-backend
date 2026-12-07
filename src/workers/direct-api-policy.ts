@@ -1,5 +1,6 @@
 // Direct production API policy; no generic proxy, no secret in a URL.
 import {normalizeIdentityPost} from './json-request.ts';
+import {readinessFailureStages} from './native-identity-probe.ts';
 export const API_ORIGIN='https://talaworks-api.ceintelly.com';
 const routes=new Map([
  ['/health','GET'],['/ready','GET'],['/api/v1/health','GET'],
@@ -81,7 +82,9 @@ export async function dispatchDirectApi(request:Request,env:Bindings,frontend:st
     try{
      if(!probe){checks[name]=503;break;}
      const r=await probe(route);
-     checks[name]=r.status;if(r.body)await r.body.cancel();if(r.status!==200)break;
+     checks[name]=r.status;
+     if(name==='readiness'&&r.status!==200){const stage=readinessFailureStages.find(s=>s===r.headers.get('x-talaworks-internal-readiness-stage'));if(stage)checks[stage]=503;}
+     if(r.body)await r.body.cancel();if(r.status!==200)break;
     }catch{checks[name]=503;break;}
    }
    return result();
