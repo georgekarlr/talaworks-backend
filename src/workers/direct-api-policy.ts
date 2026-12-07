@@ -9,6 +9,12 @@ const routes=new Map([
  ['/api/v1/auth/sign-out','POST'],['/api/v1/capabilities','GET'],
 ]);
 const probePath='/api/v1/_operator/worker-check';
+const acceptanceRoutes=new Set(['/api/v1/auth/encryption-key','/api/v1/auth/sign-in','/api/v1/auth/session','/api/v1/auth/sign-out']);
+const maxAcceptanceWindow=30*60*1000;
+function acceptanceWindow(value:unknown,now=Date.now()){
+ if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(value))return false;
+ const expiry=Date.parse(value);return Number.isFinite(expiry)&&expiry>now&&expiry-now<=maxAcceptanceWindow;
+}
 const credentialRoutes=new Set(['/api/v1/auth/encryption-key','/api/v1/auth/sign-in']);
 type Dispatch=(request:Request)=>Promise<Response>;
 type Probe=(path:string)=>Promise<Response>;
@@ -65,7 +71,8 @@ export async function dispatchDirectApi(request:Request,env:Bindings,frontend:st
   if(origin!==null&&origin!==frontend)return error(request,frontend,403,'ACCESS_DENIED');
   const publicOn=env.TALAWORKS_WORKER_PUBLIC_API_REVIEWED==='true';
   const probeOn=env.TALAWORKS_WORKER_PROBE_REVIEWED==='true';
-  if(publicOn&&probeOn)return unavailable();
+  const acceptanceOn=env.TALAWORKS_WORKER_ACCEPTANCE_REVIEWED==='true';
+  if(Number(publicOn)+Number(probeOn)+Number(acceptanceOn)>1)return unavailable();
   if(path==='/health'||path==='/api/v1/health'){
    if(request.method!=='GET')return error(request,frontend,405,'METHOD_NOT_ALLOWED');
    return dispatch(request);
@@ -89,7 +96,12 @@ export async function dispatchDirectApi(request:Request,env:Bindings,frontend:st
    }
    return result();
   }
-  if(!publicOn)return unavailable();
+  if(!publicOn&&!acceptanceOn)return unavailable();
+  // CLI-only acceptance: exact identity routes, independent gate, bounded expiry,
+  // proof on every request, no browser origin or CORS preflight.
+  if(acceptanceOn){
+   if(!acceptanceRoutes.has(path)||origin!==null||request.method==='OPTIONS'||!acceptanceWindow(env.TALAWORKS_WORKER_ACCEPTANCE_UNTIL)||!await proofMatches(request.headers.get('x-talaworks-operator-proof'),env.TALAWORKS_API_PROBE_SECRET))return unavailable();
+  }
   const method=routes.get(path);
   if(!method)return unavailable();
   if(request.method==='OPTIONS'){
@@ -100,14 +112,21 @@ export async function dispatchDirectApi(request:Request,env:Bindings,frontend:st
    h.set('vary','Origin, Access-Control-Request-Method, Access-Control-Request-Headers');return new Response(null,{status:204,headers:h});
   }
   if(request.method!==method)return error(request,frontend,405,'METHOD_NOT_ALLOWED');
-  if(credentialRoutes.has(path)){
-   const allowed=await limit(request,env,'auth');
+  if(acceptanceOn||credentialRoutes.has(path)){
+   const allowed=await limit(request,env,acceptanceOn?'acceptance':'auth');
    if(allowed!=='allowed')return allowed==='limited'?error(request,frontend,429,'RATE_LIMITED'):unavailable();
   }
   if(method==='POST'){
    const normalized=await normalizeIdentityPost(request);
    if('status' in normalized)return error(request,frontend,normalized.status,normalized.code);
    return await dispatch(normalized.request);
+  }
+  if(acceptanceOn){
+   // GET acceptance requests never forward the proof or arbitrary headers.
+   if(request.body||request.headers.has('transfer-encoding')||request.headers.get('content-length')&&request.headers.get('content-length')!=='0')return error(request,frontend,400,'INVALID_REQUEST');
+   const clean=new Headers();
+   for(const name of ['authorization','x-talaworks-contract']){const value=request.headers.get(name);if(value!==null)clean.set(name,value);}
+   return await dispatch(new Request(request.url,{method:'GET',headers:clean,redirect:'manual'}));
   }
   return await dispatch(request);
  }catch{return unavailable();}
