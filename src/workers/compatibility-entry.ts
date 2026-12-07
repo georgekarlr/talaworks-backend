@@ -18,7 +18,12 @@ export default {
   const url=new URL(request.url),path=url.pathname;
   if(request.headers.has('expect')||request.headers.has('transfer-encoding')||request.headers.has('content-encoding'))return response(400,'INVALID_REQUEST');
   if(path!=='/health'&&path!=='/ready'&&path!=='/api/v1'&&!path.startsWith('/api/v1/'))return response(404,'NOT_FOUND');
-  if(active&&config)return dispatchDirectApi(request,bindings as Record<string,unknown>,config.allowedOrigin!,r=>handler.fetch(r,bindings,ctx));
+  // A valid operator proof can diagnose readiness even when credential initialization failed.
+  const runtimeBindings=bindings as Record<string,unknown>;
+  if(path==='/api/v1/_operator/worker-check'&&runtimeBindings.TALAWORKS_WORKER_API_REVIEWED==='true'){
+   return dispatchDirectApi(request,runtimeBindings,'https://talaworks.ceintelly.com',r=>handler.fetch(r,bindings,ctx));
+  }
+  if(active&&config)return dispatchDirectApi(request,runtimeBindings,config.allowedOrigin!,r=>handler.fetch(r,bindings,ctx));
   return handler.fetch(request,bindings,ctx);
  }
 };
