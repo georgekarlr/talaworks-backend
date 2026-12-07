@@ -168,3 +168,56 @@ try{
   console.log(acceptance?'PROTECTED IDENTITY ACCEPTANCE: 8 checks passed':'SYNTHETIC IDENTITY HTTP: 6 checks passed');
  }finally{await identityHttp.dispose();}
  }
+
+ // Seven existing C2 organization operations via actual workerd HTTP adapter.
+ // Provider responses are synthetic; live database tenant checks are separate.
+ {
+ const oid='20000000-0000-4000-8000-000000000001',iid='20000000-0000-4000-8000-000000000002',target='20000000-0000-4000-8000-000000000003',foreign='20000000-0000-4000-8000-000000000004';
+ const owner='synthetic.organization.owner-token',member='synthetic.organization.member-token';
+ const projection={organizationId:oid,ownerPrincipalId:principalId};
+ const ops=[
+  ['GET','/organizations',undefined,'tw_c2_orgs',{},200,[projection]],
+  ['POST','/organizations',{name:'Fixture'},'tw_c2_create_org',{p_name:'Fixture'},201,projection],
+  ['GET','/organizations/'+oid,undefined,'tw_c2_org_detail',{p_org:oid},200,{organization:projection,permissions:{isActiveOwner:true}}],
+  ['GET','/invitations',undefined,'tw_c2_invites',{},200,[]],
+  ['POST','/organizations/'+oid+'/invitations',{email:'member@example.invalid',createGroups:false},'tw_c2_invite',{p_org:oid,p_email:'member@example.invalid',p_create:false},201,{invitationId:iid,status:'pending'}],
+  ['POST','/invitations/'+iid+'/accept',{},'tw_c2_accept_invite',{p_invite:iid},200,projection],
+  ['DELETE','/organizations/'+oid+'/members/'+target,undefined,'tw_c2_revoke_member',{p_org:oid,p_target:target},200,projection],
+ ];
+ const calls=[];
+ const orgHttp=new Miniflare({
+  modules:true,modulesRoot:process.env.WORKERS_TEST_DIR,scriptPath:resolve(process.env.WORKERS_TEST_DIR,'worker.mjs'),compatibilityDate:'2026-07-30',compatibilityFlags:['nodejs_compat','enable_nodejs_http_server_modules'],cf:false,host:'127.0.0.1',
+  bindings:{...bindings,TALAWORKS_WORKER_ACCEPTANCE_REVIEWED:'true',TALAWORKS_WORKER_ORGANIZATION_REVIEWED:'true',TALAWORKS_WORKER_ACCEPTANCE_UNTIL:new Date(Date.now()+600000).toISOString().replace(/\.\d{3}Z$/,'Z'),TALAWORKS_API_PROBE_SECRET:'b'.repeat(64)},
+  ratelimits:{TALAWORKS_AUTH_RATE_LIMITER:{namespace_id:'12348',simple:{limit:20,period:60}}},
+  outboundService:async req=>{
+   const url=new URL(req.url),auth=req.headers.get('authorization');
+   assert.equal(url.origin,'https://example.supabase.co');assert.equal(req.headers.get('apikey'),'sb_publishable_test');assert.equal(req.headers.has('x-talaworks-operator-proof'),false);
+   assert.ok(auth==='Bearer '+owner||auth==='Bearer '+member);
+   if(url.pathname==='/auth/v1/user')return Response.json({id:auth.endsWith('owner-token')?principalId:target,email:'fixture@example.invalid',email_confirmed_at:'2026-01-01T00:00:00Z',is_anonymous:false});
+   assert.equal(req.method,'POST');const rpc=url.pathname.split('/').at(-1),args=await req.json();calls.push({rpc,args,auth});
+   if(args.p_org===foreign||rpc==='tw_c2_revoke_member'&&auth==='Bearer '+member||rpc==='tw_c2_accept_invite'&&auth==='Bearer '+owner)return Response.json({code:'42501'},{status:403});
+   const op=ops.find(x=>x[3]===rpc);assert.ok(op);assert.deepEqual(args,op[4]);return Response.json(op[6]);
+  }
+ });
+ try{
+  const base='https://talaworks-api.ceintelly.com/api/v1',hdr={'x-talaworks-operator-proof':'b'.repeat(64),'cf-connecting-ip':'192.0.2.2'};
+  async function run(method,path,body,token=owner,headers=hdr){
+   return orgHttp.dispatchFetch(base+path,{method,headers:{...headers,...(token?{authorization:'Bearer '+token}:{}),...(body===undefined?{}:{'content-type':'application/json'})},...(body===undefined?{}:{body:JSON.stringify(body)})});
+  }
+  assert.equal((await run('GET','/organizations',undefined,owner,{'cf-connecting-ip':'192.0.2.2'})).status,503);
+  assert.equal((await run('GET','/organizations',undefined,null)).status,401);
+  for(const [method,path,body,rpc,args,status,value] of ops){
+   const res=await run(method,path,body,rpc==='tw_c2_accept_invite'?member:owner);
+   assert.equal(res.status,status);assert.equal(res.headers.get('cache-control'),'no-store');assert.deepEqual(await res.json(),value);
+  }
+  assert.equal((await run('GET','/organizations/'+foreign,undefined,member)).status,403);
+  assert.equal((await run('POST','/invitations/'+iid+'/accept',{},owner)).status,403);
+  assert.equal((await run('DELETE','/organizations/'+oid+'/members/'+target,undefined,member)).status,403);
+  assert.equal((await run('POST','/organizations',{name:'Fixture',ownerId:target})).status,400);
+  assert.equal((await run('POST','/invitations/'+iid+'/accept',{principalId:target},member)).status,400);
+  assert.equal((await run('PATCH','/organizations/'+oid,{})).status,405);
+  assert.equal((await run('POST','/organizations/'+oid+'/transfer-ownership',{})).status,503);
+  assert.equal(calls.length,10);assert.deepEqual(calls.slice(0,7).map(x=>x.rpc),ops.map(x=>x[3]));
+  console.log('SYNTHETIC ORGANIZATION HTTP: 16 checks passed');
+ }finally{await orgHttp.dispose();}
+ }
