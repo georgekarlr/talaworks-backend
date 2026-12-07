@@ -94,3 +94,23 @@ test('authenticated probe reports dispatch failure without leaking provider deta
  const r=await dispatchDirectApi(request(op,{method:'POST',headers:{'x-talaworks-operator-proof':proof,'cf-connecting-ip':ip}}),env,frontend,f.dispatch,async()=>{throw Error('private fixture');});
  assert.equal(r.status,503);assert.deepEqual(await r.json(),{ready:false,checks:{health:503}});
 });
+
+test('acceptance is CLI-only, time-bounded, proof-gated and strips proof before dispatch',async()=>{
+ const f=fixture(),env={TALAWORKS_WORKER_ACCEPTANCE_REVIEWED:'true',TALAWORKS_WORKER_ACCEPTANCE_UNTIL:new Date(Date.now()+600000).toISOString().replace(/\.\d{3}Z$/,'Z'),TALAWORKS_API_PROBE_SECRET:proof,TALAWORKS_AUTH_RATE_LIMITER:f.binding};
+ const hdr={'x-talaworks-operator-proof':proof,'cf-connecting-ip':ip};
+ const get=(path:string,headers:Record<string,string>=hdr)=>request(path,{headers});
+ for(const e of [{...env,TALAWORKS_WORKER_ACCEPTANCE_UNTIL:undefined},{...env,TALAWORKS_WORKER_ACCEPTANCE_UNTIL:'2000-01-01T00:00:00Z'},{...env,TALAWORKS_WORKER_ACCEPTANCE_UNTIL:new Date(Date.now()+3600000).toISOString().replace(/\.\d{3}Z$/,'Z')},{...env,TALAWORKS_WORKER_PUBLIC_API_REVIEWED:'true'},{...env,TALAWORKS_WORKER_PROBE_REVIEWED:'true'}]){
+  assert.equal((await dispatchDirectApi(get(challenge),e,frontend,f.dispatch)).status,503);
+ }
+ for(const req of [get(challenge,{'cf-connecting-ip':ip}),get(challenge,{...hdr,'x-talaworks-operator-proof':'b'.repeat(64)}),get(challenge,{...hdr,origin:frontend}),get(options),get('/api/v1/organizations'),get('/ready'),request(sign,{method:'OPTIONS',headers:hdr})]){
+  assert.equal((await dispatchDirectApi(req,env,frontend,f.dispatch)).status,503);
+ }
+ assert.equal(f.calls.length,0);
+ const res=await dispatchDirectApi(get(challenge),env,frontend,f.dispatch);
+ assert.equal(res.status,200);
+ assert.equal((await dispatchDirectApi(request(sign,{method:'POST',headers:{...hdr,'content-type':'application/json'},body:'{}'}),env,frontend,f.dispatch)).status,200);
+ assert.equal(f.calls.length,2);
+ for(const req of f.calls)assert.equal(req.headers.has('x-talaworks-operator-proof'),false);
+ assert.deepEqual(f.keys,['acceptance:'+ip,'acceptance:'+ip]);
+ assert.equal((await dispatchDirectApi(get('/api/v1/auth/session'),{...env,TALAWORKS_AUTH_RATE_LIMITER:undefined},frontend,f.dispatch)).status,503);
+});
