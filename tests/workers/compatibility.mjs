@@ -64,7 +64,7 @@ const probeRuntime=new Miniflare({modules:true,modulesRoot:process.env.WORKERS_T
 try{
  const url='https://talaworks-api.ceintelly.com/api/v1/_operator/worker-check',request={method:'POST',headers:{'x-talaworks-operator-proof':'b'.repeat(64),'cf-connecting-ip':'192.0.2.1'}};
  const first=await probeRuntime.dispatchFetch(url,request);
- assert.equal(first.status,503);assert.deepEqual(await first.json(),{ready:false,checks:{health:200,readiness:503,credentialInitialization:503}});
+ assert.equal(first.status,503);assert.deepEqual(await first.json(),{ready:false,checks:{health:200,readiness:503,privateKeyParse:503}});
  const denied=await probeRuntime.dispatchFetch(url,request);
  assert.equal(denied.status,503);assert.deepEqual(await denied.json(),{ready:false,checks:{rateLimiter:429}});
  console.log('NATIVE PROTECTED PROBE: 2 checks passed');
