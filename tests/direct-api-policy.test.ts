@@ -1,0 +1,78 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {API_ORIGIN,dispatchDirectApi} from '../src/workers/direct-api-policy.ts';
+const frontend='https://talaworks.ceintelly.com';
+const proof='a'.repeat(64);
+const op='/api/v1/_operator/worker-check';
+const sign='/api/v1/auth/sign-in';
+const challenge='/api/v1/auth/encryption-key';
+const options='/api/v1/auth/options';
+const ip='192.0.2.1';
+const request=(path:string,init:RequestInit={},origin=API_ORIGIN)=>new Request(origin+path,init);
+function fixture(result=true){
+ const calls:Request[]=[];const keys:string[]=[];
+ const dispatch=async(r:Request)=>{calls.push(r);return Response.json({secret:'never returned by probe'});};
+ const binding={limit:async({key}:{key:string})=>{keys.push(key);return {success:result};}};
+ return {calls,keys,dispatch,binding};
+}
+test('direct public routes default off and other hosts never forward',async()=>{
+ const f=fixture();
+ for(const env of [{},{TALAWORKS_WORKER_PROBE_REVIEWED:'true'}]){
+  assert.equal((await dispatchDirectApi(request(options),env,frontend,f.dispatch)).status,503);
+ }
+ assert.equal((await dispatchDirectApi(request(options,{},'https://worker.invalid'),{TALAWORKS_WORKER_PUBLIC_API_REVIEWED:'true'},frontend,f.dispatch)).status,503);
+ assert.equal(f.calls.length,0);
+});
+test('separate activation gates cannot overlap',async()=>{
+ const f=fixture(),env={TALAWORKS_WORKER_PUBLIC_API_REVIEWED:'true',TALAWORKS_WORKER_PROBE_REVIEWED:'true'};
+ assert.equal((await dispatchDirectApi(request(options),env,frontend,f.dispatch)).status,503);
+ assert.equal(f.calls.length,0);
+});
+test('auth limiter fails closed and uses a shared edge-client bucket',async()=>{
+ const f=fixture(),env={TALAWORKS_WORKER_PUBLIC_API_REVIEWED:'true'};
+ const post={method:'POST',headers:{'cf-connecting-ip':ip,origin:frontend}};
+ assert.equal((await dispatchDirectApi(request(sign,post),env,frontend,f.dispatch)).status,503);
+ const enabled={...env,TALAWORKS_AUTH_RATE_LIMITER:f.binding};
+ assert.equal((await dispatchDirectApi(request(sign,{method:'POST',headers:{'x-forwarded-for':ip}}),enabled,frontend,f.dispatch)).status,503);
+ assert.equal(f.calls.length,0);
+ assert.equal((await dispatchDirectApi(request(sign,post),enabled,frontend,f.dispatch)).status,200);
+ assert.equal((await dispatchDirectApi(request(challenge,{headers:{'cf-connecting-ip':ip}}),enabled,frontend,f.dispatch)).status,200);
+ assert.deepEqual(f.keys,['auth:'+ip,'auth:'+ip]);assert.equal(f.calls.length,2);
+});
+test('native denial returns noncacheable CORS 429 and exceptions fail closed',async()=>{
+ const f=fixture(false),env={TALAWORKS_WORKER_PUBLIC_API_REVIEWED:'true',TALAWORKS_AUTH_RATE_LIMITER:f.binding};
+ const req=()=>request(sign,{method:'POST',headers:{origin:frontend,'cf-connecting-ip':ip}});
+ const denied=await dispatchDirectApi(req(),env,frontend,f.dispatch);
+ assert.equal(denied.status,429);assert.equal(denied.headers.get('cache-control'),'no-store');assert.equal(denied.headers.get('access-control-allow-origin'),frontend);
+ assert.equal((await dispatchDirectApi(req(),{...env,TALAWORKS_AUTH_RATE_LIMITER:{limit:async()=>{throw Error('fixture');}}},frontend,f.dispatch)).status,503);
+ assert.equal(f.calls.length,0);
+});
+test('exact CORS preflight, route and method restrictions',async()=>{
+ const f=fixture(),env={TALAWORKS_WORKER_PUBLIC_API_REVIEWED:'true'};
+ const preflight=(origin:string,headers:string)=>request(sign,{method:'OPTIONS',headers:{origin,'access-control-request-method':'POST','access-control-request-headers':headers}});
+ assert.equal((await dispatchDirectApi(preflight(frontend,'content-type,x-talaworks-contract'),env,frontend,f.dispatch)).status,204);
+ assert.equal((await dispatchDirectApi(preflight('https://other.invalid','content-type'),env,frontend,f.dispatch)).status,403);
+ assert.equal((await dispatchDirectApi(preflight(frontend,'x-talaworks-operator-proof'),env,frontend,f.dispatch)).status,403);
+ assert.equal((await dispatchDirectApi(request(sign),env,frontend,f.dispatch)).status,405);
+ assert.equal((await dispatchDirectApi(request(options+'?a=1'),env,frontend,f.dispatch)).status,400);
+ assert.equal((await dispatchDirectApi(request('/api/v1/organizations'),env,frontend,f.dispatch)).status,503);
+ assert.equal(f.calls.length,0);
+});
+test('probe requires independent proof and native rate limit; returns only statuses',async()=>{
+ const f=fixture(),env={TALAWORKS_WORKER_PROBE_REVIEWED:'true',TALAWORKS_API_PROBE_SECRET:proof,TALAWORKS_AUTH_RATE_LIMITER:f.binding};
+ const probe=(p:string)=>request(op,{method:'POST',headers:{'x-talaworks-operator-proof':p,'cf-connecting-ip':ip}});
+ assert.equal((await dispatchDirectApi(probe('b'.repeat(64)),env,frontend,f.dispatch)).status,503);
+ assert.equal((await dispatchDirectApi(probe(proof),{...env,TALAWORKS_AUTH_RATE_LIMITER:undefined},frontend,f.dispatch)).status,503);
+ assert.equal(f.calls.length,0);
+ const r=await dispatchDirectApi(probe(proof),env,frontend,f.dispatch);
+ assert.equal(r.status,200);assert.deepEqual(await r.json(),{ready:true,checks:{health:200,readiness:200,options:200,challenge:200}});
+ assert.deepEqual(f.keys,['operator:'+ip]);
+ assert.deepEqual(f.calls.map(x=>new URL(x.url).pathname),['/health','/ready',options,challenge]);
+ for(const x of f.calls)assert.equal(x.headers.has('x-talaworks-operator-proof'),false);
+});
+test('failed readiness stops before challenge',async()=>{
+ const f=fixture(),env={TALAWORKS_WORKER_PROBE_REVIEWED:'true',TALAWORKS_API_PROBE_SECRET:proof,TALAWORKS_AUTH_RATE_LIMITER:f.binding};
+ const paths:string[]=[];
+ const r=await dispatchDirectApi(request(op,{method:'POST',headers:{'x-talaworks-operator-proof':proof,'cf-connecting-ip':ip}}),env,frontend,async req=>{paths.push(new URL(req.url).pathname);return Response.json({}, {status:paths.length===1?200:503});});
+ assert.equal(r.status,503);assert.deepEqual(await r.json(),{ready:false,checks:{health:200,readiness:503}});assert.deepEqual(paths,['/health','/ready']);
+});
