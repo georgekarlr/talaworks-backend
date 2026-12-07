@@ -1,8 +1,9 @@
 import type {IdentityRuntime} from '../http/identity-runtime.ts';
 import {ApiError} from '../http/gateway.ts';
+import {credentialInitializationStages,type CredentialInitializationStage} from '../http/credentials.ts';
 
-export type InitializationStage='configuration'|'credentialInitialization'|'httpAdapter'|'initialized';
-export const readinessFailureStages=['configuration','credentialInitialization','httpAdapter','providerRequest','providerVersion'] as const;
+export type InitializationStage='configuration'|'credentialInitialization'|'httpAdapter'|'initialized'|CredentialInitializationStage;
+export const readinessFailureStages=['configuration','credentialInitialization','httpAdapter','providerRequest','providerVersion',...credentialInitializationStages] as const;
 type FailureStage=typeof readinessFailureStages[number];
 
 // Fixed internal operations. Only the verified operator policy can project
