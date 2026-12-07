@@ -56,6 +56,6 @@ const restricted=runtime({...bindings,TALAWORKS_WORKER_PROBE_REVIEWED:'true',TAL
 try{
  const options=await restricted.dispatchFetch('https://talaworks-api.ceintelly.com/api/v1/auth/options');assert.equal(options.status,503);
  const unauthorized=await restricted.dispatchFetch('https://talaworks-api.ceintelly.com/api/v1/_operator/worker-check',{method:'POST'});assert.equal(unauthorized.status,503);
- const probe=await restricted.dispatchFetch('https://talaworks-api.ceintelly.com/api/v1/_operator/worker-check',{method:'POST',headers:{'x-talaworks-operator-proof':'b'.repeat(64),'cf-connecting-ip':'192.0.2.1'}});assert.equal(probe.status,503); // Missing rate-limit binding.
+ const probe=await restricted.dispatchFetch('https://talaworks-api.ceintelly.com/api/v1/_operator/worker-check',{method:'POST',headers:{'x-talaworks-operator-proof':'b'.repeat(64),'cf-connecting-ip':'192.0.2.1'}});assert.equal(probe.status,503);assert.deepEqual(await probe.json(),{ready:false,checks:{rateLimiter:503}}); // Missing rate-limit binding.
  console.log('PROBE-ONLY WORKER: 3 checks passed');
 }finally{await restricted.dispose();}
