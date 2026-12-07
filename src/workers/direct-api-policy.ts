@@ -34,6 +34,20 @@ async function proofMatches(actual:string|null,expected:unknown){
  const candidate=await crypto.subtle.importKey('raw',enc.encode(actual),{name:'HMAC',hash:'SHA-256'},false,['sign']);
  return crypto.subtle.verify('HMAC',key,await crypto.subtle.sign('HMAC',candidate,msg),msg);
 }
+// An empty HTTP POST can be represented by an empty stream rather than null.
+async function emptyProbeBody(request:Request):Promise<boolean>{
+ const length=request.headers.get('content-length');
+ if(length!==null&&length!=='0')return false;
+ if(!request.body)return true;
+ const reader=request.body.getReader();
+ try{
+  const chunk=await reader.read();
+  return chunk.done===true;
+ }finally{
+  try{await reader.cancel();}catch{/* No body content is logged. */}
+  reader.releaseLock();
+ }
+}
 export async function dispatchDirectApi(request:Request,env:Bindings,frontend:string,dispatch:Dispatch):Promise<Response>{
  const url=new URL(request.url),path=url.pathname;
  const unavailable=()=>error(request,frontend,503,'SERVICE_UNAVAILABLE');
@@ -50,16 +64,20 @@ export async function dispatchDirectApi(request:Request,env:Bindings,frontend:st
    return dispatch(request);
   }
   if(path===probePath){
-   if(!probeOn||publicOn||request.method!=='POST'||request.body!==null||!await proofMatches(request.headers.get('x-talaworks-operator-proof'),env.TALAWORKS_API_PROBE_SECRET))return unavailable();
-   const allowed=await limit(request,env,'operator');
-   if(allowed!=='allowed')return allowed==='limited'?error(request,frontend,429,'RATE_LIMITED'):unavailable();
+   if(!probeOn||publicOn||request.method!=='POST'||!await proofMatches(request.headers.get('x-talaworks-operator-proof'),env.TALAWORKS_API_PROBE_SECRET))return unavailable();
+   // Details are available only after the independently configured proof is verified.
    const checks:Record<string,number>={};
+   const result=()=>{const ready=Object.keys(checks).length===4&&Object.values(checks).every(s=>s===200);return Response.json({ready,checks},{status:ready?200:503,headers:headers(request,frontend)});};
+   if(!await emptyProbeBody(request)){checks.requestBody=400;return result();}
+   const allowed=await limit(request,env,'operator');
+   if(allowed!=='allowed'){checks.rateLimiter=allowed==='limited'?429:503;return result();}
    for(const [name,route] of [['health','/health'],['readiness','/ready'],['options','/api/v1/auth/options'],['challenge','/api/v1/auth/encryption-key']]){
-    const r=await dispatch(new Request(API_ORIGIN+route,{method:'GET',redirect:'error',signal:AbortSignal.timeout(10000)}));
-    checks[name]=r.status;if(r.body)await r.body.cancel();if(r.status!==200)break;
+    try{
+     const r=await dispatch(new Request(API_ORIGIN+route,{method:'GET',redirect:'error',signal:AbortSignal.timeout(10000)}));
+     checks[name]=r.status;if(r.body)await r.body.cancel();if(r.status!==200)break;
+    }catch{checks[name]=503;break;}
    }
-   const ready=Object.keys(checks).length===4&&Object.values(checks).every(s=>s===200);
-   return Response.json({ready,checks},{status:ready?200:503,headers:headers(request,frontend)});
+   return result();
   }
   if(!publicOn)return unavailable();
   const method=routes.get(path);
