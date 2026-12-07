@@ -2,9 +2,10 @@ import {staffPageRequest,staffPageProjection,staffCommandInput,staffCommandRecei
 import {parseOutputCommand} from '../storage/output-management-repository.ts';
 import { createServer } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { ApiError, createGateway } from './gateway.ts';
+import { ApiError } from './gateway.ts';
 import type { OnlineConfig } from './gateway.ts';
-import { createCredentialService, type CredentialPurpose } from './credentials.ts';
+import type { CredentialPurpose } from './credentials.ts';
+import {createIdentityRuntime,type IdentityRuntime} from './identity-runtime.ts';
 import { groupDirectoryInput } from './group-directory.ts';
 import { intakeInput } from './group-intake.ts';
 import { dataIntakeInput } from './data-intake.ts';
@@ -60,9 +61,8 @@ function authThrottle() {
     buckets.set(key,old?{...old,count:old.count+1}:{count:1,until:now+60000});
   };
 }
-export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch, attachmentService?: AttachmentService, multipartFactory?: MultipartServiceFactory) {
-  const gateway = config ? createGateway(config, fetcher) : null;
-  const credentials = gateway && config?.credentialConfig ? createCredentialService(config.credentialConfig,gateway) : null;
+export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch, attachmentService?: AttachmentService, multipartFactory?: MultipartServiceFactory, identity:IdentityRuntime=createIdentityRuntime(config,fetcher)) {
+  const {gateway,credentials}=identity;
   const throttle=authThrottle();
   const multipartHandler=config?.multipartHttpEnabled===true&&multipartFactory?createMultipartHttpHandler(multipartFactory):undefined;
   const dataEnabled=config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true;
