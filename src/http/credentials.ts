@@ -15,16 +15,29 @@ export const CREDENTIAL_AUDIENCE = 'talaworks:auth:v1';
 export type CredentialPurpose = 'sign-in' | 'register' | 'verify-email' | 'resend-confirmation' | 'request-recovery' | 'reset-password';
 export interface CredentialPayload { email: string; password?: string; code?: string }
 
+export const credentialInitializationStages=['credentialConfig','privateKeyParse','privateKeyPolicy','publicKeyExport','publicKeyPolicy'] as const;
+export type CredentialInitializationStage=typeof credentialInitializationStages[number];
+export class CredentialInitializationError extends Error{
+  readonly stage:CredentialInitializationStage;
+  constructor(stage:CredentialInitializationStage,message:string){super(message);this.stage=stage;}
+}
+
 export function createCredentialService(config: CredentialConfig, gateway: OnlineGateway) {
   if (!/^[A-Za-z0-9_-]{1,80}$/.test(config.keyId) || !/^[0-9a-f]{64}$/.test(config.challengeSecret)) {
-    throw new Error('Invalid credential key configuration');
+    throw new CredentialInitializationError('credentialConfig','Invalid credential key configuration');
   }
-  const privateKey = createPrivateKey(config.privateKeyPem);
+  // Normalize ordinary line endings and outer whitespace only. Do not silently
+  // repair malformed key contents, quotes or literal escape sequences.
+  const pem=config.privateKeyPem.trim().replace(/\r\n/g,'\n');
+  let privateKey:ReturnType<typeof createPrivateKey>;
+  try{privateKey=createPrivateKey(pem);}catch{throw new CredentialInitializationError('privateKeyParse','Invalid private key');}
   if (privateKey.asymmetricKeyType !== 'rsa' || (privateKey.asymmetricKeyDetails?.modulusLength ?? 0) < 3072) {
-    throw new Error('Credential key must be RSA with at least 3072 bits');
+    throw new CredentialInitializationError('privateKeyPolicy','Credential key must be RSA with at least 3072 bits');
   }
-  const { n, e } = createPublicKey(privateKey).export({ format: 'jwk' });
-  if (!n || n.length < 512 || n.length > 2048 || e !== 'AQAB') throw new Error('Unsupported RSA credential public key');
+  let publicJwk:ReturnType<ReturnType<typeof createPublicKey>['export']>;
+  try{publicJwk=createPublicKey(privateKey).export({format:'jwk'});}catch{throw new CredentialInitializationError('publicKeyExport','Unable to export credential public key');}
+  const {n,e}=publicJwk as {n?:string;e?:string};
+  if (!n || n.length < 512 || n.length > 2048 || e !== 'AQAB') throw new CredentialInitializationError('publicKeyPolicy','Unsupported RSA credential public key');
   const publicKey = { kty: 'RSA', n, e, alg: algorithm, use: 'enc', kid: config.keyId };
   async function issue() {
     const c = await gateway.publicRpc('tw_c2_issue_challenge', { p_proof: config.challengeSecret, p_kid: config.keyId });
@@ -45,7 +58,7 @@ export function createCredentialService(config: CredentialConfig, gateway: Onlin
       if (Object.keys(header).sort().join(',') !== 'alg,enc,kid' ||
           header.alg !== algorithm || header.enc !== encryption || header.kid !== config.keyId) throw new Error();
       // Use an explicit WebCrypto key instead of JOSE's Node KeyObject conversion.
-      const decryptKey=await importPKCS8(config.privateKeyPem,algorithm);
+      const decryptKey=await importPKCS8(pem,algorithm);
       const result = await compactDecrypt(body.encryptedPayload, decryptKey, {
         keyManagementAlgorithms: [algorithm], contentEncryptionAlgorithms: [encryption],
       });
