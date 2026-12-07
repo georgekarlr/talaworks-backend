@@ -59,3 +59,13 @@ try{
  const probe=await restricted.dispatchFetch('https://talaworks-api.ceintelly.com/api/v1/_operator/worker-check',{method:'POST',headers:{'x-talaworks-operator-proof':'b'.repeat(64),'cf-connecting-ip':'192.0.2.1'}});assert.equal(probe.status,503);assert.deepEqual(await probe.json(),{ready:false,checks:{rateLimiter:503}}); // Missing rate-limit binding.
  console.log('PROBE-ONLY WORKER: 3 checks passed');
 }finally{await restricted.dispose();}
+
+const probeRuntime=new Miniflare({modules:true,modulesRoot:process.env.WORKERS_TEST_DIR,scriptPath:resolve(process.env.WORKERS_TEST_DIR,'worker.mjs'),compatibilityDate:'2026-07-30',compatibilityFlags:['nodejs_compat','enable_nodejs_http_server_modules'],cf:false,host:'127.0.0.1',bindings:{...bindings,TALAWORKS_AUTH_PRIVATE_KEY_PEM:'invalid',TALAWORKS_WORKER_PROBE_REVIEWED:'true',TALAWORKS_API_PROBE_SECRET:'b'.repeat(64)},ratelimits:{TALAWORKS_AUTH_RATE_LIMITER:{namespace_id:'12345',simple:{limit:1,period:60}}}});
+try{
+ const url='https://talaworks-api.ceintelly.com/api/v1/_operator/worker-check',request={method:'POST',headers:{'x-talaworks-operator-proof':'b'.repeat(64),'cf-connecting-ip':'192.0.2.1'}};
+ const first=await probeRuntime.dispatchFetch(url,request);
+ assert.equal(first.status,503);assert.deepEqual(await first.json(),{ready:false,checks:{health:200,readiness:503}});
+ const denied=await probeRuntime.dispatchFetch(url,request);
+ assert.equal(denied.status,503);assert.deepEqual(await denied.json(),{ready:false,checks:{rateLimiter:429}});
+ console.log('NATIVE PROTECTED PROBE: 2 checks passed');
+}finally{await probeRuntime.dispose();}
