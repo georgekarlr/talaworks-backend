@@ -24,7 +24,7 @@ export default {
   // A valid operator proof can diagnose readiness even when credential initialization failed.
   const runtimeBindings=bindings as Record<string,unknown>;
   if(path==='/api/v1/_operator/worker-check'&&runtimeBindings.TALAWORKS_WORKER_API_REVIEWED==='true'){
-   return dispatchDirectApi(request,runtimeBindings,'https://talaworks.ceintelly.com',r=>nativeIdentityProbe(new URL(r.url).pathname,identity));
+   return dispatchDirectApi(request,runtimeBindings,'https://talaworks.ceintelly.com',r=>handler.fetch(r,bindings,ctx),path=>nativeIdentityProbe(path,identity));
   }
   if(active&&config)return dispatchDirectApi(request,runtimeBindings,config.allowedOrigin!,r=>handler.fetch(r,bindings,ctx));
   return handler.fetch(request,bindings,ctx);
