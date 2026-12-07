@@ -16,7 +16,7 @@ try{
   const r=await mf.dispatchFetch('https://worker.invalid'+path,{method});
   assert.equal(r.status,status,path);assert.deepEqual(await r.json(),body);assert.equal(r.headers.get('cache-control'),'no-store');
  }
- const bad=await mf.dispatchFetch('https://worker.invalid/api/v1/capabilities',{headers:{'content-encoding':'gzip'}});
+ const bad=await mf.dispatchFetch('https://talaworks-api.ceintelly.com/api/v1/capabilities',{headers:{'content-encoding':'gzip'}});
  assert.equal(bad.status,400);
  console.log('WORKER BRIDGE: 7 checks passed');
 }finally{await mf.dispose();}
@@ -26,25 +26,36 @@ const {generateKeyPairSync}=await import('node:crypto');
 const {privateKey}=generateKeyPairSync('rsa',{modulusLength:3072});
 const bindings={TALAWORKS_WORKER_API_REVIEWED:'true',SUPABASE_URL:'https://example.supabase.co',SUPABASE_PUBLISHABLE_KEY:'sb_publishable_test',FRONTEND_ORIGIN:'https://app.example.test',TALAWORKS_AUTH_PRIVATE_KEY_PEM:privateKey.export({type:'pkcs8',format:'pem'}).toString(),TALAWORKS_AUTH_KEY_ID:'test',TALAWORKS_AUTH_CHALLENGE_SECRET:'a'.repeat(64)};
 const runtime=(bindings)=>new Miniflare({modules:true,modulesRoot:process.env.WORKERS_TEST_DIR,scriptPath:resolve(process.env.WORKERS_TEST_DIR,'worker.mjs'),compatibilityDate:'2026-07-30',compatibilityFlags:['nodejs_compat','enable_nodejs_http_server_modules'],cf:false,host:'127.0.0.1',bindings});
-const enabled=runtime(bindings);
+const enabled=runtime({...bindings,TALAWORKS_WORKER_PUBLIC_API_REVIEWED:'true'});
 try{
- const options=await enabled.dispatchFetch('https://worker.invalid/api/v1/auth/options');
+ const options=await enabled.dispatchFetch('https://talaworks-api.ceintelly.com/api/v1/auth/options');
  assert.equal(options.status,200);assert.deepEqual(await options.json(),{registrationAvailable:false});
- const unknown=await enabled.dispatchFetch('https://worker.invalid/api/v1/organizations');
+ const unknown=await enabled.dispatchFetch('https://talaworks-api.ceintelly.com/api/v1/organizations');
  assert.equal(unknown.status,503);
- const query=await enabled.dispatchFetch('https://worker.invalid/api/v1/auth/options?x=1');
+ const query=await enabled.dispatchFetch('https://talaworks-api.ceintelly.com/api/v1/auth/options?x=1');
  assert.equal(query.status,400);
- const origin=await enabled.dispatchFetch('https://worker.invalid/api/v1/auth/options',{headers:{origin:'https://other.invalid'}});
+ const origin=await enabled.dispatchFetch('https://talaworks-api.ceintelly.com/api/v1/auth/options',{headers:{origin:'https://other.invalid'}});
  assert.equal(origin.status,403);
- const invalid=await enabled.dispatchFetch('https://worker.invalid/api/v1/auth/sign-in',{method:'POST',headers:{'content-type':'application/json'},body:'{}'});
- assert.equal(invalid.status,400);
- console.log('CONFIGURED WORKER: 5 checks passed');
+ const invalid=await enabled.dispatchFetch('https://talaworks-api.ceintelly.com/api/v1/auth/sign-in',{method:'POST',headers:{'content-type':'application/json'},body:'{}'});
+ assert.equal(invalid.status,503); // Missing native limiter must fail closed.
+ const preflight=await enabled.dispatchFetch('https://talaworks-api.ceintelly.com/api/v1/auth/sign-in',{method:'OPTIONS',headers:{origin:'https://app.example.test','access-control-request-method':'POST','access-control-request-headers':'content-type,x-talaworks-contract'}});
+ assert.equal(preflight.status,204);assert.equal(preflight.headers.get('access-control-allow-origin'),'https://app.example.test');
+ const alternate=await enabled.dispatchFetch('https://worker.invalid/api/v1/auth/options');assert.equal(alternate.status,503);
+ console.log('CONFIGURED WORKER: 7 checks passed');
 }finally{await enabled.dispose();}
 for(const patch of [{TALAWORKS_ATTACHMENT_TRANSFER_ENABLED:'true'},{TALAWORKS_AUTH_PRIVATE_KEY_PEM:'invalid'}]){
  const blocked=runtime({...bindings,...patch});
  try{
-  const response=await blocked.dispatchFetch('https://worker.invalid/api/v1/auth/options');
+  const response=await blocked.dispatchFetch('https://talaworks-api.ceintelly.com/api/v1/auth/options');
   assert.equal(response.status,503);assert.equal(response.headers.get('cache-control'),'no-store');
  }finally{await blocked.dispose();}
 }
 console.log('INVALID CONFIGURATION: 2 checks passed');
+
+const restricted=runtime({...bindings,TALAWORKS_WORKER_PROBE_REVIEWED:'true',TALAWORKS_API_PROBE_SECRET:'b'.repeat(64)});
+try{
+ const options=await restricted.dispatchFetch('https://talaworks-api.ceintelly.com/api/v1/auth/options');assert.equal(options.status,503);
+ const unauthorized=await restricted.dispatchFetch('https://talaworks-api.ceintelly.com/api/v1/_operator/worker-check',{method:'POST'});assert.equal(unauthorized.status,503);
+ const probe=await restricted.dispatchFetch('https://talaworks-api.ceintelly.com/api/v1/_operator/worker-check',{method:'POST',headers:{'x-talaworks-operator-proof':'b'.repeat(64),'cf-connecting-ip':'192.0.2.1'}});assert.equal(probe.status,503); // Missing rate-limit binding.
+ console.log('PROBE-ONLY WORKER: 3 checks passed');
+}finally{await restricted.dispose();}
