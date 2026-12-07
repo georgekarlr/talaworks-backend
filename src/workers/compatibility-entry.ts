@@ -5,6 +5,7 @@ import {createApp} from '../http/app.ts';
 import {readWorkerApiConfig} from './api-config.ts';
 import {dispatchDirectApi} from './direct-api-policy.ts';
 import {createIdentityRuntime} from '../http/identity-runtime.ts';
+import {CredentialInitializationError} from '../http/credentials.ts';
 import {nativeIdentityProbe,type InitializationStage} from './native-identity-probe.ts';
 const unavailableFetch:typeof fetch=async()=>{throw Error('WORKER_RUNTIME_NOT_CONFIGURED');};
 const config=readWorkerApiConfig(env as Record<string,unknown>);
@@ -15,7 +16,7 @@ function createRuntime(){
    initialization='httpAdapter';
    const server=createApp(config,fetch,undefined,undefined,identity);
    return {server,identity,active:true,initialization:'initialized' as const};
-  }catch{/* Fail closed; never log key or provider configuration. */}}
+  }catch(error){if(error instanceof CredentialInitializationError)initialization=error.stage;/* Never log key or provider configuration. */}}
   const identity=createIdentityRuntime(undefined,unavailableFetch);
   return {server:createApp(undefined,unavailableFetch,undefined,undefined,identity),identity,active:false,initialization};
 }
