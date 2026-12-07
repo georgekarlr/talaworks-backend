@@ -103,3 +103,61 @@ try{
   }finally{await mock.dispose();}
  }
  console.log('WORKER PROVIDER TRANSPORT: 2 checks passed');
+
+ // Full synthetic sign-in/session/sign-out through the actual public HTTP adapter.
+ // No actual provider networking, production credentials, or public deployment.
+ const {CompactEncrypt,importJWK}=await import('jose');
+ const principalId='10000000-0000-4000-8000-000000000002',sessionId='10000000-0000-4000-8000-000000000003',challengeId='10000000-0000-4000-8000-000000000004';
+ const accessToken='synthetic.fixture.access-token',email='fixture@example.invalid',password='synthetic-only-password';
+ const details={principal:{principalId},session:{principalId,sessionId,authMethod:'native_tala'},identities:[{identityId:principalId}]};
+ const calls=[];
+ const identityHttp=new Miniflare({
+  modules:true,modulesRoot:process.env.WORKERS_TEST_DIR,scriptPath:resolve(process.env.WORKERS_TEST_DIR,'worker.mjs'),
+  compatibilityDate:'2026-07-30',compatibilityFlags:['nodejs_compat','enable_nodejs_http_server_modules'],cf:false,host:'127.0.0.1',
+  bindings:{...bindings,TALAWORKS_WORKER_PUBLIC_API_REVIEWED:'true'},
+  ratelimits:{TALAWORKS_AUTH_RATE_LIMITER:{namespace_id:'12347',simple:{limit:20,period:60}}},
+  outboundService:async req=>{
+   const url=new URL(req.url),path=url.pathname;
+   assert.equal(url.origin,'https://example.supabase.co');
+   assert.equal(req.headers.get('apikey'),'sb_publishable_test');
+   calls.push(path);
+   if(path==='/rest/v1/rpc/tw_c2_issue_challenge'){
+    assert.deepEqual(await req.json(),{p_proof:'a'.repeat(64),p_kid:'test'});
+    return Response.json({challenge:challengeId,expiresAt:'2030-01-01T00:00:00Z'});
+   }
+   if(path==='/rest/v1/rpc/tw_c2_consume_challenge'){
+    assert.deepEqual(await req.json(),{p_proof:'a'.repeat(64),p_id:challengeId,p_kid:'test'});
+    return Response.json(true);
+   }
+   if(path==='/auth/v1/token'){
+    assert.equal(url.search,'?grant_type=password');assert.deepEqual(await req.json(),{email,password});
+    return Response.json({access_token:accessToken,expires_in:3600});
+   }
+   assert.equal(req.headers.get('authorization'),'Bearer '+accessToken);
+   if(path==='/auth/v1/user')return Response.json({id:principalId,email,email_confirmed_at:'2026-01-01T00:00:00Z',is_anonymous:false});
+   if(path==='/rest/v1/rpc/tw_c2_session')return Response.json(details);
+   if(path==='/auth/v1/logout'){assert.equal(url.search,'?scope=local');return new Response(null,{status:204});}
+   throw Error('Unexpected synthetic provider request');
+  }
+ });
+ try{
+  const origin='https://app.example.test',base='https://talaworks-api.ceintelly.com/api/v1';
+  const hdr={origin,'cf-connecting-ip':'192.0.2.1','content-type':'application/json'};
+  const challenge=await identityHttp.dispatchFetch(base+'/auth/encryption-key',{headers:hdr});
+  assert.equal(challenge.status,200);const ch=await challenge.json();assert.equal(ch.challenge,challengeId);
+  const payload={audience:'talaworks:auth:v1',challenge:challengeId,email,purpose:'sign-in',password};
+  const encryptedPayload=await new CompactEncrypt(new TextEncoder().encode(JSON.stringify(payload))).setProtectedHeader({alg:'RSA-OAEP-256',enc:'A256GCM',kid:'test'}).encrypt(await importJWK(ch.publicKey,'RSA-OAEP-256'));
+  const invalid=await identityHttp.dispatchFetch(base+'/auth/sign-in',{method:'POST',headers:hdr,body:'{}'});
+  assert.equal(invalid.status,400);assert.deepEqual(await invalid.json(),{error:'ENCRYPTED_CREDENTIALS_REQUIRED'});
+  const oversized=await identityHttp.dispatchFetch(base+'/auth/sign-in',{method:'POST',headers:hdr,body:'x'.repeat(16385)});
+  assert.equal(oversized.status,413);assert.equal(oversized.headers.get('access-control-allow-origin'),origin);
+  const sign=await identityHttp.dispatchFetch(base+'/auth/sign-in',{method:'POST',headers:hdr,body:JSON.stringify({version:1,encryptedPayload})});
+  assert.equal(sign.status,200);assert.equal(sign.headers.get('cache-control'),'no-store');assert.equal(sign.headers.get('access-control-allow-origin'),origin);
+  const signed=await sign.json();assert.equal(signed.accessToken,accessToken);assert.equal(signed.principal.principalId,principalId);
+  const session=await identityHttp.dispatchFetch(base+'/auth/session',{headers:{origin,authorization:'Bearer '+accessToken}});
+  assert.equal(session.status,200);assert.deepEqual(await session.json(),details);
+  const logout=await identityHttp.dispatchFetch(base+'/auth/sign-out',{method:'POST',headers:{...hdr,authorization:'Bearer '+accessToken},body:'{}'});
+  assert.equal(logout.status,200);assert.deepEqual(await logout.json(),{status:'signed_out'});
+  assert.deepEqual(calls,['/rest/v1/rpc/tw_c2_issue_challenge','/rest/v1/rpc/tw_c2_consume_challenge','/auth/v1/token','/auth/v1/user','/rest/v1/rpc/tw_c2_session','/auth/v1/user','/rest/v1/rpc/tw_c2_session','/auth/v1/user','/auth/v1/logout']);
+  console.log('SYNTHETIC IDENTITY HTTP: 6 checks passed');
+ }finally{await identityHttp.dispose();}
