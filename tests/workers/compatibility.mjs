@@ -64,7 +64,7 @@ const probeRuntime=new Miniflare({modules:true,modulesRoot:process.env.WORKERS_T
 try{
  const url='https://talaworks-api.ceintelly.com/api/v1/_operator/worker-check',request={method:'POST',headers:{'x-talaworks-operator-proof':'b'.repeat(64),'cf-connecting-ip':'192.0.2.1'}};
  const first=await probeRuntime.dispatchFetch(url,request);
- assert.equal(first.status,503);assert.deepEqual(await first.json(),{ready:false,checks:{health:200,readiness:503,privateKeyParse:503}});
+ assert.equal(first.status,503);assert.deepEqual(await first.json(),{ready:false,checks:{health:200,readiness:503,privateKeyFormat:503}});
  const denied=await probeRuntime.dispatchFetch(url,request);
  assert.equal(denied.status,503);assert.deepEqual(await denied.json(),{ready:false,checks:{rateLimiter:429}});
  console.log('NATIVE PROTECTED PROBE: 2 checks passed');
@@ -114,7 +114,7 @@ try{
  const identityHttp=new Miniflare({
   modules:true,modulesRoot:process.env.WORKERS_TEST_DIR,scriptPath:resolve(process.env.WORKERS_TEST_DIR,'worker.mjs'),
   compatibilityDate:'2026-07-30',compatibilityFlags:['nodejs_compat','enable_nodejs_http_server_modules'],cf:false,host:'127.0.0.1',
-  bindings:{...bindings,TALAWORKS_WORKER_PUBLIC_API_REVIEWED:'true'},
+  bindings:{...bindings,TALAWORKS_AUTH_PRIVATE_KEY_PEM:'pkcs8-base64:'+privateKey.export({type:'pkcs8',format:'der'}).toString('base64'),TALAWORKS_WORKER_PUBLIC_API_REVIEWED:'true'},
   ratelimits:{TALAWORKS_AUTH_RATE_LIMITER:{namespace_id:'12347',simple:{limit:20,period:60}}},
   outboundService:async req=>{
    const url=new URL(req.url),path=url.pathname;
