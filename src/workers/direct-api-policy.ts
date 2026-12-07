@@ -9,6 +9,7 @@ const routes=new Map([
 const probePath='/api/v1/_operator/worker-check';
 const credentialRoutes=new Set(['/api/v1/auth/encryption-key','/api/v1/auth/sign-in']);
 type Dispatch=(request:Request)=>Promise<Response>;
+type Probe=(path:string)=>Promise<Response>;
 type Bindings=Record<string,unknown>;
 function headers(request:Request,frontend:string){
  const h=new Headers({'cache-control':'no-store','x-content-type-options':'nosniff'});
@@ -52,7 +53,7 @@ async function emptyProbeBody(request:Request):Promise<boolean>{
   reader.releaseLock();
  }
 }
-export async function dispatchDirectApi(request:Request,env:Bindings,frontend:string,dispatch:Dispatch):Promise<Response>{
+export async function dispatchDirectApi(request:Request,env:Bindings,frontend:string,dispatch:Dispatch,probe?:Probe):Promise<Response>{
  const url=new URL(request.url),path=url.pathname;
  const unavailable=()=>error(request,frontend,503,'SERVICE_UNAVAILABLE');
  try{
@@ -77,7 +78,8 @@ export async function dispatchDirectApi(request:Request,env:Bindings,frontend:st
    if(allowed!=='allowed'){checks.rateLimiter=allowed==='limited'?429:503;return result();}
    for(const [name,route] of [['health','/health'],['readiness','/ready'],['options','/api/v1/auth/options'],['challenge','/api/v1/auth/encryption-key']]){
     try{
-     const r=await dispatch(new Request(API_ORIGIN+route,{method:'GET',redirect:'error',signal:AbortSignal.timeout(10000)}));
+     if(!probe){checks[name]=503;break;}
+     const r=await probe(route);
      checks[name]=r.status;if(r.body)await r.body.cancel();if(r.status!==200)break;
     }catch{checks[name]=503;break;}
    }
