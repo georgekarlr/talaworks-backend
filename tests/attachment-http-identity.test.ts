@@ -63,6 +63,7 @@ test('signed machine claims allow only exact purpose RPCs and never send credent
  assert.equal(await client.releasedOutput('target',{}),true);
  await assert.rejects(client.releasedOutput('arbitrary' as never,{}));
  for(const op of ['applicantTarget','applicantFinish','outputTarget','outputFinish'] as const)await assert.rejects(client.cleanup(op,{}));
+ for(const op of ['begin','absent','recoveryTarget','recordRecovered','release'] as const)await assert.rejects(client.multipartCleanup(op,{}));
  assert.equal(calls.length,32);
  for(const patch of [{role:'authenticated'},{role:'tw_attachment_http_cleanup'},{sub:session},{exp:now+301}]){
   token=await mint(patch);calls.length=0;assert.equal(await client.probe(),false);assert.deepEqual(calls,['/auth/v1/.well-known/jwks.json']);
@@ -94,5 +95,7 @@ test('signed cleanup machine token only permits exact cleanup RPCs',async()=>{
  });
  for(const op of ['applicantTarget','applicantFinish','outputTarget','outputFinish'] as const)assert.equal(await client.cleanup(op,{}),true);
  await assert.rejects(client.cleanup('arbitrary' as never,{}));await assert.rejects(client.transfer('reserve',{}));
- assert.deepEqual(calls,['/rest/v1/rpc/tw_attachment_http_cleanup_applicant_target','/rest/v1/rpc/tw_attachment_http_cleanup_applicant_finish','/rest/v1/rpc/tw_attachment_http_cleanup_output_target','/rest/v1/rpc/tw_attachment_http_cleanup_output_finish']);
+ for(const op of ['begin','absent','recoveryTarget','recordRecovered','release'] as const)assert.equal(await client.multipartCleanup(op,{}),true);
+ await assert.rejects(client.multipartCleanup('arbitrary' as never,{}));
+ assert.deepEqual(calls,['/rest/v1/rpc/tw_attachment_http_cleanup_applicant_target','/rest/v1/rpc/tw_attachment_http_cleanup_applicant_finish','/rest/v1/rpc/tw_attachment_http_cleanup_output_target','/rest/v1/rpc/tw_attachment_http_cleanup_output_finish','/rest/v1/rpc/tw_attachment_http_multipart_cleanup_begin','/rest/v1/rpc/tw_attachment_http_multipart_cleanup_absent','/rest/v1/rpc/tw_attachment_http_multipart_recovery_target','/rest/v1/rpc/tw_attachment_http_multipart_record_recovered','/rest/v1/rpc/tw_attachment_http_multipart_release_capacity']);
 });
