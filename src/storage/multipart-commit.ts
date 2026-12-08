@@ -15,7 +15,7 @@ const integer=(x:unknown,min:number,max:number):x is number=>typeof x==='number'
 export type MultipartCommitReceipt={attachmentId:string;submissionId:string;slotId:string;revision:number;bytes:number;mime:AttachmentMime;draftId?:string};
 export type MultipartReadBinding=RuntimeDestination&{store:Pick<PrivateObjectStore,'destinationId'|'reader'>};
 function sameScope(a:MultipartScope,b:MultipartScope){return a.submissionId===b.submissionId&&a.draftId===b.draftId&&a.reservationId===b.reservationId&&a.caseRevision===b.caseRevision&&a.revision===b.revision;}
-function receipt(raw:unknown,s:MultipartScope,bytes?:number):MultipartCommitReceipt{
+export function multipartCommitReceipt(raw:unknown,s:MultipartScope,bytes?:number):MultipartCommitReceipt{
  if(!raw||typeof raw!=='object'||Array.isArray(raw))return fail();
  const r=raw as Record<string,unknown>;
  if(Object.keys(r).sort().join(',')!==(s.draftId===null?'attachmentId,bytes,mime,revision,slotId,submissionId':'attachmentId,bytes,draftId,mime,revision,slotId,submissionId')||!id(r.attachmentId)||!id(r.slotId)||r.submissionId!==s.submissionId||r.revision!==s.revision+1||!integer(r.bytes,5000001,MAX_STAGED_BYTES)||bytes!==undefined&&r.bytes!==bytes||!isAttachmentMime(r.mime)||s.draftId!==null&&r.draftId!==s.draftId)return fail();
@@ -45,7 +45,7 @@ export function createMultipartCommitService(pool:TransferPool,verify:()=>Promis
    live(signal);
    const r=await c.query('SELECT tw_identity.service_multipart_lookup_commit($1::uuid,$2::uuid,$3::uuid,$4::integer,$5::integer,$6::uuid) AS value',args(s,sessionId));
    if(r.rows.length!==1)return fail();const v=r.rows[0].value;
-   return v===null?null:receipt(v,s);
+   return v===null?null:multipartCommitReceipt(v,s);
   },manifest);
  }
  async function commit(s:MultipartScope,sessionId:string,e:MultipartReadbackEvidence,signal:AbortSignal){
@@ -54,7 +54,7 @@ export function createMultipartCommitService(pool:TransferPool,verify:()=>Promis
   return transferTransaction(pool,verified,true,async c=>{
    live(signal,e.expiresAt);
    const r=await c.query('SELECT tw_identity.service_multipart_commit_verified($1::uuid,$2::uuid,$3::uuid,$4::integer,$5::integer,$6::uuid,$7::uuid,$8::uuid,$9::uuid,$10::text,$11::text,$12::text,$13::bigint,$14::text,$15::bigint) AS value',[...args(s,sessionId),e.transferAttemptId,e.objectId,e.destinationId,e.fingerprint,e.mode,e.generation,e.bytes,e.sha256,e.expiresAt]);
-   if(r.rows.length!==1)return fail();return receipt(r.rows[0].value,s,e.bytes);
+   if(r.rows.length!==1)return fail();return multipartCommitReceipt(r.rows[0].value,s,e.bytes);
   },manifest);
  }
  return async(input:MultipartScope,sessionId:string,signal:AbortSignal):Promise<MultipartCommitReceipt>=>{
