@@ -46,7 +46,11 @@ export function createB2Access(config:B2Config,http:Fetch,cleanup:boolean,requir
  const objectName=(id:string)=>{if(!uuid.test(id))return fail();return prefix+destinationId+'/'+id;};
  async function request(url:string,init:RequestInit,signal:AbortSignal){
   if(signal.aborted)return fail();
-  return http(url,{...init,redirect:'error',cache:'no-store',signal:AbortSignal.any([signal,AbortSignal.timeout(15000)])});
+  // workerd's reviewed compatibility date supports manual redirects. Reject
+  // every redirect response before parsing or using any provider credentials.
+  const response=await http(url,{...init,redirect:'manual',cache:'no-store',signal:AbortSignal.any([signal,AbortSignal.timeout(15000)])});
+  if(response.status>=300&&response.status<400){await response.body?.cancel().catch(()=>{});return fail();}
+  return response;
  }
  async function authorize(signal:AbortSignal){
   const data=await boundedJson(await request('https://api.backblazeb2.com/b2api/v4/b2_authorize_account',{headers:{Authorization:'Basic '+Buffer.from(keyId+':'+applicationKey).toString('base64')}},signal));
