@@ -52,7 +52,7 @@ end $$;
 -- Fixture submits the already verified draft using existing file command logic.
 select set_config('request.jwt.claims','{"sub":"00000000-0000-4000-8000-000000000002","session_id":"10000000-0000-4000-8000-000000000002","is_anonymous":false}',true);
 select set_config('tw.runtime_destinations','[{"destinationId":"60000000-0000-4000-8000-000000000001","mode":"talaworks_managed","fingerprint":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]',true);
-select tw_identity.file_draft_command('80000000-0000-4000-8000-000000000001',2,'submit','{}');
+select tw_identity.file_draft_command('80000000-0000-4000-8000-000000000001',2,'submit',null);
 -- Store only the opaque fixture attachment identifier in a local GUC.
 select set_config('tw.fixture_attachment',(select id::text from tw_identity.committed_attachments),true);
 select set_config('tw.runtime_destinations','',true);
