@@ -12,7 +12,7 @@ const classes={ADMISSION:{className:'EdgeAdmissionFixture',useSQLite:true},JOURN
 const remote=Object.fromEntries(Object.entries(classes).map(([key,value])=>[key,{...value,scriptName:'authority'}]));
 const common={modules:true,modulesRoot:process.env.WORKERS_TEST_DIR,scriptPath:resolve(process.env.WORKERS_TEST_DIR,'storage-admission-do-test.mjs'),compatibilityDate:'2026-07-30',compatibilityFlags:['nodejs_compat']};
 const make=()=>new Miniflare({host:'127.0.0.1',cf:false,durableObjectsPersist:dir,workers:[
- {...common,name:'authority',bindings:{FIXTURE_ROLE:'authority'},durableObjects:classes,serviceBindings:{EDGE_A:'edge-a',EDGE_B:'edge-b'}},
+ {...common,name:'authority',bindings:{FIXTURE_ROLE:'authority',FIXTURE_RECOVERY:'true'},durableObjects:classes,serviceBindings:{EDGE_A:'edge-a',EDGE_B:'edge-b'}},
  ...['edge-a','edge-b'].map((name,i)=>({...common,name,bindings:{...flags,FIXTURE_ROLE:'edge'},durableObjects:remote,ratelimits:{TALAWORKS_STORAGE_RATE_LIMITER:{namespace_id:String(12370+i),simple:{limit:50,period:60}}}}))
 ]});
 const uid=n=>'10000000-0000-4000-8000-'+String(n).padStart(12,'0');
@@ -77,6 +77,41 @@ try{
  await json(await run(b,2,transfer),429,{error:'TRY_AGAIN_LATER'});
  assert.deepEqual(await control('stats'),{calls:4,checks:4,active:false,complete:true});
  console.log('PREPARED STORAGE EDGE ADMISSION: named Worker contention, read/write/local routing, synthetic evidence, exact response, quarantine and restart passed');
+ // A completed execution is not sufficient until the explicit independent
+ // fixture recovery marker has been durably established.
+ await control('reconcile',{},503);
+ assert.deepEqual(await control('inspect'),{storage:1,cleanup:0,quarantined:1});
+ assert.deepEqual(await control('stats'),{calls:4,checks:5,active:false,complete:true});
+ await control('stageRecovery');
+ await control('stageRecovery',{},503);
+ await control('replayExecution',{},503);
+ const prepared=await control('journal');assert.equal(prepared.pending,false);
+ await runtime.dispose();runtime=make();
+ assert.deepEqual(await control('journal'),prepared);
+ for(const variant of ['fence','actor','session','kind'])assert.deepEqual(await control('reconcile',{variant}),{code:'conflict'});
+ assert.deepEqual(await control('reconcile',{variant:'id'}),{code:'absent'});
+ assert.deepEqual(await control('reconcile',{variant:'settled'}),{code:'invalid_phase'});
+ assert.deepEqual(await control('stats'),{calls:4,checks:5,active:false,complete:true});
+ assert.deepEqual(await control('inspect'),{storage:1,cleanup:0,quarantined:1});
+ await json(await run(b,2,transfer),429,{error:'TRY_AGAIN_LATER'});
+ assert.deepEqual(await control('reconcile'),{code:'released'});
+ assert.deepEqual(await control('inspect'),{storage:0,cleanup:0,quarantined:0});
+ assert.deepEqual(await control('stats'),{calls:4,checks:6,active:false,complete:true});
+ assert.deepEqual(await control('reconcile'),{code:'absent'});
+ await control('replayExecution',{},503);
+ const recovered=await control('journal');assert.equal(recovered.pending,false);
+ await runtime.dispose();runtime=make();
+ assert.deepEqual(await control('journal'),recovered);
+ assert.deepEqual(await control('inspect'),{storage:0,cleanup:0,quarantined:0});
+ await control('configure',{mode:'normal'});
+ await json(await run(b,2,transfer),200,{ok:true});
+ // An old recovery marker can neither release a new fence nor execute again.
+ assert.deepEqual(await control('reconcile'),{code:'absent'});
+ await control('replayExecution',{},503);
+ assert.deepEqual(await control('stats'),{calls:5,checks:7,active:false,complete:true});
+ assert.deepEqual(await control('inspect'),{storage:0,cleanup:0,quarantined:0});
+ assert.equal((await control('journal')).pending,false);
+ console.log('PREPARED STORAGE EDGE RECONCILIATION: proof denial, persisted explicit marker, exact fence/scope, stale replay rejection, restart and capacity reuse passed');
 }finally{
  if(held){try{await control('release');}catch{}await held.catch(()=>{});}
  await runtime.dispose();rmSync(dir,{recursive:true,force:true});

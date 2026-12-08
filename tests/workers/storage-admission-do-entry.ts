@@ -19,10 +19,11 @@ const seed=initialAdmissionRecord(config,100),clock=()=>100;
 const name='edge-admission-ci',frontend='https://app.example.test';
 const caps={fileLifecycle:true,attachmentTransfer:true,attachmentDownload:true,staffOutputPages:true,staffOutputTransfers:true,releasedOutputPages:true,approvalOutputDownloads:true,attachmentMultipart:true,staffMultipart:true};
 type Mode='normal'|'hold'|'deny';
-type Evidence={mode:Mode;released:boolean;calls:number;checks:number;active:boolean;lease?:AdmissionLease;complete:boolean};
+type Evidence={mode:Mode;released:boolean;calls:number;checks:number;active:boolean;lease?:AdmissionLease;complete:boolean;recovery?:AdmissionLease};
+type RecoveryVariant='exact'|'fence'|'actor'|'session'|'kind'|'id'|'settled';
 type JournalStub={provision:()=>Promise<void>;claim:(id:string)=>Promise<PreparedTicket>;prepare:(t:PreparedTicket,h:Head)=>Promise<boolean>;advance:(t:PreparedTicket,h:Head)=>Promise<boolean>;status:()=>Promise<unknown>};
 type AdmissionStub={applyCommand:Authority['apply'];settleCommand:Authority['settle'];inspect:Authority['inspect'];provision:()=>Promise<void>};
-type EvidenceStub={provision:()=>Promise<void>;configure:(mode:Mode)=>Promise<void>;release:()=>Promise<void>;perform:(lease:AdmissionLease)=>Promise<void>;verify:(command:Settlement,lease:AdmissionLease)=>Promise<boolean>;stats:()=>Promise<{calls:number;checks:number;active:boolean;complete:boolean}>};
+type EvidenceStub={provision:()=>Promise<void>;configure:(mode:Mode)=>Promise<void>;release:()=>Promise<void>;perform:(lease:AdmissionLease)=>Promise<void>;verify:(command:Settlement,lease:AdmissionLease)=>Promise<boolean>;stageRecovery:()=>Promise<void>;recoveryCommand:(variant:RecoveryVariant)=>Promise<Settlement>;replayExecution:()=>Promise<void>;stats:()=>Promise<{calls:number;checks:number;active:boolean;complete:boolean}>};
 type Namespace<T>={getByName:(name:string)=>T};
 type Env=Record<string,unknown>&{ADMISSION:Namespace<AdmissionStub>;JOURNAL:Namespace<JournalStub>;EVIDENCE:Namespace<EvidenceStub>;EDGE_A?:{fetch:(r:Request)=>Promise<Response>};EDGE_B?:{fetch:(r:Request)=>Promise<Response>}};
 const unavailable=()=>Response.json({error:'FIXTURE_UNAVAILABLE'},{status:503});
@@ -99,7 +100,7 @@ export class EdgeEvidenceFixture extends DurableObject<Env>{
  }
  async perform(lease:AdmissionLease){
   const s=await this.read();
-  if(s.active||lease.phase!=='active'||!['read','write'].includes(lease.kind))throw Error('fixture lease');
+  if(s.active||lease.phase!=='active'||!['read','write'].includes(lease.kind)||s.lease&&lease.fence<=s.lease.fence)throw Error('fixture lease');
   await this.ctx.storage.put('execution',{...s,calls:s.calls+1,active:true,complete:false,lease});
   const deadline=Date.now()+15000;
   let current=await this.read();
@@ -114,9 +115,30 @@ export class EdgeEvidenceFixture extends DurableObject<Env>{
   const s=await this.read();
   await this.ctx.storage.put('execution',{...s,checks:s.checks+1});
   const keys=['leaseId','fence','principalId','sessionId','kind'] as const;
-  return !s.active&&s.complete&&s.mode!=='deny'&&!!s.lease&&
-   keys.every(k=>s.lease![k]===lease[k]&&c[k]===lease[k])&&
-   s.lease.phase===lease.phase&&s.lease.expiresAt===lease.expiresAt;
+  if(!s.lease||s.active||!s.complete||!keys.every(k=>s.lease![k]===lease[k]&&c[k]===lease[k])||s.lease.expiresAt!==lease.expiresAt)return false;
+  if(c.type==='reconciled'){
+   // Explicit synthetic evidence only. Completion is irreversible in this
+   // fixture, and perform() refuses old fences. Never generalize this to
+   // remote provider cessation or hosted recovery authorization.
+   const proof=s.recovery;
+   return s.mode==='deny'&&lease.phase==='quarantined'&&s.lease.phase==='active'&&!!proof&&keys.every(k=>proof[k]===lease[k])&&proof.expiresAt===lease.expiresAt&&proof.phase==='active';
+  }
+  return c.type==='settled'&&s.mode!=='deny'&&s.lease.phase===lease.phase;
+ }
+ async stageRecovery(){
+  const s=await this.read();
+  if(s.active||!s.complete||s.mode!=='deny'||!s.lease||s.recovery)throw Error('fixture recovery unavailable');
+  await this.ctx.storage.put('execution',{...s,recovery:{...s.lease}});
+ }
+ async recoveryCommand(variant:RecoveryVariant):Promise<Settlement>{
+  const s=await this.read(),l=s.recovery??s.lease;
+  if(!l||!['exact','fence','actor','session','kind','id','settled'].includes(variant))throw Error('fixture recovery reference');
+  return {type:variant==='settled'?'settled':'reconciled',leaseId:variant==='id'?uid(999):l.leaseId,fence:variant==='fence'?l.fence+1:l.fence,principalId:variant==='actor'?uid(998):l.principalId,sessionId:variant==='session'?uid(997):l.sessionId,kind:variant==='kind'?(l.kind==='read'?'write':'read'):l.kind};
+ }
+ async replayExecution(){
+  const s=await this.read();if(!s.recovery)throw Error('fixture recovery missing');
+  // Explicitly test that a delayed old execution cannot resume.
+  await this.perform(s.recovery);
  }
  async stats(){const {calls,checks,active,complete}=await this.read();return {calls,checks,active,complete};}
 }
@@ -177,13 +199,24 @@ export default{
      return binding.fetch(new Request(request,{headers}));
     }
     if(u.origin!=='https://ci.invalid'||u.pathname!=='/fixture'||request.method!=='POST')return unavailable();
-    const input=await request.json() as {action:string;mode?:Mode};
+    const input=await request.json() as {action:string;mode?:Mode;variant?:RecoveryVariant};
     const a=env.ADMISSION.getByName(name),j=env.JOURNAL.getByName(name),e=env.EVIDENCE.getByName(name);
     switch(input.action){
      case 'provision':await a.provision();await j.provision();await e.provision();return Response.json({ok:true});
      case 'configure':await e.configure(input.mode!);return Response.json({ok:true});
      case 'release':await e.release();return Response.json({ok:true});
      case 'stats':return Response.json(await e.stats());
+     // Dedicated local-only operator fixture; disabled for actual HTTP
+     // provider fixtures. No public storage route or caller lease fields.
+     case 'stageRecovery':
+      if(env.FIXTURE_RECOVERY!=='true'||env.FIXTURE_PROVIDER_SETTLEMENT==='true')return unavailable();
+      await e.stageRecovery();return Response.json({ok:true});
+     case 'reconcile':
+      if(env.FIXTURE_RECOVERY!=='true'||env.FIXTURE_PROVIDER_SETTLEMENT==='true')return unavailable();
+      return Response.json(await a.settleCommand(await e.recoveryCommand(input.variant??'exact')));
+     case 'replayExecution':
+      if(env.FIXTURE_RECOVERY!=='true'||env.FIXTURE_PROVIDER_SETTLEMENT==='true')return unavailable();
+      await e.replayExecution();return Response.json({ok:true});
      case 'inspect':return Response.json(await a.inspect());
      case 'journal':return Response.json(await j.status());
      default:return unavailable();
