@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
+import {createServer} from 'node:http';
+import {once} from 'node:events';
+import type {AddressInfo} from 'node:net';
+import {composeHttpStorageApi} from '../src/http/http-storage-api.ts';
+import {ApiError,type OnlineConfig} from '../src/http/gateway.ts';
 import {generateKeyPair,exportJWK,SignJWT} from 'jose';
 import {createHttpStorageRuntime,type HttpStorageRuntimeConfig} from '../src/storage/http-storage-runtime.ts';
 import {buildDestinationManifest} from '../src/storage/destination-manifest.ts';
@@ -82,4 +87,57 @@ test('all reviewed optional methods compose without executing a provider call',(
  const a=r.forRequest(async()=>actor);
  for(const method of [a.staffOutputPage,a.staffOutputCommand,a.reserveOutput,a.transferOutput,a.outputPage,a.outputDownload,a.multipart?.begin,a.multipart?.commit,a.staffMultipart?.finish,a.staffMultipart?.commit])assert.equal(typeof method,'function');
  assert.equal(Object.hasOwn(a,'cleanup'),false);
+});
+
+test('client disconnect retains local download admission until held provider call returns', {timeout:15000},async()=>{
+ const f=await fixture();
+ let enter!:()=>void,release!:()=>void,aborted!:()=>void,terminal!:()=>void;
+ const entered=new Promise<void>(r=>{enter=r;}),hold=new Promise<void>(r=>{release=r;}),cancelObserved=new Promise<void>(r=>{aborted=r;}),returned=new Promise<void>(r=>{terminal=r;});
+ let held=false,providerReturns=0,firstFinished=false,firstHeaders=false;
+ // Deliberately ignore cancellation until the test releases the provider.
+ // The real candidate runtime must await that operation rather than infer
+ // cessation from the client disconnect or release its slot prematurely.
+ const http:typeof fetch=async(url,init)=>{
+  if(new URL(String(url)).pathname.endsWith('b2_download_file_by_id')&&!held){
+   held=true;const signal=init?.signal;assert.ok(signal);
+   const onAbort=()=>aborted();
+   signal.addEventListener('abort',onAbort,{once:true});
+   if(signal.aborted)onAbort();
+   enter();try{await hold;}finally{signal.removeEventListener('abort',onAbort);}
+   providerReturns++;
+  }
+  return f.http(url,init);
+ };
+ const runtime=createHttpStorageRuntime(config,http)!;
+ const cfg:OnlineConfig={url:origin,publishableKey:config.machine!.publishableKey,groupDirectoryEnabled:true,groupIntakeSettingsEnabled:true,dataIntakeEnabled:true,dataProcessingEnabled:true,attachmentPlanningEnabled:true};
+ const service=composeHttpStorageApi(cfg,runtime).service;
+ let firstOutcome='';
+ const server=createServer(async(req,res)=>{
+  const first=req.url==='/first',other=req.url==='/other';
+  const verified=async()=>other?{principalId:uid(90),sessionId:uid(91)}:actor;
+  try{await service.download!(verified,submissionId,attachmentId,res);if(first)firstOutcome='resolved';}
+  catch(e){
+   const status=e instanceof ApiError?e.status:500;
+   if(first)firstOutcome=String(status);
+   if(!res.destroyed&&!res.headersSent){res.writeHead(status,{'content-type':'application/json'});res.end(JSON.stringify({error:e instanceof ApiError?e.code:'UNEXPECTED'}));}
+  }finally{if(first){firstFinished=true;firstHeaders=res.headersSent;terminal();}}
+ });
+ const c=new AbortController();let initial:Promise<unknown>|undefined;
+ server.listen(0,'127.0.0.1');await once(server,'listening');
+ const url='http://127.0.0.1:'+(server.address() as AddressInfo).port;
+ const bounded=(p:Promise<void>)=>Promise.race([p,new Promise<never>((_,reject)=>{const timer=setTimeout(()=>reject(Error('fixture deadline')),5000);timer.unref();})]);
+ try{
+  initial=fetch(url+'/first',{signal:c.signal}).then(r=>({status:r.status}),()=>({aborted:true}));
+  await bounded(entered);c.abort();assert.deepEqual(await initial,{aborted:true});await bounded(cancelObserved);
+  assert.equal(firstFinished,false);assert.equal(providerReturns,0);
+  const before=f.calls.length,duplicate=await fetch(url+'/duplicate',{signal:AbortSignal.timeout(5000)});
+  assert.equal(duplicate.status,429);assert.deepEqual(await duplicate.json(),{error:'TRY_AGAIN_LATER'});assert.equal(f.calls.length,before);
+  const other=await fetch(url+'/other',{signal:AbortSignal.timeout(5000)});
+  assert.equal(other.status,200);assert.deepEqual(Buffer.from(await other.arrayBuffer()),data);
+  assert.equal(firstFinished,false);assert.equal(providerReturns,0);
+  release();await bounded(returned);assert.equal(firstOutcome,'403');assert.equal(firstHeaders,false);assert.equal(providerReturns,1);
+  const retry=await fetch(url+'/retry',{signal:AbortSignal.timeout(5000)});
+  assert.equal(retry.status,200);assert.equal(retry.headers.get('cache-control'),'private, no-store');assert.equal(retry.headers.get('content-length'),String(data.length));assert.deepEqual(Buffer.from(await retry.arrayBuffer()),data);
+  assert.equal(f.args.length,5); // cancelled first target, two verified target pairs
+ }finally{c.abort();release();await initial?.catch(()=>{});server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));}
 });

@@ -67,7 +67,7 @@ export function composeHttpStorageApi(config:OnlineConfig,runtime:Runtime){
     // during end() is not a provider cancellation or delivery verdict.
     res.off('close',closed);
     await handoffVerifiedDownload(res,result.bytes,controller.signal);
-   }catch{if(res.headersSent){res.destroy();return;}throw new ApiError(403,'ATTACHMENT_READ_UNAVAILABLE');}
+   }catch{if(res.headersSent){if(!res.destroyed)res.destroy();return;}throw new ApiError(403,'ATTACHMENT_READ_UNAVAILABLE');}
    finally{clearTimeout(timer);res.off('close',closed);}
   });
  }
