@@ -54,6 +54,11 @@ const staffMultipartOperations={
  lookup:'tw_attachment_http_staff_multipart_lookup',
  commit:'tw_attachment_http_staff_multipart_commit',
 } as const;
+const releasedOutputOperations={
+ page:'tw_attachment_http_released_output_page',
+ target:'tw_attachment_http_released_output_target',
+} as const;
+export type ReleasedOutputHttpOperation=keyof typeof releasedOutputOperations;
 const staffOutputOperations={
  page:'tw_attachment_http_staff_output_page',
  command:'tw_attachment_http_staff_output_command',
@@ -104,6 +109,10 @@ export function createAttachmentMachineClient(config:MachineConfig,tokenProvider
   async outputTransfer(operation:OutputTransferHttpOperation,args:Record<string,unknown>):Promise<unknown>{
    if(purpose!=='transfer'||!Object.hasOwn(outputTransferOperations,operation))return fail();
    return rpc(outputTransferOperations[operation],args);
+  },
+  async releasedOutput(operation:ReleasedOutputHttpOperation,args:Record<string,unknown>):Promise<unknown>{
+   if(purpose!=='transfer'||!Object.hasOwn(releasedOutputOperations,operation))return fail();
+   return rpc(releasedOutputOperations[operation],args);
   },
   async staffOutput(operation:StaffOutputHttpOperation,args:Record<string,unknown>):Promise<unknown>{
    if(purpose!=='transfer'||!Object.hasOwn(staffOutputOperations,operation))return fail();

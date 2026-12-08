@@ -66,6 +66,7 @@ run docs/sql/attachment-http-multipart-fixture-candidate.sql
 run tests/sql/attachment-http-multipart-regression.sql
 run docs/sql/attachment-http-lifecycle-fixture-candidate.sql
 run docs/sql/attachment-http-staff-output-fixture-candidate.sql
+run docs/sql/attachment-http-released-output-fixture-candidate.sql
 run docs/sql/attachment-http-output-transfer-fixture-candidate.sql
 run docs/sql/attachment-http-staff-multipart-fixture-candidate.sql
 run tests/sql/attachment-http-staff-multipart-regression.sql
