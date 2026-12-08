@@ -6,7 +6,7 @@ import {createAdmissionAuthority,initialAdmissionRecord} from '../../src/workers
 import type {AdmissionLease} from '../../src/workers/distributed-storage-admission.ts';
 const uid=(n:number)=>'10000000-0000-4000-8000-'+String(n).padStart(12,'0');
 const config={authorityId:uid(100),policy:{storageLimit:2,cleanupLimit:1,leaseMs:1000}};
-type Input={action:string;n?:number;kind?:'read'|'write'|'cleanup';lease?:AdmissionLease;now?:number;fault?:'before'|'after';proof?:boolean};
+type Input={action:string;n?:number;kind?:'read'|'write'|'cleanup';lease?:AdmissionLease;now?:number;fault?:'before'|'after';faultTransaction?:number;proof?:boolean};
 export class AdmissionFixture extends DurableObject {
  async exercise(input:Input){
   const storage=this.ctx.storage as unknown as AdmissionObjectStorage;
@@ -19,9 +19,11 @@ export class AdmissionFixture extends DurableObject {
    await storage.sync();return {code:'provisioned'};
   }
   const port=durableAdmissionPersistence(storage);
+  let transactionNumber=0;
   const authority=createAdmissionAuthority(config,{async transaction(work){
-   await port.transaction(tx=>{work(tx);if(input.fault==='before')throw Error('fixture rollback');});
-   if(input.fault==='after')throw Error('fixture lost ack');
+   const fault=++transactionNumber===(input.faultTransaction??1)?input.fault:undefined;
+   await port.transaction(tx=>{work(tx);if(fault==='before')throw Error('fixture rollback');});
+   if(fault==='after')throw Error('fixture lost ack');
   }},()=>input.now??100,async()=>input.proof===true);
   if(input.action==='inspect')return authority.inspect();
   if(input.action==='acquire'&&Number.isSafeInteger(input.n)&&input.n!>=1&&input.n!<=99){

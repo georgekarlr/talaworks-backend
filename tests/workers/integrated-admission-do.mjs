@@ -36,7 +36,14 @@ try{
  assert.deepEqual(await inspect(1100),{storage:2,cleanup:1,quarantined:3});
  assert.equal((await run({action:'acquire',n:7,now:1100})).code,'denied');
  await run({action:'reconciled',lease,now:1100},503);
- await run({action:'reconciled',lease,proof:true,now:1100,fault:'after'},503);
+ // A lost inspection acknowledgement must NOT release the lease.
+ await run({action:'reconciled',lease,proof:true,now:1100,fault:'after',faultTransaction:1},503);
+ assert.deepEqual(await inspect(1100),{storage:2,cleanup:1,quarantined:3});
+ // A pre-commit release failure must roll back the release itself.
+ await run({action:'reconciled',lease,proof:true,now:1100,fault:'before',faultTransaction:2},503);
+ assert.deepEqual(await inspect(1100),{storage:2,cleanup:1,quarantined:3});
+ // Only the second transaction commits a verified release.
+ await run({action:'reconciled',lease,proof:true,now:1100,fault:'after',faultTransaction:2},503);
  await runtime.dispose();runtime=make();
  assert.deepEqual(await inspect(1100),{storage:1,cleanup:1,quarantined:2});
  const next=await run({action:'acquire',n:7,now:1100});assert.equal(next.code,'granted');assert.equal(next.lease.fence,4);
