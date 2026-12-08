@@ -1,0 +1,156 @@
+// CI-only, never imported by the production entrypoint. Three local Durable
+// Objects model admission, its prepared journal, and synthetic execution proof.
+import {DurableObject} from 'cloudflare:workers';
+import {durableAdmissionPersistence,type AdmissionObjectStorage} from '../../src/workers/durable-admission-persistence.ts';
+import {createAdmissionAuthority,initialAdmissionRecord} from '../../src/workers/distributed-admission-authority.ts';
+import {createPreparedCheckpointJournal,initialPreparedJournal,type PreparedTicket} from '../../src/workers/prepared-admission-journal.ts';
+import {admissionCheckpoint,type Head} from '../../src/workers/admission-checkpoint.ts';
+import {preparedAdmissionPersistence} from '../../src/workers/prepared-admission-persistence.ts';
+import {createStorageEdgeAdmission} from '../../src/workers/storage-edge-admission.ts';
+import {createStorageEdgeDispatcher} from '../../src/workers/storage-edge-policy.ts';
+import type {AdmissionLease} from '../../src/workers/distributed-storage-admission.ts';
+import type {VerifiedActor} from '../../src/storage/transfer-repository.ts';
+type Authority=ReturnType<typeof createAdmissionAuthority>;
+type Ordinary=Parameters<Authority['apply']>[0];
+type Settlement=Parameters<Authority['settle']>[0];
+const uid=(n:number)=>'10000000-0000-4000-8000-'+String(n).padStart(12,'0');
+const config={authorityId:uid(100),policy:{storageLimit:1,cleanupLimit:1,leaseMs:300000}};
+const seed=initialAdmissionRecord(config,100),clock=()=>100;
+const name='edge-admission-ci',frontend='https://app.example.test';
+const caps={fileLifecycle:true,attachmentTransfer:true,attachmentDownload:true,staffOutputPages:true,staffOutputTransfers:true,releasedOutputPages:true,approvalOutputDownloads:true,attachmentMultipart:true,staffMultipart:true};
+type Mode='normal'|'hold'|'deny';
+type Evidence={mode:Mode;released:boolean;calls:number;checks:number;active:boolean;lease?:AdmissionLease;complete:boolean};
+type JournalStub={provision:()=>Promise<void>;claim:(id:string)=>Promise<PreparedTicket>;prepare:(t:PreparedTicket,h:Head)=>Promise<boolean>;advance:(t:PreparedTicket,h:Head)=>Promise<boolean>;status:()=>Promise<unknown>};
+type AdmissionStub=Pick<Authority,'apply'|'settle'|'inspect'>&{provision:()=>Promise<void>};
+type EvidenceStub={provision:()=>Promise<void>;configure:(mode:Mode)=>Promise<void>;release:()=>Promise<void>;perform:(lease:AdmissionLease)=>Promise<void>;verify:(command:Settlement,lease:AdmissionLease)=>Promise<boolean>;stats:()=>Promise<{calls:number;checks:number;active:boolean;complete:boolean}>};
+type Namespace<T>={getByName:(name:string)=>T};
+type Env=Record<string,unknown>&{ADMISSION:Namespace<AdmissionStub>;JOURNAL:Namespace<JournalStub>;EVIDENCE:Namespace<EvidenceStub>};
+const unavailable=()=>Response.json({error:'FIXTURE_UNAVAILABLE'},{status:503});
+const port=(ctx:{storage:unknown})=>durableAdmissionPersistence(ctx.storage as AdmissionObjectStorage);
+async function provision(ctx:{storage:unknown},raw:string){
+ const s=ctx.storage as AdmissionObjectStorage;
+ s.transactionSync(()=>{
+  s.sql.exec('CREATE TABLE IF NOT EXISTS admission (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL)');
+  s.sql.exec('INSERT INTO admission VALUES(1,?)',raw);
+ });
+ await s.sync();
+}
+export class EdgeJournalFixture extends DurableObject<Env>{
+ provision(){return provision(this.ctx,initialPreparedJournal(admissionCheckpoint(seed,config.authorityId)));}
+ private journal(){return createPreparedCheckpointJournal(config.authorityId,port(this.ctx),async()=>{throw Error('fixture recovery disabled');}).journal;}
+ claim(id:string){return this.journal().claim(id);}
+ prepare(t:PreparedTicket,h:Head){return this.journal().prepare(t,h);}
+ advance(t:PreparedTicket,h:Head){return this.journal().advance(t,h);}
+ async status(){
+  const s=this.ctx.storage as unknown as AdmissionObjectStorage;
+  const rows=s.sql.exec('SELECT value FROM admission WHERE id=1').toArray();
+  if(rows.length!==1||typeof rows[0].value!=='string')throw Error('fixture journal missing');
+  const r=JSON.parse(rows[0].value);return {revision:r.head.revision,pending:r.pending!==null};
+ }
+}
+export class EdgeAdmissionFixture extends DurableObject<Env>{
+ provision(){return provision(this.ctx,seed);}
+ private authority(){
+  const stub=this.env.JOURNAL.getByName(name);
+  return createAdmissionAuthority(config,preparedAdmissionPersistence(config.authorityId,port(this.ctx),{
+   claim:id=>stub.claim(id),prepare:(t,h)=>stub.prepare(t,h),advance:(t,h)=>stub.advance(t,h)
+  }),clock,(c,l)=>this.env.EVIDENCE.getByName(name).verify(c,l));
+ }
+ apply(c:Ordinary){return this.authority().apply(c);}
+ settle(c:Settlement){return this.authority().settle(c);}
+ inspect(){return this.authority().inspect();}
+}
+// This is a separate synthetic execution ledger, not a production cessation
+// oracle. It records completion of its own fixture work, not an edge status.
+export class EdgeEvidenceFixture extends DurableObject<Env>{
+ private async read(){
+  const s=await this.ctx.storage.get<Evidence>('execution');
+  if(!s)throw Error('fixture evidence missing');
+  return s;
+ }
+ async provision(){
+  if(await this.ctx.storage.get('execution'))throw Error('fixture already provisioned');
+  await this.ctx.storage.put('execution',{mode:'normal',released:false,calls:0,checks:0,active:false,complete:false} satisfies Evidence);
+ }
+ async configure(mode:Mode){
+  const s=await this.read();if(s.active||!['normal','hold','deny'].includes(mode))throw Error('fixture configure');
+  await this.ctx.storage.put('execution',{...s,mode,released:false});
+ }
+ async release(){
+  const s=await this.read();if(!s.active||s.mode!=='hold')throw Error('fixture not held');
+  await this.ctx.storage.put('execution',{...s,released:true});
+ }
+ async perform(lease:AdmissionLease){
+  const s=await this.read();
+  if(s.active||lease.phase!=='active'||!['read','write'].includes(lease.kind))throw Error('fixture lease');
+  await this.ctx.storage.put('execution',{...s,calls:s.calls+1,active:true,complete:false,lease});
+  const deadline=Date.now()+15000;
+  let current=await this.read();
+  while(current.mode==='hold'&&!current.released){
+   if(Date.now()>=deadline)throw Error('fixture hold deadline');
+   await new Promise<void>(r=>setTimeout(r,10));current=await this.read();
+  }
+  if(!current.active||current.lease?.leaseId!==lease.leaseId)throw Error('fixture drift');
+  await this.ctx.storage.put('execution',{...current,active:false,complete:true});
+ }
+ async verify(c:Settlement,lease:AdmissionLease){
+  const s=await this.read();
+  await this.ctx.storage.put('execution',{...s,checks:s.checks+1});
+  const keys=['leaseId','fence','principalId','sessionId','kind'] as const;
+  return !s.active&&s.complete&&s.mode!=='deny'&&!!s.lease&&
+   keys.every(k=>s.lease![k]===lease[k]&&c[k]===lease[k])&&
+   s.lease.phase===lease.phase&&s.lease.expiresAt===lease.expiresAt;
+ }
+ async stats(){const {calls,checks,active,complete}=await this.read();return {calls,checks,active,complete};}
+}
+const verify=async(token:string):Promise<VerifiedActor>=>{
+ const match=/^fixture-edge-actor-([123])-000000000000$/.exec(token);
+ if(!match)throw Error('fixture actor');const n=Number(match[1]);
+ return {principalId:uid(n),sessionId:uid(n+10)};
+};
+let dispatch:ReturnType<typeof createStorageEdgeDispatcher>|undefined;
+function edge(env:Env){
+ if(dispatch)return dispatch;
+ // Only private fixture bindings select the authority. No caller lease fields.
+ const authority=env.ADMISSION.getByName(name);
+ dispatch=createStorageEdgeDispatcher(frontend,caps,verify,async(req,actor,lease)=>{
+  const path=new URL(req.url).pathname;
+  if(path.endsWith('/attachments')){
+   if(lease)throw Error('unexpected local lease');return Response.json({items:[]});
+  }
+  const kind=path.endsWith('/transfer')?'write':'read';
+  if(!lease||lease.principalId!==actor.principalId||lease.sessionId!==actor.sessionId||lease.kind!==kind)throw Error('fixture scope');
+  if(kind==='write'){
+   const bytes=new Uint8Array(await req.arrayBuffer());
+   if(bytes.length!==1||bytes[0]!==42)throw Error('fixture request bytes');
+  }
+  await env.EVIDENCE.getByName(name).perform(lease);
+  if(path.endsWith('/download'))return new Response(Uint8Array.of(42),{headers:{'content-type':'application/octet-stream','content-disposition':'attachment','x-talaworks-verified-length':'1'}});
+  return Response.json({ok:true});
+ },createStorageEdgeAdmission({apply:c=>authority.apply(c),settle:c=>authority.settle(c)},clock));
+ return dispatch;
+}
+export default{
+ async fetch(request:Request,env:Env){
+  try{
+   const u=new URL(request.url);
+   // Operator fixture only, accessible solely through the local authority worker.
+   if(env.FIXTURE_ROLE==='authority'){
+    if(u.origin!=='https://ci.invalid'||u.pathname!=='/fixture'||request.method!=='POST')return unavailable();
+    const input=await request.json() as {action:string;mode?:Mode};
+    const a=env.ADMISSION.getByName(name),j=env.JOURNAL.getByName(name),e=env.EVIDENCE.getByName(name);
+    switch(input.action){
+     case 'provision':await a.provision();await j.provision();await e.provision();return Response.json({ok:true});
+     case 'configure':await e.configure(input.mode!);return Response.json({ok:true});
+     case 'release':await e.release();return Response.json({ok:true});
+     case 'stats':return Response.json(await e.stats());
+     case 'inspect':return Response.json(await a.inspect());
+     case 'journal':return Response.json(await j.status());
+     default:return unavailable();
+    }
+   }
+   if(env.FIXTURE_ROLE!=='edge')return unavailable();
+   return edge(env)(request,env);
+  }catch{return unavailable();}
+ }
+};
