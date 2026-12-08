@@ -381,9 +381,10 @@ try{
   assert.equal((await run('POST',group+'/attachment-plan',{...payload,expectedRevision:1,slots:[{...payload.slots[0],filename:'private.pdf'}]})).status,400);
   assert.equal((await run('POST',group+'/publish-attachment-rules',{expectedRevision:2,confirm:false})).status,400);
   assert.equal((await run('GET','/data-submissions/'+gid+'/attachments')).status,503);
-  assert.equal((await run('POST','/data-submissions/'+gid+'/attachment-reservations',{})).status,503);
+  assert.equal((await run('POST','/data-submissions/'+gid+'/attachment-reservations',{})).status,400); // Unsupported chunked body rejected before admission.
+  assert.equal((await run('POST','/data-submissions/'+gid+'/attachment-reservations')).status,503);
   assert.deepEqual(calls,[...ops.map(x=>x[3]),'tw_d2_attachment_plan','tw_d2_publish_attachment_rules']);
-  console.log('SYNTHETIC D2 ATTACHMENT PLANNING: 10 checks passed');
+  console.log('SYNTHETIC D2 ATTACHMENT PLANNING: 11 checks passed');
  }finally{await runtime.dispose();}
  }
 
