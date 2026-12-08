@@ -43,14 +43,16 @@ test('signed machine claims allow only exact purpose RPCs and never send credent
   assert.equal(init?.method,'POST');
   if(mode==='rpc-redirect')return new Response(null,{status:307,headers:{location:'https://foreign.invalid/rpc'}});
   if(mode==='oversize')return Response.json('x'.repeat(65536));
-  assert.ok(['/rest/v1/rpc/tw_attachment_http_transfer_probe','/rest/v1/rpc/tw_attachment_http_reserve'].includes(url.pathname));
+  assert.ok(['/rest/v1/rpc/tw_attachment_http_transfer_probe','/rest/v1/rpc/tw_attachment_http_reserve','/rest/v1/rpc/tw_attachment_http_file_control'].includes(url.pathname));
   return Response.json(true);
  };
  const client=createAttachmentMachineClient(config,async()=>token,http);
  assert.equal(await client.probe(),true);
  assert.equal(await client.transfer('reserve',{p_submission:subject}),true);
  for(const operation of ['__proto__','../other','tw_c2_session'])await assert.rejects(client.transfer(operation as never,{}),/ATTACHMENT_HTTP_IDENTITY_UNAVAILABLE/);
- assert.equal(calls.length,4);
+ assert.equal(await client.lifecycle('control',{p_org:subject}),true);
+ await assert.rejects(client.lifecycle('arbitrary' as never,{}));
+ assert.equal(calls.length,6);
  for(const patch of [{role:'authenticated'},{role:'tw_attachment_http_cleanup'},{sub:session},{exp:now+301}]){
   token=await mint(patch);calls.length=0;assert.equal(await client.probe(),false);assert.deepEqual(calls,['/auth/v1/.well-known/jwks.json']);
  }
@@ -58,5 +60,6 @@ test('signed machine claims allow only exact purpose RPCs and never send credent
   mode=fault;calls.length=0;assert.equal(await client.probe(),false);assert.equal(calls.length,fault==='redirect'?1:2);
  }
  const cleanup=createAttachmentMachineClient({...config,purpose:'cleanup'},async()=>token,http);calls.length=0;
- await assert.rejects(cleanup.transfer('recordStored',{}),/ATTACHMENT_HTTP_IDENTITY_UNAVAILABLE/);assert.equal(calls.length,0);
+ await assert.rejects(cleanup.transfer('recordStored',{}),/ATTACHMENT_HTTP_IDENTITY_UNAVAILABLE/);
+ await assert.rejects(cleanup.lifecycle('control',{}),/ATTACHMENT_HTTP_IDENTITY_UNAVAILABLE/);assert.equal(calls.length,0);
 });
