@@ -6,6 +6,11 @@ on:
       - 'docs/sql/attachment-http-*.sql'
       - 'tests/sql/attachment-http-*.sql'
       - 'tests/sql/auth-fixture.sql'
+      - 'docs/sql/d2-*.sql'
+      - 'docs/sql/c2-*.sql'
+      - 'docs/sql/c3-*.sql'
+      - 'docs/sql/d1-*.sql'
+      - 'scripts/test-attachment-http-domain.sh'
       - '.github/workflows/storage-sql-review.yml'
   workflow_dispatch:
 permissions:
@@ -37,3 +42,13 @@ jobs:
           "$bin/psql" -X -v ON_ERROR_STOP=1 -f docs/sql/attachment-http-claims-candidate.sql
           "$bin/psql" -X -v ON_ERROR_STOP=1 -f docs/sql/attachment-http-transfer-fixture-candidate.sql
           "$bin/psql" -X -v ON_ERROR_STOP=1 -f tests/sql/attachment-http-transfer-boundary-regression.sql
+
+  real-d2-domain:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Exercise versioned domain SQL in disposable database
+        run: bash scripts/test-attachment-http-domain.sh
