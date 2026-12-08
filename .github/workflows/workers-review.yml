@@ -34,6 +34,7 @@ jobs:
           printf '%s\n' '{"private":true,"dependencies":{"miniflare":"4.20260730.0","esbuild":"0.25.12"}}' > "$d/package.json"
           npm install --prefix "$d" --ignore-scripts --no-audit --no-fund
           "$d/node_modules/.bin/esbuild" src/workers/compatibility-entry.ts --bundle --platform=node --format=esm --external:cloudflare:* --outfile="$d/worker.mjs"
+          "$d/node_modules/.bin/esbuild" tests/workers/b2-probe-entry.ts --bundle --platform=node --format=esm --external:cloudflare:* --outfile="$d/b2-probe-test.mjs"
           printf 'WORKERS_TEST_DIR=%s\n' "$d" >> "$GITHUB_ENV"
       - name: Exercise actual Worker runtime without external networking
         run: |
