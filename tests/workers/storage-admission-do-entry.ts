@@ -54,7 +54,13 @@ export class EdgeAdmissionFixture extends DurableObject<Env>{
   const stub=this.env.JOURNAL.getByName(name);
   return createAdmissionAuthority(config,preparedAdmissionPersistence(config.authorityId,port(this.ctx),{
    claim:id=>stub.claim(id),prepare:(t,h)=>stub.prepare(t,h),advance:(t,h)=>stub.advance(t,h)
-  }),clock,(c,l)=>this.env.EVIDENCE.getByName(name).verify(c,l));
+  }),clock,async(c,l)=>{
+   if(this.env.FIXTURE_PROVIDER_SETTLEMENT!=='true')return this.env.EVIDENCE.getByName(name).verify(c,l);
+   // Separate local outbound fixture observes provider/RPC outcomes. Never
+   // infer settlement from bridge success or from this Worker clock.
+   const r=await fetch('https://settlement.fixture.invalid/verify',{method:'POST',redirect:'error',headers:{'content-type':'application/json'},body:JSON.stringify({command:c,lease:l})});
+   return r.status===200&&(await r.json() as {verified?:boolean}).verified===true;
+  });
  }
  async applyCommand(c:Ordinary){
   try{const r=await this.authority().apply(c);console.log('EDGE ADMISSION AUTHORITY',c.type,r.code);return r;}

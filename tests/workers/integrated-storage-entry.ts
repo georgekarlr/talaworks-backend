@@ -9,6 +9,8 @@ import {createHttpStorageRuntime,type HttpStorageRuntimeConfig} from '../../src/
 import {createStorageEdgeDispatcher} from '../../src/workers/storage-edge-policy.ts';
 import {dispatchCandidateApi} from '../../src/workers/candidate-api-dispatch.ts';
 import {createStorageBridgeAdmission} from '../../src/workers/storage-bridge-admission.ts';
+import {createStorageEdgeAdmission} from '../../src/workers/storage-edge-admission.ts';
+import type {createAdmissionAuthority} from '../../src/workers/distributed-admission-authority.ts';
 const bindings=env as Record<string,unknown>;
 const cfg=JSON.parse(String(bindings.INTEGRATED_STORAGE_FIXTURE)) as HttpStorageRuntimeConfig;
 const config={url:cfg.machine!.url,publishableKey:cfg.machine!.publishableKey,allowedOrigin:'https://app.example.test',groupDirectoryEnabled:true,groupIntakeSettingsEnabled:true,dataIntakeEnabled:true,dataProcessingEnabled:true,attachmentPlanningEnabled:true};
@@ -19,11 +21,28 @@ const admission=createStorageBridgeAdmission();
 const server=createApp(composed.config,fetch,composed.service,composed.multipartFactory,identity,admission.consume);
 const handler=httpServerHandler(server);
 const baseHandler=httpServerHandler(createApp(config,fetch,undefined,undefined,identity));
-const edge=createStorageEdgeDispatcher(config.allowedOrigin,runtime.capabilities,token=>identity.gateway!.verifiedTransferActor(token),async()=>{throw Error('dispatch context required');});
+type Authority=ReturnType<typeof createAdmissionAuthority>;
+type PrivateAuthority={getByName:(name:string)=>{applyCommand:Authority['apply'];settleCommand:Authority['settle']}};
+const distributed=bindings.FIXTURE_PROVIDER_SETTLEMENT==='true'
+ ?createStorageEdgeAdmission({
+  apply:c=>(bindings.ADMISSION as PrivateAuthority).getByName('edge-admission-ci').applyCommand(c),
+  settle:c=>(bindings.ADMISSION as PrivateAuthority).getByName('edge-admission-ci').settleCommand(c)
+ },()=>100)
+ :undefined;
+const edge=createStorageEdgeDispatcher(config.allowedOrigin,runtime.capabilities,token=>identity.gateway!.verifiedTransferActor(token),async()=>{throw Error('dispatch context required');},distributed);
 export default {
  async fetch(request:Request,bindings:unknown,ctx:unknown):Promise<Response>{
   // Keep a single local admission guard. Supply the current invocation's
   // bridge context explicitly; never retain another request's I/O objects.
-  return dispatchCandidateApi(request,bindings as Record<string,unknown>,config.allowedOrigin,runtime.capabilities,r=>baseHandler.fetch(r,bindings,ctx),r=>edge(r,bindings as Record<string,unknown>,async(normalized,actor)=>{const revoke=admission.issue(normalized,actor);try{return await handler.fetch(normalized,bindings,ctx);}finally{revoke();}}));
+  return dispatchCandidateApi(request,bindings as Record<string,unknown>,config.allowedOrigin,runtime.capabilities,r=>baseHandler.fetch(r,bindings,ctx),r=>edge(r,bindings as Record<string,unknown>,async(normalized,actor,lease)=>{
+   if(distributed&&lease){
+    // Synthetic correlation ONLY. The outbound test service checks the
+    // lease, actor and exact route before it observes provider activity.
+    const r=await fetch('https://settlement.fixture.invalid/start',{method:'POST',redirect:'error',headers:{'content-type':'application/json'},body:JSON.stringify({lease,path:new URL(normalized.url).pathname,method:normalized.method})});
+    if(r.status!==204||normalized.signal.aborted)throw Error('fixture correlation unavailable');
+   }
+   const revoke=admission.issue(normalized,actor);
+   try{return await handler.fetch(normalized,bindings,ctx);}finally{revoke();}
+  }));
  }
 };
