@@ -86,7 +86,7 @@ function fixture(mode:DestinationMode,loseCommit=false){
  const file=(action:'start'|'upload')=>({accountId:selected.accountId,bucketId:selected.bucketId,fileName:name,fileId:providerId,action,contentType:'application/octet-stream',contentLength:action==='start'?0:g.bytes,contentSha1:'none',fileInfo:{tw_session_id:sessionId,tw_sha256:sha256}});
  let current=selected;
  const provider:typeof fetch=async(input,init)=>{
-  assert.equal(openTx,0,'provider operation must be outside SQL transaction');assert.equal(init?.redirect,'error');assert.equal(init?.cache,'no-store');
+  assert.equal(openTx,0,'provider operation must be outside SQL transaction');assert.equal(init?.redirect,'manual');assert.equal(init?.cache,'no-store');
   const u=new URL(String(input)),method=u.pathname.split('/')[3],headers=new Headers(init?.headers);
   if(method==='b2_authorize_account'){
    current=[managed,byos].find(c=>headers.get('Authorization')==='Basic '+Buffer.from(c.keyId+':'+c.applicationKey).toString('base64'))!;
