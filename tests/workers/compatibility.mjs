@@ -386,3 +386,34 @@ try{
   console.log('SYNTHETIC D2 ATTACHMENT PLANNING: 10 checks passed');
  }finally{await runtime.dispose();}
  }
+
+ // Separate CI-only harness uses actual workerd fetch, synthetic scoped keys
+ // and local outbound service. The harness is never packaged for production.
+ {
+ const config={destinationId:'60000000-0000-4000-8000-000000000001',accountId:'fixture-account',bucketId:'fixture-bucket',prefix:'review/',keyId:'fixture-key',applicationKey:'synthetic-not-a-real-key-123'};
+ const auth='https://api.backblazeb2.com/b2api/v4/b2_authorize_account',list='https://api001.backblazeb2.com/b2api/v4/b2_list_buckets';
+ for(const [mode,expected,count] of [['disabled','disabled',0],['enabled-feature','unconfirmed',0],['private','verified',2],['public','unconfirmed',2],['wrong-scope','unconfirmed',1],['redirect','unconfirmed',1],['bucket-redirect','unconfirmed',2]]){
+  const calls=[];
+  const runtime=new Miniflare({
+   modules:true,modulesRoot:process.env.WORKERS_TEST_DIR,scriptPath:resolve(process.env.WORKERS_TEST_DIR,'b2-probe-test.mjs'),compatibilityDate:'2026-07-30',compatibilityFlags:['nodejs_compat','enable_nodejs_http_server_modules'],cf:false,host:'127.0.0.1',
+   bindings:{TALAWORKS_B2_PROBE_REVIEWED:mode==='disabled'?'false':'true',TALAWORKS_B2_PROBE_CONFIG:JSON.stringify(config),...(mode==='enabled-feature'?{TALAWORKS_ATTACHMENT_TRANSFER_ENABLED:'true'}:{})},
+   outboundService:async req=>{
+    calls.push(req.url);
+    if(req.url===auth){
+     assert.equal(req.method,'GET');assert.equal(req.headers.get('authorization'),'Basic '+Buffer.from(config.keyId+':'+config.applicationKey).toString('base64'));
+     if(mode==='redirect')return new Response(null,{status:307,headers:{location:'https://untrusted.invalid/redirect'}});
+     return Response.json({accountId:config.accountId,authorizationToken:'synthetic-provider-token',apiInfo:{storageApi:{apiUrl:'https://api001.backblazeb2.com',downloadUrl:'https://f001.backblazeb2.com',allowed:{buckets:[{id:config.bucketId}],namePrefix:mode==='wrong-scope'?'foreign/':config.prefix+config.destinationId+'/',capabilities:['listBuckets','listFiles','readFiles','writeFiles']}}}});
+    }
+    assert.equal(req.url,list);assert.equal(req.method,'POST');assert.equal(req.headers.get('authorization'),'synthetic-provider-token');assert.deepEqual(await req.json(),{accountId:config.accountId,bucketId:config.bucketId});
+    if(mode==='bucket-redirect')return new Response(null,{status:302,headers:{location:'https://untrusted.invalid/redirect'}});
+    return Response.json({buckets:[{bucketId:config.bucketId,bucketType:mode==='public'?'allPublic':'allPrivate'}]});
+   }
+  });
+  try{
+   const response=await runtime.dispatchFetch('https://ci.invalid/');
+   assert.equal(response.status,200);assert.equal(response.headers.get('cache-control'),'no-store');assert.deepEqual(await response.json(),{status:expected},mode);
+   assert.deepEqual(calls,[auth,list].slice(0,count),mode);
+  }finally{await runtime.dispose();}
+ }
+ console.log('SYNTHETIC B2 PROVIDER COMPATIBILITY: 7 checks passed');
+ }
