@@ -58,7 +58,10 @@ export class EdgeAdmissionFixture extends DurableObject<Env>{
    if(this.env.FIXTURE_PROVIDER_SETTLEMENT!=='true')return this.env.EVIDENCE.getByName(name).verify(c,l);
    // Separate local outbound fixture observes provider/RPC outcomes. Never
    // infer settlement from bridge success or from this Worker clock.
-   const r=await fetch('https://settlement.fixture.invalid/verify',{method:'POST',redirect:'error',headers:{'content-type':'application/json'},body:JSON.stringify({command:c,lease:l})});
+   const binding=this.env.SETTLEMENT as {fetch:(r:Request)=>Promise<Response>}|undefined;
+   if(!binding||typeof binding.fetch!=='function')throw Error('fixture settlement binding unavailable');
+   const r=await binding.fetch(new Request('https://settlement.fixture.invalid/verify',{method:'POST',redirect:'error',headers:{'content-type':'application/json'},body:JSON.stringify({command:c,lease:l})}));
+   console.log('BRIDGE PROOF verifier status',r.status);
    return r.status===200&&(await r.json() as {verified?:boolean}).verified===true;
   });
  }

@@ -29,10 +29,11 @@ const events=[],correlations=new Map(),proofChecks=[];
 const expectedEvents=['tw_attachment_http_reserve','tw_attachment_http_claim','provider_upload','tw_attachment_http_record_stored','provider_readback','tw_attachment_http_commit_verified'];
 const transferPath=f=>'/api/v1/data-submissions/'+f.submissionId+'/attachment-reservations/'+f.reservationId+'/transfer';
 const validLease=l=>l&&Object.keys(l).sort().join(',')==='expiresAt,fence,kind,leaseId,phase,principalId,sessionId'&&l.kind==='write'&&l.phase==='active'&&Number.isSafeInteger(l.fence)&&l.fence>0&&l.expiresAt===300100&&/^[0-9a-f-]{36}$/.test(l.leaseId);
-const outboundService=async req=>{
- const u=new URL(req.url),op=u.pathname.split('/').at(-1),auth=req.headers.get('authorization');
- if(u.origin==='https://settlement.fixture.invalid'){
-  assert.ok(distributed);assert.equal(req.method,'POST');assert.equal(auth,null);
+const proofService=async req=>{
+ try{
+  const u=new URL(req.url),op=u.pathname.split('/').at(-1),auth=req.headers.get('authorization');
+  assert.ok(distributed);assert.equal(u.origin,'https://settlement.fixture.invalid');assert.equal(req.method,'POST');assert.equal(auth,null);
+  console.log('BRIDGE PROOF mock entered',op);
   const a=await req.json(),l=a.lease;
   assert.ok(validLease(l));
   const f=fixtures.find(f=>f.principal===l.principalId&&f.session===l.sessionId);assert.ok(f);
@@ -48,7 +49,11 @@ const outboundService=async req=>{
   assert.deepEqual(f.events,expectedEvents);assert.ok(f.stored&&f.recorded&&f.committed&&!f.providerActive);
   const verified=f!==fixtures[2];c.verified=verified;proofChecks.push({f,verified});
   return Response.json({verified});
- }
+ }catch(e){console.error('BRIDGE PROOF mock assertion failed',e);return Response.json({verified:false},{status:503});}
+};
+const outboundService=async req=>{
+ const u=new URL(req.url),op=u.pathname.split('/').at(-1),auth=req.headers.get('authorization');
+ assert.notEqual(u.origin,'https://settlement.fixture.invalid','proof transport must use private binding');
  events.push(op);
  if(u.origin===origin){
   if(op==='user'||op==='tw_c2_session'){
@@ -99,8 +104,8 @@ const app={...common,scriptPath:resolve(process.env.WORKERS_TEST_DIR,'integrated
 const dir=distributed?mkdtempSync(resolve(tmpdir(),'tw-bridge-admission-')):undefined;
 const classes={ADMISSION:{className:'EdgeAdmissionFixture',useSQLite:true},JOURNAL:{className:'EdgeJournalFixture',useSQLite:true},EVIDENCE:{className:'EdgeEvidenceFixture',useSQLite:true}};
 const runtime=distributed?new Miniflare({cf:false,host:'127.0.0.1',durableObjectsPersist:dir,workers:[
- {...common,name:'authority',scriptPath:resolve(process.env.WORKERS_TEST_DIR,'storage-admission-do-test.mjs'),bindings:{FIXTURE_ROLE:'authority',FIXTURE_PROVIDER_SETTLEMENT:'true'},durableObjects:classes,serviceBindings:{EDGE_A:'bridge-a',EDGE_B:'bridge-b'}},
- ...['bridge-a','bridge-b'].map((name,i)=>({...app,name,bindings:{...app.bindings,FIXTURE_PROVIDER_SETTLEMENT:'true'},durableObjects:{ADMISSION:{...classes.ADMISSION,scriptName:'authority'}},ratelimits:{TALAWORKS_STORAGE_RATE_LIMITER:{namespace_id:String(12380+i),simple:{limit:50,period:60}}}}))
+ {...common,name:'authority',scriptPath:resolve(process.env.WORKERS_TEST_DIR,'storage-admission-do-test.mjs'),bindings:{FIXTURE_ROLE:'authority',FIXTURE_PROVIDER_SETTLEMENT:'true'},durableObjects:classes,serviceBindings:{EDGE_A:'bridge-a',EDGE_B:'bridge-b',SETTLEMENT:proofService}},
+ ...['bridge-a','bridge-b'].map((name,i)=>({...app,name,bindings:{...app.bindings,FIXTURE_PROVIDER_SETTLEMENT:'true'},durableObjects:{ADMISSION:{...classes.ADMISSION,scriptName:'authority'}},serviceBindings:{SETTLEMENT:proofService},ratelimits:{TALAWORKS_STORAGE_RATE_LIMITER:{namespace_id:String(12380+i),simple:{limit:50,period:60}}}}))
 ]}):new Miniflare({...app,cf:false,host:'127.0.0.1'});
 const route=f=>'https://talaworks-api.ceintelly.com/api/v1/data-submissions/'+f.submissionId+'/attachment-reservations';
 const post=(f,url,headers,body,edge='a')=>runtime.dispatchFetch(url,{method:'POST',headers:{authorization:'Bearer '+f.token,origin:'https://app.example.test','cf-connecting-ip':'192.0.2.1',...(distributed?{'x-fixture-edge':edge}:{}),...headers},body});
@@ -128,7 +133,14 @@ try{
    }
    assert.equal(correlations.size,1);assert.equal(events.slice(before).some(op=>op.startsWith('tw_attachment_http_')||op.startsWith('b2_')||op==='token'),false);
    assert.equal(fixtures[1].claimed,false);
-  }finally{release();hold=null;await receipt(fixtures[0],await pending);}
+  }catch(e){
+   console.error('BRIDGE PROOF first contention failed',JSON.stringify({early:early??null,held,correlations:correlations.size,proofChecks:proofChecks.length,events:fixtures[0].events}));
+   release();hold=null;
+   const response=await pending.catch(()=>null);
+   if(response)console.error('BRIDGE PROOF first response',response.status,await response.text());
+   throw e;
+  }finally{release();hold=null;}
+  await receipt(fixtures[0],await pending);
   assert.deepEqual(await control('inspect'),{storage:0,cleanup:0,quarantined:0});
   await receipt(fixtures[1],await upload(fixtures[1],'b'));
   assert.deepEqual(await control('inspect'),{storage:0,cleanup:0,quarantined:0});

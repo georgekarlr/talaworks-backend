@@ -38,11 +38,21 @@ export default {
    if(distributed&&lease){
     // Synthetic correlation ONLY. The outbound test service checks the
     // lease, actor and exact route before it observes provider activity.
-    const r=await fetch('https://settlement.fixture.invalid/start',{method:'POST',redirect:'error',headers:{'content-type':'application/json'},body:JSON.stringify({lease,path:new URL(normalized.url).pathname,method:normalized.method})});
+    const binding=(bindings as Record<string,unknown>).SETTLEMENT as {fetch:(r:Request)=>Promise<Response>}|undefined;
+    console.log('BRIDGE PROOF start entered','binding',typeof binding?.fetch==='function','aborted',normalized.signal.aborted);
+    if(!binding||typeof binding.fetch!=='function'||normalized.signal.aborted)throw Error('fixture correlation unavailable');
+    let r:Response;
+    try{r=await binding.fetch(new Request('https://settlement.fixture.invalid/start',{method:'POST',redirect:'error',headers:{'content-type':'application/json'},body:JSON.stringify({lease,path:new URL(normalized.url).pathname,method:normalized.method})}));}
+    catch{console.log('BRIDGE PROOF start transport failed');throw Error('fixture correlation unavailable');}
+    console.log('BRIDGE PROOF start status',r.status);
     if(r.status!==204||normalized.signal.aborted)throw Error('fixture correlation unavailable');
    }
    const revoke=admission.issue(normalized,actor);
-   try{return await handler.fetch(normalized,bindings,ctx);}finally{revoke();}
+   try{
+    const response=await handler.fetch(normalized,bindings,ctx);
+    if(distributed&&lease)console.log('BRIDGE PROOF application status',response.status);
+    return response;
+   }finally{revoke();}
   }));
  }
 };
