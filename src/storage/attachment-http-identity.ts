@@ -1,3 +1,4 @@
+import {machineJsonRequest} from './machine-json-response.ts';
 import {createLocalJWKSet,jwtVerify,type JWTPayload,type JSONWebKeySet} from 'jose';
 export type MachinePurpose='transfer'|'cleanup';
 const roles={transfer:'tw_attachment_http_transfer',cleanup:'tw_attachment_http_cleanup'} as const;
@@ -11,18 +12,6 @@ export function machineClaimsAccepted(claims:JWTPayload,purpose:MachinePurpose,s
 }
 export type MachineConfig={reviewed:boolean;url:string;publishableKey:string;purpose:MachinePurpose;subject:string};
 export type MachineTokenProvider=()=>Promise<string>;
-// Bounded provider JSON, no response bodies or credentials in errors.
-async function readJson(response:Response,limit:number):Promise<unknown>{
- if(!response.ok||!response.body||response.headers.get('content-type')?.split(';')[0].trim().toLowerCase()!=='application/json'){await response.body?.cancel().catch(()=>{});return fail();}
- const declared=response.headers.get('content-length');
- if(declared!==null&&(!/^(0|[1-9][0-9]*)$/.test(declared)||Number(declared)>limit)){await response.body.cancel().catch(()=>{});return fail();}
- const reader=response.body.getReader(),bytes=new Uint8Array(limit);let size=0;
- try{
-  while(true){const {done,value}=await reader.read();if(done)break;if(value.byteLength>limit-size)return fail();bytes.set(value,size);size+=value.byteLength;}
-  if(declared!==null&&Number(declared)!==size)return fail();
-  return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes.subarray(0,size)));
- }finally{void reader.cancel().catch(()=>{});reader.releaseLock();}
-}
 const multipartCleanupOperations={
  "begin": "tw_attachment_http_multipart_cleanup_begin",
  "absent": "tw_attachment_http_multipart_cleanup_absent",
@@ -93,8 +82,7 @@ export function createMachineTransport(config:MachineConfig,http:typeof fetch=fe
  if(origin.protocol!=='https:'||!(/^[a-z0-9]+\.supabase\.co$/.test(origin.hostname))||origin.username||origin.password||origin.port||origin.pathname!=='/'||origin.search||origin.hash)return fail();
  const issuer=origin.origin+'/auth/v1', {purpose,subject,publishableKey}=config;
  const request=async(path:string,init:RequestInit,limit:number)=>{
-  const response=await http(origin.origin+path,{...init,redirect:'manual',cache:'no-store',signal:AbortSignal.timeout(10000)});
-  return readJson(response,limit);
+  return machineJsonRequest(http,origin.origin+path,init,limit,AbortSignal.timeout(10000));
  };
  async function verifyToken(token:string){
   if(typeof token!=='string'||token.length>8192||!(/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(token)))return fail();
