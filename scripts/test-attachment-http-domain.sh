@@ -70,6 +70,8 @@ run docs/sql/attachment-http-released-output-fixture-candidate.sql
 run docs/sql/attachment-http-output-transfer-fixture-candidate.sql
 run docs/sql/attachment-http-staff-multipart-fixture-candidate.sql
 run tests/sql/attachment-http-staff-multipart-regression.sql
+run docs/sql/attachment-http-cleanup-fixture-candidate.sql
+run tests/sql/attachment-http-cleanup-regression.sql
 run tests/sql/attachment-http-real-domain-setup.sql
 run tests/sql/attachment-http-token-hook-regression.sql
 run tests/sql/attachment-http-lifecycle-regression.sql

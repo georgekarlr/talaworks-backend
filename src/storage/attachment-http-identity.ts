@@ -23,6 +23,13 @@ async function readJson(response:Response,limit:number):Promise<unknown>{
   return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes.subarray(0,size)));
  }finally{void reader.cancel().catch(()=>{});reader.releaseLock();}
 }
+const cleanupOperations={
+ applicantTarget:'tw_attachment_http_cleanup_applicant_target',
+ applicantFinish:'tw_attachment_http_cleanup_applicant_finish',
+ outputTarget:'tw_attachment_http_cleanup_output_target',
+ outputFinish:'tw_attachment_http_cleanup_output_finish',
+} as const;
+export type CleanupHttpOperation=keyof typeof cleanupOperations;
 const transferOperations={
  reserve:'tw_attachment_http_reserve',
  claim:'tw_attachment_http_claim',
@@ -106,6 +113,10 @@ export function createAttachmentMachineClient(config:MachineConfig,tokenProvider
  return {
   async probe():Promise<boolean>{try{return await rpc(probes[purpose],{})===true;}catch{return false;}},
   // Deliberately not an arbitrary path proxy. Cleanup cannot call transfer RPCs.
+  async cleanup(operation:CleanupHttpOperation,args:Record<string,unknown>):Promise<unknown>{
+   if(purpose!=='cleanup'||!Object.hasOwn(cleanupOperations,operation))return fail();
+   return rpc(cleanupOperations[operation],args);
+  },
   async outputTransfer(operation:OutputTransferHttpOperation,args:Record<string,unknown>):Promise<unknown>{
    if(purpose!=='transfer'||!Object.hasOwn(outputTransferOperations,operation))return fail();
    return rpc(outputTransferOperations[operation],args);

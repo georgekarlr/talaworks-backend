@@ -62,6 +62,7 @@ test('signed machine claims allow only exact purpose RPCs and never send credent
  assert.equal(await client.releasedOutput('page',{}),true);
  assert.equal(await client.releasedOutput('target',{}),true);
  await assert.rejects(client.releasedOutput('arbitrary' as never,{}));
+ for(const op of ['applicantTarget','applicantFinish','outputTarget','outputFinish'] as const)await assert.rejects(client.cleanup(op,{}));
  assert.equal(calls.length,32);
  for(const patch of [{role:'authenticated'},{role:'tw_attachment_http_cleanup'},{sub:session},{exp:now+301}]){
   token=await mint(patch);calls.length=0;assert.equal(await client.probe(),false);assert.deepEqual(calls,['/auth/v1/.well-known/jwks.json']);
