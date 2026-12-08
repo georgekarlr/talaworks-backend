@@ -26,3 +26,13 @@ test('organization discovery matches the independent Worker review gate',()=>{
  for(const value of [undefined,false,'false','TRUE',''])assert.equal(readWorkerApiConfig({...fixture,TALAWORKS_WORKER_ORGANIZATION_REVIEWED:value})?.organizationRoutesReviewed,false);
  assert.equal(readWorkerApiConfig({...fixture,TALAWORKS_WORKER_ORGANIZATION_REVIEWED:'true'})?.organizationRoutesReviewed,true);
 });
+
+test('C3 runtime flags require reviewed organization, directory and intake in order',()=>{
+ const group={TALAWORKS_WORKER_GROUP_DIRECTORY_REVIEWED:'true',TALAWORKS_WORKER_GROUP_INTAKE_REVIEWED:'true'};
+ assert.equal(readWorkerApiConfig({...fixture,...group})?.groupDirectoryEnabled,false);
+ assert.equal(readWorkerApiConfig({...fixture,...group})?.groupIntakeSettingsEnabled,false);
+ const dir={...fixture,TALAWORKS_WORKER_ORGANIZATION_REVIEWED:'true',TALAWORKS_WORKER_GROUP_DIRECTORY_REVIEWED:'true'};
+ assert.equal(readWorkerApiConfig(dir)?.groupDirectoryEnabled,true);
+ assert.equal(readWorkerApiConfig(dir)?.groupIntakeSettingsEnabled,false);
+ assert.equal(readWorkerApiConfig({...dir,...group})?.groupIntakeSettingsEnabled,true);
+});
