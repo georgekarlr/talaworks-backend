@@ -16,7 +16,7 @@ function fakeProvider(options:{publicBucket?:boolean;wrongGeneration?:boolean;qu
  let writes=0;const calls:string[]=[];
  const http:typeof fetch=async(input,init)=>{
   const u=new URL(String(input));calls.push(u.pathname);
-  assert.equal(init?.redirect,'error');assert.equal(init?.cache,'no-store');
+  assert.equal(init?.redirect,'manual');assert.equal(init?.cache,'no-store');
   if(u.pathname.endsWith('/b2_authorize_account'))return Response.json({accountId:'account',authorizationToken:'account-token',apiInfo:{storageApi:{apiUrl:'https://api001.backblazeb2.com',downloadUrl:'https://f001.backblazeb2.com',allowed:{buckets:[{id:'bucket123'}],namePrefix:'fixture/'+destinationId+'/',capabilities:['readFiles','writeFiles','listBuckets',...(options.overbroad?['deleteFiles']:[])]}}}});
   if(u.pathname.endsWith('/b2_list_buckets'))return Response.json({buckets:[{bucketId:'bucket123',bucketType:options.publicBucket?'allPublic':'allPrivate'}]});
   if(u.pathname.endsWith('/b2_get_upload_url'))return Response.json({bucketId:'bucket123',authorizationToken:'upload-token',uploadUrl:options.unsafeUrl?'https://example.invalid/b2api/v4/b2_upload_file/bucket123/token':options.queryForm?'https://pod-001.backblaze.com/b2api/v4/b2_upload_file?bucket=bucket123&cvt=token':'https://pod-001.backblaze.com/b2api/v4/b2_upload_file/bucket123/token'});
