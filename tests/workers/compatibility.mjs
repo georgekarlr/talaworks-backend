@@ -223,3 +223,24 @@ try{
   console.log('SYNTHETIC ORGANIZATION HTTP: 17 checks passed');
  }finally{await orgHttp.dispose();}
  }
+
+ // Capability discovery through the public adapter must reflect independent
+ // feature review, not merely the presence of the backend RPC implementation.
+ for(const orgOn of [false,true]){
+  const capabilityRuntime=new Miniflare({
+   modules:true,modulesRoot:process.env.WORKERS_TEST_DIR,scriptPath:resolve(process.env.WORKERS_TEST_DIR,'worker.mjs'),compatibilityDate:'2026-07-30',compatibilityFlags:['nodejs_compat','enable_nodejs_http_server_modules'],cf:false,host:'127.0.0.1',
+   bindings:{...bindings,TALAWORKS_WORKER_PUBLIC_API_REVIEWED:'true',TALAWORKS_WORKER_ORGANIZATION_REVIEWED:String(orgOn)},
+   outboundService:async req=>{
+    assert.equal(new URL(req.url).pathname,'/auth/v1/user');
+    assert.equal(req.headers.get('authorization'),'Bearer '+accessToken);
+    return Response.json({id:principalId,email,email_confirmed_at:'2026-01-01T00:00:00Z',is_anonymous:false});
+   }
+  });
+  try{
+   const res=await capabilityRuntime.dispatchFetch('https://talaworks-api.ceintelly.com/api/v1/capabilities',{headers:{authorization:'Bearer '+accessToken,origin:'https://app.example.test'}});
+   assert.equal(res.status,200);assert.equal(res.headers.get('cache-control'),'no-store');
+   const {capabilities:c}=await res.json();assert.equal(c.acceptedInvitationFlow,orgOn);
+   for(const key of ['organizationProfileEditing','organizationOwnershipTransfer','organizationMultiGroupAssignment','groupInvitationAcceptance','groupDirectory'])assert.equal(c[key],false);
+  }finally{await capabilityRuntime.dispose();}
+ }
+ console.log('ORGANIZATION CAPABILITY DISCOVERY: 2 checks passed');
