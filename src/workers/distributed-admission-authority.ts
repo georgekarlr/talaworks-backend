@@ -40,20 +40,25 @@ const isSettlement=(c:AdmissionCommand)=>c.type==='settled'||c.type==='reconcile
 // must establish canonical outcome AND no continuing execution for this exact
 // lease/fence. A successful HTTP response or expired clock is not evidence.
 // No concrete production verifier or endpoint is provided in this slice.
-export type SettlementVerifier=(command:Readonly<SettlementCommand>)=>Promise<boolean>;
+export type SettlementVerifier=(command:Readonly<SettlementCommand>,lease:AdmissionLease)=>Promise<boolean>;
 export function createAdmissionAuthority(input:Identity,store:AdmissionPersistence,clock:()=>number,verifySettlement:SettlementVerifier){
  const i=identity(input);
  if(typeof store?.transaction!=='function'||typeof clock!=='function'||typeof verifySettlement!=='function')return unavailable();
- async function execute(command:AdmissionCommand):Promise<Result>{
+ async function execute(command:AdmissionCommand,expected?:AdmissionLease):Promise<Result>{
   try{
    // Pin the exact command before awaiting trusted evidence or storage.
    const c=Object.freeze({...command}) as AdmissionCommand;
-   if(isSettlement(c)&&await verifySettlement(c as SettlementCommand)!==true)return unavailable();
+   if(isSettlement(c)&&!expected)return unavailable();
    let candidate:Result|undefined,calls=0,complete=false;
    await store.transaction(tx=>{
     if(++calls!==1||complete)return unavailable();
     const r=decode(tx.read(),i),now=clock();
+    if(expected){
+     const actual=r.state.leases.find(l=>l.leaseId===expected.leaseId);
+     if(!actual||Object.keys(expected).some(k=>actual[k as keyof AdmissionLease]!==expected[k as keyof AdmissionLease]))return unavailable();
+    }
     const next=transitionAdmission(r.state,c,now);
+    if(expected&&next.code!=='released')return unavailable();
     tx.write(encode({version:1,authorityId:i.authorityId,revision:r.revision+1,state:next.state}));
     candidate=next;
    });
@@ -72,7 +77,18 @@ export function createAdmissionAuthority(input:Identity,store:AdmissionPersisten
   },
   async settle(command:SettlementCommand){
    if(!command||!isSettlement(command))return unavailable();
-   const r=await execute(command);return Object.freeze({code:r.code});
+   // Validate the exact lease and phase first, then perform independent
+   // settlement proof outside the transaction. Compare the pinned lease again
+   // atomically before release; concurrent renew/quarantine invalidates proof.
+   try{
+    const c=Object.freeze({...command}) as SettlementCommand;
+    const checked=await execute({type:'inspect'});
+    const proposal=transitionAdmission(checked.state,c,checked.state.clock);
+    if(proposal.code!=='released')return Object.freeze({code:proposal.code});
+    const lease=checked.state.leases.find(l=>l.leaseId===c.leaseId);
+    if(!lease||await verifySettlement(c,lease)!==true)return unavailable();
+    const r=await execute(c,lease);return Object.freeze({code:r.code});
+   }catch{return unavailable();}
   },
   // Operator-only inspection: do not expose identifiers in public discovery.
   async inspect(){

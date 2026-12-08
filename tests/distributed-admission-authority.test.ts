@@ -15,23 +15,24 @@ function fixture(t:TestContext){
  const open=()=>{const db=new DatabaseSync(path);db.exec('PRAGMA busy_timeout=2000; PRAGMA synchronous=FULL;');return db;};
  const initial=open();initial.exec('PRAGMA journal_mode=WAL; CREATE TABLE admission (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL);');
  initial.prepare('INSERT INTO admission VALUES (1, ?)').run(initialAdmissionRecord(config,100));initial.close();
- const connections=new Set<DatabaseSync>();let now=100,verified=false,checks=0;
+ const connections=new Set<DatabaseSync>();let now=100,verified=false,checks=0,proofHook:undefined|(()=>Promise<void>);
  function connect(){
-  const db=open();connections.add(db);let fault:'before'|'after'|null=null;
+  const db=open();connections.add(db);let fault:'before'|'after'|null=null,skip=0;
   const store:AdmissionPersistence={async transaction(work){
    db.exec('BEGIN IMMEDIATE');let committed=false;
+   const inject=skip===0?fault:null;if(skip>0)skip--;
    try{
     work({read:()=>db.prepare('SELECT value FROM admission WHERE id=1').get()?.value,write:(raw)=>{const result=db.prepare('UPDATE admission SET value=? WHERE id=1').run(raw);assert.equal(result.changes,1);}});
-    if(fault==='before'){fault=null;throw Error('synthetic pre-commit failure');}
+    if(inject==='before'){fault=null;throw Error('synthetic pre-commit failure');}
     db.exec('COMMIT');committed=true;
-    if(fault==='after'){fault=null;throw Error('synthetic lost acknowledgment');}
+    if(inject==='after'){fault=null;throw Error('synthetic lost acknowledgment');}
    }finally{if(!committed)db.exec('ROLLBACK');}
   }};
-  const authority=createAdmissionAuthority(config,store,()=>now,async()=>{checks++;return verified;});
-  return {authority,store,db,fault:(value:'before'|'after')=>{fault=value;},close(){if(connections.delete(db))db.close();}};
+  const authority=createAdmissionAuthority(config,store,()=>now,async()=>{checks++;await proofHook?.();return verified;});
+  return {authority,store,db,fault:(value:'before'|'after',after=0)=>{fault=value;skip=after;},close(){if(connections.delete(db))db.close();}};
  }
  t.after(()=>{for(const db of connections)db.close();rmSync(dir,{recursive:true,force:true});});
- return {connect,time:(n:number)=>{now=n;},proof:(v:boolean)=>{verified=v;},checks:()=>checks};
+ return {connect,time:(n:number)=>{now=n;},proof:(v:boolean)=>{verified=v;},checks:()=>checks,holdProof:(hook:()=>Promise<void>)=>{proofHook=hook;}};
 }
 test('independent connections share one transactional capacity and cleanup lane',async t=>{
  const f=fixture(t),a=f.connect(),b=f.connect();
@@ -59,7 +60,7 @@ test('lost begin and release acknowledgments preserve fencing; settlement needs 
  assert.equal((await b.authority.apply(ref('release_unused',lease))).code,'invalid_phase');
  await assert.rejects(b.authority.apply(ref('settled',lease)));
  await assert.rejects(b.authority.settle(ref('settled',lease)));assert.equal(f.checks(),1);
- f.proof(true);b.fault('after');await assert.rejects(b.authority.settle(ref('settled',lease)));b.close();
+ f.proof(true);b.fault('after',1);await assert.rejects(b.authority.settle(ref('settled',lease)));b.close();
  const c=f.connect(),next=(await c.authority.apply(acquire(1))).lease!;assert.ok(next.fence>lease.fence);
  assert.equal((await c.authority.settle(ref('settled',lease))).code,'conflict');
  assert.equal((await c.authority.apply(ref('release_unused',next))).code,'released');
@@ -92,4 +93,16 @@ test('transaction port cannot return a grant without an executed committed callb
  let raw=initialAdmissionRecord(config,100);
  const duplicated=createAdmissionAuthority(config,{async transaction(work){const tx:AdmissionTransaction={read:()=>raw,write:v=>{raw=v;}};work(tx);work(tx);}},()=>100,async()=>false);
  await assert.rejects(duplicated.apply(acquire(1)));
+});
+
+test('settlement proof cannot release a lease changed while evidence was pending',async t=>{
+ const f=fixture(t),a=f.connect(),b=f.connect(),l=(await a.authority.apply(acquire(1))).lease!;
+ assert.equal((await a.authority.apply(ref('begin',l))).code,'begun');f.proof(true);
+ let enter!:()=>void,release!:()=>void;const entered=new Promise<void>(r=>{enter=r;}),hold=new Promise<void>(r=>{release=r;});
+ f.holdProof(async()=>{enter();await hold;});
+ const pending=a.authority.settle(ref('settled',l));await entered;
+ try{f.time(200);assert.equal((await b.authority.apply(ref('renew',l))).code,'renewed');}finally{release();}
+ await assert.rejects(pending,/ADMISSION_AUTHORITY_UNAVAILABLE/);
+ assert.deepEqual(await b.authority.inspect(),{storage:1,cleanup:0,quarantined:0});
+ assert.equal((await a.authority.settle(ref('settled',l))).code,'released');
 });
