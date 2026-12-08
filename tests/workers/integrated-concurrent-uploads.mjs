@@ -5,6 +5,7 @@ import {createHash} from 'node:crypto';
 import {generateKeyPair,exportJWK,SignJWT} from 'jose';
 import {resolve} from 'node:path';
 import {createRequire} from 'node:module';
+import {startWorkerdSample} from './workerd-process-sample.mjs';
 const require=createRequire(process.env.WORKERS_TEST_DIR+'/package.json');
 const {Miniflare}=require('miniflare');
 const uid=n=>'10000000-0000-4000-8000-'+String(n).padStart(12,'0');
@@ -71,8 +72,10 @@ const route=f=>'https://talaworks-api.ceintelly.com/api/v1/data-submissions/'+f.
 const post=(f,url,headers,body)=>runtime.dispatchFetch(url,{method:'POST',headers:{authorization:'Bearer '+f.token,origin:'https://app.example.test','cf-connecting-ip':'192.0.2.1',...headers},body});
 const upload=f=>post(f,route(f)+'/'+f.reservationId+'/transfer',{'content-type':'application/octet-stream','content-length':String(size),'x-talaworks-draft-revision':'1'},f.bytes);
 const receipt=async(f,r)=>{if(r.status!==200)assert.fail('upload status '+r.status+': '+await r.text());assert.deepEqual(await r.json(),f.receipt);};
+let stopSample=()=>{};
 try{
  for(const f of fixtures){const r=await post(f,route(f),{'content-type':'application/json'},JSON.stringify({expectedRevision:1,slotId,idempotencyKey:f.key,bytes:size,mime,sha256:f.sha256}));assert.equal(r.status,201,await r.clone().text());assert.equal((await r.json()).reservationId,f.reservationId);}
+ stopSample=startWorkerdSample();
  const start=performance.now(),pending=[upload(fixtures[0]),upload(fixtures[1])];
  try{
   const until=Date.now()+8000;while(held<2&&Date.now()<until)await new Promise(r=>setTimeout(r,10));
@@ -85,4 +88,4 @@ try{
  await receipt(fixtures[2],await upload(fixtures[2]));
  for(const f of fixtures){assert.ok(f.committed);assert.deepEqual(f.events,['tw_attachment_http_reserve','tw_attachment_http_claim','provider_upload','tw_attachment_http_record_stored','provider_readback','tw_attachment_http_commit_verified']);}
  console.log('CONCURRENT MAXIMUM UPLOADS: 2 admitted, duplicate and third denied before claim/provider, third committed after reuse; '+Math.round(performance.now()-start)+' ms synthetic elapsed');
-}finally{release();await runtime.dispose();}
+}finally{stopSample();release();await runtime.dispose();}

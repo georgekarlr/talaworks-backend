@@ -54,7 +54,7 @@ export function composeHttpStorageApi(config:OnlineConfig,runtime:Runtime){
  }
  async function download(verify:Verify,submissionId:string,attachmentId:string,res:ServerResponse,output:boolean){
   return admit(verify,async scope=>{
-   const controller=new AbortController(),timer=setTimeout(()=>{controller.abort();if(res.headersSent&&!res.writableFinished)res.destroy();},30000);
+   const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),30000);
    const closed=()=>{if(!res.writableFinished)controller.abort();};
    res.once('close',closed);
    try{
@@ -63,14 +63,9 @@ export function composeHttpStorageApi(config:OnlineConfig,runtime:Runtime){
     res.writeHead(200,{'Content-Type':'application/octet-stream','Content-Length':String(result.bytes.length),'X-TalaWorks-Verified-Length':String(result.bytes.length),'Content-Disposition':'attachment','Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'; sandbox"});
     // Hold admission until the buffered bytes are handed to the response.
     await new Promise<void>((resolve,reject)=>{
-     const clear=()=>{res.off('close',close);res.off('finish',finish);res.off('error',close);controller.signal.removeEventListener('abort',abort);};
-     const close=()=>{clear();reject(Error());};
-     const finish=()=>{clear();resolve();};
-     const abort=()=>{clear();res.destroy();reject(Error());};
-     res.once('close',close);res.once('finish',finish);res.once('error',close);
-     controller.signal.addEventListener('abort',abort,{once:true});
-     if(controller.signal.aborted||res.destroyed)return abort();
-     try{res.end(result.bytes);}catch{close();}
+     const close=()=>{res.off('finish',finish);reject(Error());};
+     const finish=()=>{res.off('close',close);resolve();};
+     res.once('close',close);res.once('finish',finish);res.end(result.bytes);
     });
    }catch{if(res.headersSent){res.destroy();return;}throw new ApiError(403,'ATTACHMENT_READ_UNAVAILABLE');}
    finally{clearTimeout(timer);res.off('close',closed);}
