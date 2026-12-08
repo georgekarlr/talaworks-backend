@@ -7,9 +7,12 @@ import {API_ORIGIN} from './direct-api-policy.ts';
 import {ApiError} from '../http/gateway.ts';
 import {MAX_STAGED_BYTES} from '../storage/staged-object-verifier.ts';
 import {collectStorageResponse,MAX_STORAGE_JSON_RESPONSE} from './storage-response.ts';
+import {AdmissionBusy} from './admission-lifecycle.ts';
+import type {StorageEdgeAdmission} from './storage-edge-admission.ts';
+import type {AdmissionLease} from './distributed-storage-admission.ts';
 import type {VerifiedActor} from '../storage/transfer-repository.ts';
 type Capabilities=StorageCapabilities;
-type Dispatch=(request:Request,actor:VerifiedActor)=>Promise<Response>;
+type Dispatch=(request:Request,actor:VerifiedActor,lease?:Readonly<AdmissionLease>)=>Promise<Response>;
 type Verify=(token:string)=>Promise<VerifiedActor>;
 type Env=Record<string,unknown>;
 const uuid=(x:unknown):x is string=>typeof x==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(x);
@@ -41,7 +44,8 @@ async function fixedDownload(response:Response,out:Headers,signal:AbortSignal){
  out.set('content-length',raw);out.set('cache-control','private, no-store');
  return new Response(bytes,{status:200,headers:out});
 }
-export function createStorageEdgeDispatcher(frontend:string,capabilities:Capabilities,verify:Verify,dispatch:Dispatch){
+export function createStorageEdgeDispatcher(frontend:string,capabilities:Capabilities,verify:Verify,dispatch:Dispatch,distributed?:StorageEdgeAdmission){
+ if(distributed!==undefined&&typeof distributed?.run!=='function')throw Error('STORAGE_EDGE_UNAVAILABLE');
  if(new URL(frontend).origin!==frontend||!frontend.startsWith('https://'))throw Error('STORAGE_EDGE_UNAVAILABLE');
  const caps=Object.freeze({...capabilities});
  let active=0,inFlight=0;const actors=new Set<string>();
@@ -75,30 +79,41 @@ export function createStorageEdgeDispatcher(frontend:string,capabilities:Capabil
    if(!uuid(actor?.principalId)||!uuid(actor?.sessionId))return error(403,'ACCESS_DENIED');
    // Local guard covers binary uploads, download and multipart operations.
    // Distributed/response-stream lifetime admission is still a rollout blocker.
-   if(plan.kind==='binary'||plan.kind==='empty'||u.pathname.endsWith('/download')){
+   if(r.admission!=='local'){
     if(active>=2||actors.has(actor.principalId))return error(429,'TRY_AGAIN_LATER');
     actorId=actor.principalId;active++;actors.add(actorId);
    }
-   const normalized=await normalizeStorageRequest(request,plan);
-   const response=await dispatchRequest(normalized,Object.freeze({...actor}));
-   if(response.status>=300&&response.status<400){void response.body?.cancel().catch(()=>{});return unavailable();}
-   // Dispatch is the trusted existing app, not a generic upstream proxy.
-   const out=new Headers(h);
-   for(const name of ['content-type','content-length','content-disposition','content-security-policy']){
-    const v=response.headers.get(name);if(v!==null)out.set(name,v);
+   const pinned=Object.freeze({principalId:actor.principalId,sessionId:actor.sessionId});
+   const work=async(lease?:Readonly<AdmissionLease>,operationSignal?:AbortSignal):Promise<Response>=>{
+    const normalized=await normalizeStorageRequest(request,plan,undefined,operationSignal);
+    if(operationSignal?.aborted)throw Error('ADMISSION_EDGE_UNAVAILABLE');
+    const response=await dispatchRequest(normalized,pinned,lease);
+    if(response.status>=300&&response.status<400){void response.body?.cancel().catch(()=>{});return unavailable();}
+    // Dispatch is the trusted existing app, not a generic upstream proxy.
+    const out=new Headers(h);
+    for(const name of ['content-type','content-length','content-disposition','content-security-policy']){
+     const v=response.headers.get(name);if(v!==null)out.set(name,v);
+    }
+    const deadline=AbortSignal.any([request.signal,AbortSignal.timeout(30000),...(operationSignal?[operationSignal]:[])]);
+    if(u.pathname.endsWith('/download')&&response.status===200)return await fixedDownload(response,out,deadline);
+    // Only bounded application JSON leaves this internal bridge. Do not
+    // release the local slot while an unread response body is outstanding.
+    const type=response.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
+    if(type!=='application/json'||response.headers.has('content-encoding')){void response.body?.cancel().catch(()=>{});return unavailable();}
+    const length=response.headers.get('content-length');
+    if(length!==null&&(!/^(0|[1-9][0-9]{0,8})$/.test(length)||Number(length)>MAX_STORAGE_JSON_RESPONSE)){void response.body?.cancel().catch(()=>{});return unavailable();}
+    const bytes=await collectStorageResponse(response,MAX_STORAGE_JSON_RESPONSE,length===null?null:Number(length),deadline);
+    out.delete('content-disposition');out.delete('content-security-policy');out.set('content-length',String(bytes.length));
+    return new Response(bytes,{status:response.status,headers:out});
+   };
+   if(distributed&&r.admission!=='local'){
+    // Hold local and distributed admission before normalization and until
+    // bounded response collection AND independent settlement complete.
+    return await distributed.run(r.admission,pinned,()=>verify(auth.slice(7)),request.signal,work);
    }
-   const deadline=AbortSignal.any([request.signal,AbortSignal.timeout(30000)]);
-   if(u.pathname.endsWith('/download')&&response.status===200)return await fixedDownload(response,out,deadline);
-   // Only bounded application JSON leaves this internal bridge. Do not
-   // release the local slot while an unread response body is outstanding.
-   const type=response.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
-   if(type!=='application/json'||response.headers.has('content-encoding')){void response.body?.cancel().catch(()=>{});return unavailable();}
-   const length=response.headers.get('content-length');
-   if(length!==null&&(!/^(0|[1-9][0-9]{0,8})$/.test(length)||Number(length)>MAX_STORAGE_JSON_RESPONSE)){void response.body?.cancel().catch(()=>{});return unavailable();}
-   const bytes=await collectStorageResponse(response,MAX_STORAGE_JSON_RESPONSE,length===null?null:Number(length),deadline);
-   out.delete('content-disposition');out.delete('content-security-policy');out.set('content-length',String(bytes.length));
-   return new Response(bytes,{status:response.status,headers:out});
+   return await work();
   }catch(e){
+   if(e instanceof AdmissionBusy)return error(429,'TRY_AGAIN_LATER');
    if(e instanceof ApiError&&[400,401,403,405,409,413,415,429,503].includes(e.status))return error(e.status,e.code);
    return unavailable();
   }finally{if(actorId){actors.delete(actorId);active--;}if(admitted)inFlight--;}

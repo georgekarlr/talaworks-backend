@@ -99,10 +99,12 @@ async function collect(request:Request,plan:BodyPlan,deadline:AbortSignal){
   reader.releaseLock();
  }
 }
-export async function normalizeStorageRequest(request:Request,plan:BodyPlan,deadline=AbortSignal.timeout(45000)){
- if(plan.kind==='none')return new Request(request.url,{method:'GET',headers:plan.headers,redirect:'manual'});
- const bytes=await collect(request,plan,deadline);
+export async function normalizeStorageRequest(request:Request,plan:BodyPlan,deadline=AbortSignal.timeout(45000),operationSignal?:AbortSignal){
+ if(operationSignal?.aborted)return bad();
+ const signal=operationSignal?{signal:operationSignal}:{};
+ if(plan.kind==='none')return new Request(request.url,{method:'GET',headers:plan.headers,redirect:'manual',...signal});
+ const bytes=await collect(request,plan,operationSignal?AbortSignal.any([deadline,operationSignal]):deadline);
  plan.headers.set('content-length',String(bytes.length));
  // Use a fixed-size body, not a forwarded stream or a claimed framing header.
- return new Request(request.url,{method:'POST',headers:plan.headers,body:bytes,redirect:'manual'});
+ return new Request(request.url,{method:'POST',headers:plan.headers,body:bytes,redirect:'manual',...signal});
 }
