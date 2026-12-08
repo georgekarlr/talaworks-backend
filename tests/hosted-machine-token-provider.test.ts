@@ -43,7 +43,8 @@ test('invalid issuance and transport failures block the scope without retry or l
   await assert.rejects(provider(),{message:'ATTACHMENT_HTTP_IDENTITY_UNAVAILABLE'});
   const n=f.calls.length;await assert.rejects(provider(),{message:'ATTACHMENT_HTTP_IDENTITY_UNAVAILABLE'});assert.equal(f.calls.length,n);
  }
- for(const patch of [{role:'authenticated'},{role:'tw_attachment_http_cleanup'},{sub:session},{exp:Math.floor(Date.now()/1000)+301},{is_anonymous:true}]){
+ const issued=Math.floor(Date.now()/1000);
+ for(const patch of [{role:'authenticated'},{role:'tw_attachment_http_cleanup'},{sub:session},{iat:issued,exp:issued+301},{is_anonymous:true}]){
   const f=await fixture();f.patch(patch);const provider=createHostedMachineTokenProvider(config,f.http);await assert.rejects(provider(),{message:'ATTACHMENT_HTTP_IDENTITY_UNAVAILABLE'});
  }
 });
