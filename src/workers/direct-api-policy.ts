@@ -1,6 +1,7 @@
 // Direct production API policy; no generic proxy, no secret in a URL.
 import {normalizeIdentityPost} from './json-request.ts';
 import {organizationMethods} from './organization-routes.ts';
+import {groupRoute,groupReview} from './group-routes.ts';
 import {readinessFailureStages} from './native-identity-probe.ts';
 export const API_ORIGIN='https://talaworks-api.ceintelly.com';
 const routes=new Map([
@@ -101,13 +102,16 @@ export async function dispatchDirectApi(request:Request,env:Bindings,frontend:st
   const organization=organizationMethods(path);
   const orgOn=env.TALAWORKS_WORKER_ORGANIZATION_REVIEWED==='true';
   if(organization&&!orgOn)return unavailable();
+  const group=groupRoute(path),groups=groupReview(env);
+  if(group&&!groups[group.feature])return unavailable();
+  const scoped=organization??group?.methods;
   // CLI-only acceptance: exact identity/approved organization routes, bounded expiry,
   // proof on every request, no browser origin or CORS preflight.
   if(acceptanceOn){
-   if((!acceptanceRoutes.has(path)&&!(organization&&orgOn))||origin!==null||request.method==='OPTIONS'||!acceptanceWindow(env.TALAWORKS_WORKER_ACCEPTANCE_UNTIL)||!await proofMatches(request.headers.get('x-talaworks-operator-proof'),env.TALAWORKS_API_PROBE_SECRET))return unavailable();
+   if((!acceptanceRoutes.has(path)&&!scoped)||origin!==null||request.method==='OPTIONS'||!acceptanceWindow(env.TALAWORKS_WORKER_ACCEPTANCE_UNTIL)||!await proofMatches(request.headers.get('x-talaworks-operator-proof'),env.TALAWORKS_API_PROBE_SECRET))return unavailable();
   }
   const identityMethod=routes.get(path);
-  const methods=organization??(identityMethod?[identityMethod]:undefined);
+  const methods=scoped??(identityMethod?[identityMethod]:undefined);
   if(!methods)return unavailable();
   if(request.method==='OPTIONS'){
    if(origin!==frontend||!methods.includes(request.headers.get('access-control-request-method')??''))return error(request,frontend,403,'ACCESS_DENIED');
@@ -118,8 +122,8 @@ export async function dispatchDirectApi(request:Request,env:Bindings,frontend:st
   }
   const method=request.method;
   if(!methods.includes(method))return error(request,frontend,405,'METHOD_NOT_ALLOWED');
-  if(acceptanceOn||organization||credentialRoutes.has(path)){
-   const allowed=await limit(request,env,acceptanceOn?'acceptance':organization?'organization':'auth');
+  if(acceptanceOn||scoped||credentialRoutes.has(path)){
+   const allowed=await limit(request,env,acceptanceOn?'acceptance':group?'group':organization?'organization':'auth');
    if(allowed!=='allowed')return allowed==='limited'?error(request,frontend,429,'RATE_LIMITED'):unavailable();
   }
   if(method==='POST'){
@@ -127,7 +131,7 @@ export async function dispatchDirectApi(request:Request,env:Bindings,frontend:st
    if('status' in normalized)return error(request,frontend,normalized.status,normalized.code);
    return await dispatch(normalized.request);
   }
-  if(acceptanceOn||organization){
+  if(acceptanceOn||scoped){
    // Bodyless GET/DELETE requests never forward proof or arbitrary headers.
    if(request.body||request.headers.has('transfer-encoding')||request.headers.get('content-length')&&request.headers.get('content-length')!=='0')return error(request,frontend,400,'INVALID_REQUEST');
    const clean=new Headers();
