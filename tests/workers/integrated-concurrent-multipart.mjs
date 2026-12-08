@@ -1,0 +1,145 @@
+// Actual integrated Worker, local synthetic providers only. Three disjoint
+// actor/session/attachment scopes. Hold first-part provider acknowledgments
+// after verifying bytes, then prove edge rejection and capacity reuse.
+import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import {generateKeyPair,exportJWK,SignJWT} from 'jose';
+import {resolve} from 'node:path';
+import {createRequire} from 'node:module';
+import {startWorkerdSample} from './workerd-process-sample.mjs';
+const require=createRequire(process.env.WORKERS_TEST_DIR+'/package.json'),{Miniflare}=require('miniflare');
+const uid=n=>'10000000-0000-4000-8000-'+String(n).padStart(12,'0');
+const origin='https://example.supabase.co',subject=uid(1),machineSession=uid(2),destinationId=uid(3),slotId=uid(4),size=10*1024*1024,partBytes=8*1024*1024,mime='text/plain';
+const store={destinationId,accountId:'fixture-account',bucketId:'fixture-bucket',prefix:'review/',keyId:'fixture-transfer-key',applicationKey:'synthetic-transfer-secret-123'};
+const fingerprint=createHash('sha256').update(JSON.stringify(['b2-native-v4-managed',destinationId,store.accountId,store.bucketId,store.prefix+destinationId+'/'])).digest('hex');
+const mode='talaworks_managed',manifest=[{destinationId,mode,fingerprint}],g={bytes:size,partBytes,partCount:2};
+const cfg={review:{enabled:true,reviewed:true,fileLifecycle:true,multipart:true},machine:{reviewed:true,issuanceReviewed:true,url:origin,publishableKey:'sb_publishable_fixture',purpose:'transfer',subject,email:'transfer@example.invalid',password:'x'.repeat(40)},managed:[store]};
+const flags=Object.fromEntries(['API','PUBLIC_API','STORAGE_ROUTES','ORGANIZATION','GROUP_DIRECTORY','GROUP_INTAKE','DATA_INTAKE','DATA_PROCESSING','ATTACHMENT_PLANNING'].map(x=>['TALAWORKS_WORKER_'+x+'_REVIEWED','true']));
+const {privateKey,publicKey}=await generateKeyPair('ES256'),jwk={...await exportJWK(publicKey),kid:'fixture',alg:'ES256'};
+const fixtures=Array.from({length:3},(_,n)=>{
+ const i=100+n*20,bytes=Buffer.alloc(size,65+n),sha256=createHash('sha256').update(bytes).digest('hex');
+ const f={token:'fixture-multipart-actor-'+n+'-000000000000',principal:uid(i),actorSession:uid(i+1),submissionId:uid(i+2),reservationId:uid(i+3),attachmentId:uid(i+4),objectId:uid(i+5),transferAttemptId:uid(i+6),sessionId:uid(i+7),attempts:[uid(i+8),uid(i+9)],providerId:'fixture-multipart-'+n,bytes,sha256,expiresAt:Date.now()+300000,events:[],parts:new Map(),state:'start_pending',provider:'absent',started:false,confirmed:0,pending:null,finished:false,committed:false};
+ f.name=store.prefix+destinationId+'/'+f.objectId;
+ f.target={...g,sessionId:f.sessionId,objectId:f.objectId,destinationId,sha256,expiresAt:f.expiresAt};
+ f.intents=[0,1].map(index=>{const offset=index*partBytes,b=bytes.subarray(offset,Math.min(offset+partBytes,size));return {partNumber:index+1,offset,bytes:b.length,sha1:createHash('sha1').update(b).digest('hex'),sha256:createHash('sha256').update(b).digest('hex')};});
+ f.receipt={attachmentId:f.attachmentId,submissionId:f.submissionId,slotId,revision:4,bytes:size,mime};
+ return f;
+});
+const progress=f=>({...g,sessionId:f.sessionId,state:f.state,confirmedParts:f.confirmed,confirmedBytes:Math.min(size,f.confirmed*partBytes),pendingPart:f.pending});
+const work=(f,action,partAttemptId=null)=>({action,progress:progress(f),target:f.target,transferAttemptId:f.transferAttemptId,fingerprint,mode,providerId:f.state==='start_pending'?null:f.providerId,partAttemptId,intents:action==='finish'?f.intents:[],finished:f.finished});
+const file=(f,action)=>({accountId:store.accountId,bucketId:store.bucketId,fileName:f.name,action,contentLength:action==='start'?0:size,contentType:'application/octet-stream',contentSha1:'none',fileId:f.providerId,fileInfo:{tw_session_id:f.sessionId,tw_sha256:f.sha256}});
+const find=(key,value)=>{const f=fixtures.find(x=>x[key]===value);assert.ok(f,'synthetic scope');return f;};
+let issuance=0,release,held=0,hold=new Promise(r=>{release=r;});
+const tokens=new Set(),events=[],rpc='tw_attachment_http_multipart_';
+const outboundService=async req=>{
+ const u=new URL(req.url),op=u.pathname.split('/').at(-1),auth=req.headers.get('authorization');events.push(op);
+ if(u.origin===origin){
+  if(op==='user'||op==='tw_c2_session'){
+   const f=find('token',auth?.slice(7));assert.equal(auth,'Bearer '+f.token);
+   return Response.json(op==='user'?{id:f.principal,email:'fixture@example.invalid',email_confirmed_at:'2026-01-01',is_anonymous:false}:{principal:{principalId:f.principal},session:{principalId:f.principal,sessionId:f.actorSession,authMethod:'native_tala'},identities:[{}]});
+  }
+  if(op==='token'){
+   assert.equal(auth,null);assert.equal(u.search,'?grant_type=password');assert.deepEqual(await req.json(),{email:'transfer@example.invalid',password:'x'.repeat(40)});
+   const now=Math.floor(Date.now()/1000),token=await new SignJWT({iss:origin+'/auth/v1',aud:'authenticated',role:'tw_attachment_http_transfer',sub:subject,session_id:machineSession,is_anonymous:false,iat:now,exp:now+240,jti:'fixture-'+(++issuance)}).setProtectedHeader({alg:'ES256',kid:'fixture'}).sign(privateKey);
+   tokens.add('Bearer '+token);return Response.json({access_token:token,refresh_token:'fixture-refresh-'+issuance,token_type:'bearer',user:{id:subject}});
+  }
+  if(op==='jwks.json'){assert.equal(auth,null);return Response.json({keys:[jwk]});}
+  assert.ok(tokens.has(auth));assert.ok(op.startsWith(rpc),op);
+  const a=await req.json();assert.deepEqual(a.p_manifest,manifest);const kind=op.slice(rpc.length);
+  const f=kind==='record'?find('sessionId',a.p_session):find('submissionId',a.p_submission);
+  f.events.push(kind==='work'?'work:'+a.p_kind:kind==='record'?'record:'+a.p_kind:kind);
+  if(kind==='record'){
+   assert.equal(Object.hasOwn(a,'p_actor'),false);assert.equal(a.p_session,f.sessionId);assert.equal(a.p_attempt,f.transferAttemptId);assert.equal(a.p_object,f.objectId);assert.equal(a.p_destination,destinationId);assert.equal(a.p_provider,f.providerId);assert.equal(a.p_fingerprint,fingerprint);assert.equal(a.p_mode,mode);
+   if(a.p_kind==='start'){assert.equal(f.provider,'start');f.state='uploading';}
+   else if(a.p_kind==='part'){
+    const i=f.intents[f.confirmed];assert.equal(a.p_part_attempt,f.attempts[i.partNumber-1]);assert.deepEqual([a.p_number,a.p_bytes,a.p_sha1,a.p_sha256],[i.partNumber,i.bytes,i.sha1,i.sha256]);assert.ok(f.parts.has(i.partNumber));f.confirmed++;f.pending=null;
+   }else{assert.equal(a.p_kind,'finish');assert.equal(f.provider,'upload');assert.equal(a.p_bytes,size);assert.equal(a.p_sha256,f.sha256);f.finished=true;}
+   return Response.json(progress(f));
+  }
+  assert.equal(a.p_actor,f.principal);assert.equal(a.p_actor_session,f.actorSession);assert.equal(a.p_submission,f.submissionId);assert.equal(a.p_draft,null);assert.equal(a.p_res,f.reservationId);assert.equal(a.p_case_revision,3);assert.equal(a.p_revision,3);
+  if(kind==='begin'){assert.equal(f.started,false);f.started=true;return Response.json(work(f,'start'));}
+  assert.equal(a.p_session,f.sessionId);
+  if(kind==='lookup')return Response.json(f.committed?f.receipt:null);
+  if(kind==='commit'){
+   assert.ok(f.finished&&f.provider==='upload'&&!f.committed);assert.equal(a.p_generation,f.providerId);assert.equal(a.p_bytes,size);assert.equal(a.p_sha256,f.sha256);assert.equal(a.p_expires_ms,f.expiresAt);f.committed=true;return Response.json(f.receipt);
+  }
+  assert.equal(kind,'work');
+  if(a.p_kind==='status')return Response.json(work(f,'status'));
+  if(a.p_kind==='part'){
+   const i=f.intents[a.p_part-1];assert.ok(i);assert.deepEqual([a.p_offset,a.p_bytes,a.p_sha1,a.p_sha256],[i.offset,i.bytes,i.sha1,i.sha256]);
+   if(f.confirmed>=i.partNumber)return Response.json(work(f,'confirmed',f.attempts[i.partNumber-1]));
+   assert.equal(i.partNumber,f.confirmed+1);assert.equal(f.pending,null);f.pending=i.partNumber;return Response.json(work(f,'write',f.attempts[i.partNumber-1]));
+  }
+  assert.equal(a.p_kind,'finish');assert.equal(f.confirmed,2);assert.equal(f.state,'uploading');f.state='finalize_pending';return Response.json(work(f,'finish'));
+ }
+ if(op==='b2_authorize_account'){
+  assert.equal(auth,'Basic '+Buffer.from(store.keyId+':'+store.applicationKey).toString('base64'));
+  return Response.json({accountId:store.accountId,authorizationToken:'transfer-provider-token',apiInfo:{storageApi:{apiUrl:'https://api001.backblazeb2.com',downloadUrl:'https://f001.backblazeb2.com',allowed:{buckets:[{id:store.bucketId}],namePrefix:store.prefix+destinationId+'/',capabilities:['listFiles','readFiles','writeFiles','listBuckets']}}}});
+ }
+ if(op==='b2_download_file_by_id'){
+  assert.equal(auth,'transfer-provider-token');const f=find('providerId',u.searchParams.get('fileId'));assert.ok(f.finished&&f.provider==='upload');f.events.push('readback');
+  return new Response(f.bytes,{headers:{'X-Bz-File-Id':f.providerId,'X-Bz-File-Name':f.name,'Content-Length':String(size)}});
+ }
+ if(u.hostname==='pod-fixture.backblaze.com'){
+  const f=find('providerId',u.pathname.split('/')[4]);assert.equal(auth,'fixture-part-token');assert.equal(u.pathname,'/b2api/v4/b2_upload_part/'+f.providerId+'/fixture');
+  const i=f.intents[Number(req.headers.get('x-bz-part-number'))-1],body=Buffer.from(await req.arrayBuffer());
+  assert.equal(f.pending,i.partNumber);assert.equal(f.provider,'start');assert.equal(f.parts.has(i.partNumber),false);assert.equal(req.headers.get('x-bz-content-sha1'),i.sha1);assert.equal(body.length,i.bytes);assert.equal(createHash('sha256').update(body).digest('hex'),i.sha256);
+  f.events.push('provider-part:'+i.partNumber);
+  if(hold&&i.partNumber===1){held++;await hold;}
+  const row={fileId:f.providerId,partNumber:i.partNumber,contentLength:i.bytes,contentSha1:i.sha1};f.parts.set(i.partNumber,row);return Response.json(row);
+ }
+ assert.equal(auth,'transfer-provider-token');
+ const a=await req.json();
+ if(op==='b2_list_buckets')return Response.json({buckets:[{bucketId:store.bucketId,bucketType:'allPrivate'}]});
+ if(op==='b2_list_unfinished_large_files'){const f=find('name',a.namePrefix);return Response.json({files:f.provider==='start'?[file(f,'start')]:[],nextFileId:null});}
+ if(op==='b2_list_file_versions'){const f=find('name',a.prefix);return Response.json({files:f.provider==='absent'?[]:[file(f,f.provider)],nextFileId:null,nextFileName:null});}
+ if(op==='b2_start_large_file'){
+  const f=find('name',a.fileName);assert.ok(f.started&&f.provider==='absent');assert.deepEqual(a,{bucketId:store.bucketId,fileName:f.name,contentType:'application/octet-stream',fileInfo:{tw_session_id:f.sessionId,tw_sha256:f.sha256}});f.provider='start';return Response.json(file(f,'start'));
+ }
+ const f=find('providerId',a.fileId);
+ if(op==='b2_list_parts'){
+  const rows=[...f.parts.values()].filter(x=>x.partNumber>=a.startPartNumber),selected=rows.slice(0,a.maxPartCount);return Response.json({parts:selected,nextPartNumber:rows.length>selected.length?rows[selected.length].partNumber:null});
+ }
+ if(op==='b2_get_upload_part_url')return Response.json({fileId:f.providerId,authorizationToken:'fixture-part-token',uploadUrl:'https://pod-fixture.backblaze.com/b2api/v4/b2_upload_part/'+f.providerId+'/fixture'});
+ if(op==='b2_finish_large_file'){
+  assert.equal(f.provider,'start');assert.equal(f.state,'finalize_pending');assert.deepEqual(a,{fileId:f.providerId,partSha1Array:f.intents.map(i=>i.sha1)});f.provider='upload';return Response.json(file(f,'upload'));
+ }
+ assert.equal(op,'b2_get_file_info');assert.equal(f.provider,'upload');return Response.json(file(f,'upload'));
+};
+const runtime=new Miniflare({modules:true,modulesRoot:process.env.WORKERS_TEST_DIR,scriptPath:resolve(process.env.WORKERS_TEST_DIR,'integrated-storage-test.mjs'),compatibilityDate:'2026-07-30',compatibilityFlags:['nodejs_compat','enable_nodejs_http_server_modules'],cf:false,host:'127.0.0.1',outboundService,bindings:{...flags,INTEGRATED_STORAGE_FIXTURE:JSON.stringify(cfg)},ratelimits:{TALAWORKS_STORAGE_RATE_LIMITER:{namespace_id:'12363',simple:{limit:50,period:60}}}});
+const route=f=>'https://talaworks-api.ceintelly.com/api/v1/data-submissions/'+f.submissionId+'/attachment-reservations/'+f.reservationId+'/multipart';
+const post=(f,suffix='',headers={},body)=>runtime.dispatchFetch(route(f)+suffix,{method:'POST',headers:{authorization:'Bearer '+f.token,origin:'https://app.example.test','cf-connecting-ip':'192.0.2.1','x-talaworks-draft-revision':'3','x-talaworks-case-revision':'3',...headers},...(body===undefined?{}:{body})});
+const upload=(f,n)=>{const i=f.intents[n-1];return post(f,'/'+f.sessionId+'/part',{'content-type':'application/octet-stream','content-length':String(i.bytes),'x-talaworks-part-number':String(n),'x-talaworks-part-offset':String(i.offset)},f.bytes.subarray(i.offset,i.offset+i.bytes));};
+const ok=async r=>{if(r.status!==200)assert.fail('multipart status '+r.status+': '+await r.text());return r.json();};
+let stopSample=()=>{};
+try{
+ // These sessions represent pre-authorized synthetic reservations, not
+ // proof of live reservation SQL acceptance.
+ for(const f of fixtures)assert.equal((await ok(await post(f))).state,'uploading');
+ stopSample=startWorkerdSample('MULTIPART WORKERD PROCESS SAMPLE');
+ const start=performance.now(),pending=fixtures.slice(0,2).map(f=>upload(f,1));
+ try{
+  const until=Date.now()+10000;while(held<2&&Date.now()<until)await new Promise(r=>setTimeout(r,10));
+  assert.equal(held,2,'two maximum preferred-size parts must overlap at provider');
+  const before=events.length;
+  for(const f of [fixtures[0],fixtures[2]]){const r=await upload(f,1);assert.equal(r.status,429,await r.clone().text());assert.deepEqual(await r.json(),{error:'TRY_AGAIN_LATER'});}
+  assert.equal(events.slice(before).some(x=>x.startsWith(rpc)||x.startsWith('b2_')||x==='token'),false);
+  assert.equal(fixtures[2].pending,null);
+ }finally{release();hold=null;const results=await Promise.all(pending);for(const r of results)assert.equal((await ok(r)).confirmedParts,1);}
+ assert.equal((await ok(await upload(fixtures[2],1))).confirmedParts,1);
+ // Limit the process sample to the comparable overlapping first-part phase
+ // and slot reuse; finish/commit readback is separately checked below.
+ stopSample();stopSample=()=>{};
+ console.log('CONCURRENT MAXIMUM MULTIPART PARTS: 2 admitted, duplicate and third denied before RPC/provider, third admitted after reuse; '+Math.round(performance.now()-start)+' ms synthetic elapsed');
+ for(const f of fixtures){
+  const n=events.length;assert.equal((await ok(await upload(f,1))).confirmedParts,1);assert.equal(events.slice(n).some(x=>x.startsWith('b2_')),false);
+  assert.equal((await ok(await upload(f,2))).confirmedBytes,size);
+  assert.equal((await ok(await post(f,'/'+f.sessionId+'/finish'))).uploadFinished,true);
+  assert.deepEqual(await ok(await post(f,'/'+f.sessionId+'/commit')),f.receipt);
+  assert.ok(f.committed);assert.equal(f.parts.size,2);
+  assert.equal(f.events.filter(x=>x.startsWith('provider-part:')).length,2);
+  assert.equal(f.events.filter(x=>x==='readback').length,1);
+  assert.equal(f.events.filter(x=>x==='commit').length,1);
+ }
+ console.log('CONCURRENT MULTIPART COMPLETION: three 10 MiB objects committed after exact two-part transfer and readback');
+}finally{stopSample();release();await runtime.dispose();}

@@ -23,7 +23,7 @@ function snapshot(){
  }
  return rows;
 }
-export function startWorkerdSample(){
+export function startWorkerdSample(label='WORKERD PROCESS SAMPLE'){
  const baseline=snapshot();let peak=0,samples=0,maxProcesses=0;const final=new Map();
  function sample(){
   const rows=snapshot();if(!rows.size)return;
@@ -35,10 +35,10 @@ export function startWorkerdSample(){
  return ()=>{
   clearInterval(timer);sample();
   if(!samples||!baseline.size||[...final.keys()].some(pid=>!baseline.has(pid))){
-   console.log('WORKERD PROCESS SAMPLE: unavailable or process set changed; no isolate measurement inferred');return;
+   console.log(label+': unavailable or process set changed; no isolate measurement inferred');return;
   }
   const baselineRss=[...baseline.values()].reduce((s,r)=>s+r.rss,0);
   const ticks=[...final.entries()].reduce((s,[pid,r])=>s+Math.max(0,r.ticks-baseline.get(pid).ticks),0);
-  console.log('WORKERD PROCESS SAMPLE: '+JSON.stringify({scope:'descendant process RSS, not isolate heap',intervalMs:20,samples,maxProcesses,baselineRssKiB:baselineRss,sampledPeakRssKiB:peak,cpuTickDelta:ticks}));
+  console.log(label+': '+JSON.stringify({scope:'descendant process RSS, not isolate heap',intervalMs:20,samples,maxProcesses,baselineRssKiB:baselineRss,sampledPeakRssKiB:peak,cpuTickDelta:ticks}));
  };
 }
