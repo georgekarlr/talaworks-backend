@@ -168,6 +168,13 @@ const route=f=>'https://talaworks-api.ceintelly.com/api/v1/data-submissions/'+f.
 const post=(f,suffix='',headers={},body,edge='a')=>runtime.dispatchFetch(route(f)+suffix,{method:'POST',headers:{...(distributed?{'x-fixture-edge':edge}:{}),authorization:'Bearer '+f.token,origin:'https://app.example.test','cf-connecting-ip':'192.0.2.1','x-talaworks-draft-revision':'3','x-talaworks-case-revision':'3',...headers},...(body===undefined?{}:{body})});
 const upload=(f,n,edge='a')=>{const i=f.intents[n-1];return post(f,'/'+f.sessionId+'/part',{'content-type':'application/octet-stream','content-length':String(i.bytes),'x-talaworks-part-number':String(n),'x-talaworks-part-offset':String(i.offset)},f.bytes.subarray(i.offset,i.offset+i.bytes),edge);};
 const ok=async r=>{if(r.status!==200)assert.fail('multipart status '+r.status+': '+await r.text());return r.json();};
+// Consume each response before making another dispatch. Avoid retaining
+// multiple unread Miniflare response bodies across competing requests.
+const expectError=async(r,status,error)=>{
+ const body=await r.text();
+ assert.equal(r.status,status,body);
+ assert.deepEqual(JSON.parse(body),{error});
+};
 let stopSample=()=>{};
 try{
  if(distributed)assert.deepEqual(await control('provision'),{ok:true});
@@ -181,7 +188,7 @@ try{
   // Valid edge framing, invalid geometry against canonical session progress.
   // No part claim or provider mutation should occur.
   const bad=await post(a,'/'+a.sessionId+'/part',{'content-type':'application/octet-stream','content-length':'1','x-talaworks-part-number':'1','x-talaworks-part-offset':'0'},Uint8Array.of(65));
-  assert.equal(bad.status,400,await bad.clone().text());assert.deepEqual(await bad.json(),{error:'INVALID_REQUEST'});
+  await expectError(bad,400,'INVALID_REQUEST');
   assert.deepEqual(classifications.map(x=>[fixtures.indexOf(x.f),x.verified]),[[0,true]]);
   assert.deepEqual(await control('inspect'),{storage:0,cleanup:0,quarantined:0});
   let early;
@@ -191,24 +198,29 @@ try{
    assert.equal(held,1,'actual multipart provider hold; early status '+early);assert.ok(a.providerActive);
    assert.deepEqual(await control('inspect'),{storage:1,cleanup:0,quarantined:0});
    const before=events.length;
-   for(const r of [await upload(a,1,'b'),await upload(b,1,'b'),await post(b,'/'+b.sessionId+'/status',{},undefined,'b')]){
-    assert.equal(r.status,429,await r.clone().text());assert.deepEqual(await r.json(),{error:'TRY_AGAIN_LATER'});
+   for(const run of [()=>upload(a,1,'b'),()=>upload(b,1,'b'),()=>post(b,'/'+b.sessionId+'/status',{},undefined,'b')]){
+    await expectError(await run(),429,'TRY_AGAIN_LATER');
    }
    assert.equal(events.slice(before).some(op=>op.startsWith(rpc)||op.startsWith('b2_')||op==='token'),false);
    assert.equal(b.pending,null);
+  }catch(e){
+   console.error('PREPARED MULTIPART contention failed',JSON.stringify({early:early??null,held,correlations:correlations.size,settlements:settlements.length,events:a.events}));
+   release();hold=null;
+   try{const response=await pending;console.error('PREPARED MULTIPART held response',response.status,await response.text());}catch{}
+   throw e;
   }finally{release();hold=null;}
   assert.equal((await ok(await pending)).confirmedParts,1);
   assert.deepEqual(await control('inspect'),{storage:0,cleanup:0,quarantined:0});
   assert.equal((await ok(await upload(b,1,'b'))).confirmedParts,1);
   const failed=await upload(c,1);
-  assert.equal(failed.status,503,await failed.clone().text());assert.deepEqual(await failed.json(),{error:'SERVICE_UNAVAILABLE'});
+  await expectError(failed,503,'SERVICE_UNAVAILABLE');
   assert.deepEqual(await control('inspect'),{storage:1,cleanup:0,quarantined:1});
   assert.equal(c.pending,1);assert.equal(c.confirmed,0);assert.equal(c.parts.size,0);
   assert.deepEqual(c.events,['begin','record:start','work:status','work:status','work:part','provider-part:1']);
   assert.deepEqual(settlements.map(x=>[fixtures.indexOf(x.f),x.action,x.classified]),[[0,'begin',false],[1,'begin',false],[2,'begin',false],[0,'status',false],[0,'part',true],[0,'part',false],[1,'part',false]]);
   assert.equal(correlations.size,8);assert.equal(classifications.length,1);
   const before=events.length;const denied=await post(b,'/'+b.sessionId+'/status',{},undefined,'b');
-  assert.equal(denied.status,429);assert.deepEqual(await denied.json(),{error:'TRY_AGAIN_LATER'});
+  await expectError(denied,429,'TRY_AGAIN_LATER');
   assert.equal(events.slice(before).some(op=>op.startsWith(rpc)||op.startsWith('b2_')||op==='token'),false);
   assert.equal((await control('journal')).pending,false);
   console.log('PREPARED MULTIPART BRIDGE: exact begin/status, geometry 400 without effect, held-part contention, reuse and uncertain part quarantine passed');
