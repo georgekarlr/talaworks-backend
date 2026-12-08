@@ -47,6 +47,11 @@ const multipartOperations={
  commit:'tw_attachment_http_multipart_commit',
 } as const;
 export type MultipartHttpOperation=keyof typeof multipartOperations;
+const staffOutputOperations={
+ page:'tw_attachment_http_staff_output_page',
+ command:'tw_attachment_http_staff_output_command',
+} as const;
+export type StaffOutputHttpOperation=keyof typeof staffOutputOperations;
 /** Candidate only: no credential issuance, no production bindings or routes.
  * The named RPCs are a proposed contract, not existing live functions.
  * The caller must supply a server-owned token provider, never browser input.
@@ -82,6 +87,10 @@ export function createAttachmentMachineClient(config:MachineConfig,tokenProvider
  return {
   async probe():Promise<boolean>{try{return await rpc(probes[purpose],{})===true;}catch{return false;}},
   // Deliberately not an arbitrary path proxy. Cleanup cannot call transfer RPCs.
+  async staffOutput(operation:StaffOutputHttpOperation,args:Record<string,unknown>):Promise<unknown>{
+   if(purpose!=='transfer'||!Object.hasOwn(staffOutputOperations,operation))return fail();
+   return rpc(staffOutputOperations[operation],args);
+  },
   async multipart(operation:MultipartHttpOperation,args:Record<string,unknown>):Promise<unknown>{
    if(purpose!=='transfer'||!Object.hasOwn(multipartOperations,operation))return fail();
    return rpc(multipartOperations[operation],args);
