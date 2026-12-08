@@ -101,6 +101,7 @@ export function composeHttpStorageApi(config:OnlineConfig,runtime:Runtime){
    begin:(s,signal)=>pick(s).begin(s,signal),
    status:(s,sid,signal)=>pick(s).status(s,sid,signal),
    uploadPart:(s,sid,intent,bytes,signal)=>pick(s).uploadPart(s,sid,intent,bytes,signal),
+   uploadOwnedPart:(s,sid,geometry,body,signal)=>pick(s).uploadOwnedPart(s,sid,geometry,body,signal),
    finish:(s,sid,signal)=>pick(s).finish(s,sid,signal),
    commit:(s,sid,signal)=>pick(s).commit(s,sid,signal)
   };

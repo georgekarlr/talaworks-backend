@@ -78,6 +78,7 @@ export function createHttpStorageRuntime(config:HttpStorageRuntimeConfig,http:ty
     begin:(...args:Parameters<typeof orchestrator.begin>)=>run(()=>orchestrator.begin(...args)),
     status:(...args:Parameters<typeof orchestrator.status>)=>run(()=>orchestrator.status(...args)),
     uploadPart:(...args:Parameters<typeof orchestrator.uploadPart>)=>run(()=>orchestrator.uploadPart(...args)),
+    uploadOwnedPart:(...args:Parameters<typeof orchestrator.uploadOwnedPart>)=>run(()=>orchestrator.uploadOwnedPart(...args)),
     finish:(...args:Parameters<typeof orchestrator.finish>)=>run(()=>orchestrator.finish(...args)),
     commit:(...args:Parameters<typeof commit>)=>run(()=>commit(...args))
    });

@@ -1,3 +1,4 @@
+import {createOwnedBodyBoundary,type OwnedBody} from './owned-binary-body.ts';
 import {createHash} from 'node:crypto';
 import {parseMultipartProgress,parsePartIntent,type MultipartProgress,type PartIntent} from './multipart-contract.ts';
 import type {MultipartTarget,MultipartProviderRef,createB2MultipartStore} from './b2-multipart-store.ts';
@@ -15,6 +16,10 @@ export interface MultipartRepository{
 }
 export type MultipartStore=ReturnType<typeof createB2MultipartStore>;
 const fail=():never=>{throw Error('MULTIPART_OUTCOME_UNCONFIRMED');};
+const ownedParts=createOwnedBodyBoundary(fail);
+export const createMultipartBodyCollector=ownedParts.collector;
+export type OwnedMultipartBody=OwnedBody;
+export type PartGeometry=Pick<PartIntent,'partNumber'|'offset'|'bytes'>;
 const id=(x:unknown):x is string=>typeof x==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(x);
 const digest=(x:unknown):x is string=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const opaque=(x:unknown):x is string=>typeof x==='string'&&/^[A-Za-z0-9._-]{1,512}$/.test(x);
@@ -69,6 +74,26 @@ export function createMultipartOrchestrator(repo:MultipartRepository,resolve:(id
  }
  function live(signal:AbortSignal){if(signal.aborted)return fail();}
  async function run<T>(work:()=>Promise<T>):Promise<T>{try{return await work();}catch{return fail();}}
+ async function uploadSnapshot(scope:MultipartScope,sessionId:string,intent:PartIntent,bytes:Buffer,signal:AbortSignal){
+   if(!id(sessionId))return fail();live(signal);
+   const before=parseMultipartWork(await repo.status(scope,sessionId));
+   if(before.action!=='status'||before.target.sessionId!==sessionId||before.progress.state!=='uploading')return fail();
+   const i=parsePartIntent(intent,before.target);
+   if(bytes.byteLength!==i.bytes||createHash('sha1').update(bytes).digest('hex')!==i.sha1||createHash('sha256').update(bytes).digest('hex')!==i.sha256)return fail();
+   live(signal);
+   const w=parseMultipartWork(await repo.claimPart(scope,sessionId,i));
+   if(!sameWork(before,w)||w.partAttemptId===null)return fail();
+   if(w.action==='confirmed'){
+    if(w.progress.confirmedParts<i.partNumber)return fail();
+    return w.progress;
+   }
+   if(!['write','reconcile'].includes(w.action)||w.progress.pendingPart!==i.partNumber||w.progress.confirmedParts!==i.partNumber-1)return fail();
+   live(signal);
+   const s=store(w),r=reference(w);
+   const evidence=w.action==='write'?await s.uploadPart(w.target,r,i,bytes,signal):await s.reconcilePart(w.target,r,i,signal);
+   if(evidence.partNumber!==i.partNumber||evidence.bytes!==i.bytes||evidence.sha1!==i.sha1||evidence.sha256!==i.sha256)return fail();
+   return validateProgress(await repo.record(w,{kind:'part',providerId:r.providerId,partAttemptId:w.partAttemptId,intent:i}),w,i.partNumber);
+ }
  return {
   begin:(input:MultipartScope,signal:AbortSignal)=>run(async()=>{
    const scope=validateMultipartScope(input);live(signal);
@@ -90,26 +115,17 @@ export function createMultipartOrchestrator(repo:MultipartRepository,resolve:(id
    return w.progress;
   }),
   uploadPart:(input:MultipartScope,sessionId:string,intent:PartIntent,source:Uint8Array,signal:AbortSignal)=>run(async()=>{
-   const scope=validateMultipartScope(input);if(!id(sessionId))return fail();live(signal);
-   const before=parseMultipartWork(await repo.status(scope,sessionId));
-   if(before.action!=='status'||before.target.sessionId!==sessionId||before.progress.state!=='uploading')return fail();
-   const i=parsePartIntent(intent,before.target);
-   if(!(source instanceof Uint8Array)||source.byteLength!==i.bytes||source.byteLength>MAX_STAGED_BYTES)return fail();
-   const bytes=Buffer.from(source);
-   if(createHash('sha1').update(bytes).digest('hex')!==i.sha1||createHash('sha256').update(bytes).digest('hex')!==i.sha256)return fail();
-   live(signal);
-   const w=parseMultipartWork(await repo.claimPart(scope,sessionId,i));
-   if(!sameWork(before,w)||w.partAttemptId===null)return fail();
-   if(w.action==='confirmed'){
-    if(w.progress.confirmedParts<i.partNumber)return fail();
-    return w.progress;
-   }
-   if(!['write','reconcile'].includes(w.action)||w.progress.pendingPart!==i.partNumber||w.progress.confirmedParts!==i.partNumber-1)return fail();
-   live(signal);
-   const s=store(w),r=reference(w);
-   const evidence=w.action==='write'?await s.uploadPart(w.target,r,i,bytes,signal):await s.reconcilePart(w.target,r,i,signal);
-   if(evidence.partNumber!==i.partNumber||evidence.bytes!==i.bytes||evidence.sha1!==i.sha1||evidence.sha256!==i.sha256)return fail();
-   return validateProgress(await repo.record(w,{kind:'part',providerId:r.providerId,partAttemptId:w.partAttemptId,intent:i}),w,i.partNumber);
+   const scope=validateMultipartScope(input);live(signal);
+   if(!(source instanceof Uint8Array)||source.byteLength<1||source.byteLength>MAX_STAGED_BYTES)return fail();
+   // Pin mutable input before even the status await.
+   return uploadSnapshot(scope,sessionId,{...intent},Buffer.from(source),signal);
+  }),
+  uploadOwnedPart:(input:MultipartScope,sessionId:string,geometry:PartGeometry,handle:OwnedMultipartBody,signal:AbortSignal)=>run(async()=>{
+   const scope=validateMultipartScope(input);live(signal);
+   const bytes=ownedParts.consume(handle);
+   if(!geometry||Object.keys(geometry).sort().join(',')!=='bytes,offset,partNumber'||geometry.bytes!==bytes.length)return fail();
+   const intent={...geometry,sha1:createHash('sha1').update(bytes).digest('hex'),sha256:createHash('sha256').update(bytes).digest('hex')};
+   return uploadSnapshot(scope,sessionId,intent,bytes,signal);
   }),
   finish:(input:MultipartScope,sessionId:string,signal:AbortSignal)=>run(async()=>{
    const scope=validateMultipartScope(input);if(!id(sessionId))return fail();live(signal);

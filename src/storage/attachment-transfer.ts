@@ -1,3 +1,4 @@
+import {createOwnedBodyBoundary,type OwnedBody} from './owned-binary-body.ts';
 import {createHash} from 'node:crypto';
 import {verifyStagedObject,MAX_STAGED_BYTES,type StagedReservation} from './staged-object-verifier.ts';
 import type {PrivateObjectStore,ObjectGeneration} from './private-object-store.ts';
@@ -13,30 +14,10 @@ export interface TransferRepository<R extends AttachmentReceipt=AttachmentReceip
 export class TransferUnavailable extends Error{
  constructor(){super('ATTACHMENT_TRANSFER_UNCONFIRMED');}
 }
-// Candidate HTTP collector: allocate internally, copy incoming chunks
-// synchronously, expose only an opaque single-use handle. No mutable view,
-// caller-provided backing store or public claim of ownership is accepted.
-// The weak map and consume operation are private to this module.
-declare const ownedBodyBrand:unique symbol;
-export type OwnedTransferBody=Readonly<{[ownedBodyBrand]:true}>;
-const ownedBodies=new WeakMap<OwnedTransferBody,Buffer>();
-export function createTransferBodyCollector(length:number){
- if(!Number.isSafeInteger(length)||length<1||length>MAX_STAGED_BYTES)throw new TransferUnavailable();
- let bytes:Buffer|undefined=Buffer.alloc(length),offset=0;
- return Object.freeze({
-  append(chunk:Uint8Array){
-   const target=bytes;
-   if(!target||!(chunk instanceof Uint8Array)||chunk.byteLength>length-offset){bytes=undefined;throw new TransferUnavailable();}
-   target.set(chunk,offset);offset+=chunk.byteLength;
-  },
-  seal():OwnedTransferBody{
-   const target=bytes;bytes=undefined;
-   if(!target||offset!==length)throw new TransferUnavailable();
-   const handle=Object.freeze({}) as OwnedTransferBody;
-   ownedBodies.set(handle,target);return handle;
-  }
- });
-}
+// Separate single-transfer ownership domain.
+export type OwnedTransferBody=OwnedBody;
+const ownedBodies=createOwnedBodyBoundary(()=>{throw new TransferUnavailable();});
+export const createTransferBodyCollector=ownedBodies.collector;
 type TransferInput={reservationId:string;expectedRevision:number;bytes:Uint8Array};
 export type OwnedTransferInput={reservationId:string;expectedRevision:number;body:OwnedTransferBody};
 type Store=PrivateObjectStore|((destinationId:string)=>PrivateObjectStore|undefined);
@@ -52,8 +33,7 @@ export async function transferAttachment<R extends AttachmentReceipt>(input:Tran
 export async function transferOwnedAttachment<R extends AttachmentReceipt>(input:OwnedTransferInput,repo:TransferRepository<R>,storage:Store,signal=AbortSignal.timeout(45000)){
  try{
   const {reservationId,expectedRevision,body}=input;
-  const bytes=ownedBodies.get(body);ownedBodies.delete(body);
-  if(!bytes)throw new TransferUnavailable();
+  const bytes=ownedBodies.consume(body);
   return await transferSnapshot(reservationId,expectedRevision,bytes,repo,storage,signal);
  }catch{throw new TransferUnavailable();}
 }

@@ -114,3 +114,18 @@ test('authenticated capability discovery matches applicant and staff route admis
  }
  assert.deepEqual(f.calls,[]);
 });
+
+test('optional owned part service is used only after geometry validation; legacy upload is not invoked',async()=>{
+ const f=fixture();let owned=0;
+ const factory:MultipartServiceFactory=verify=>({...f.factory(verify),async uploadPart(){throw Error('ordinary path forbidden');},async uploadOwnedPart(s,sid,g,handle){
+  assert.deepEqual(await verify(),{principalId:principal,sessionId:session});assert.equal(s.reservationId,reservation);assert.equal(sid,sessionId);assert.deepEqual(g,{partNumber:1,offset:0,bytes:geometry.partBytes});assert.deepEqual(Object.keys(handle),[]);owned++;
+  return {...uploading,confirmedParts:1,confirmedBytes:geometry.partBytes};
+ }});
+ await withApp(f,config,async request=>{
+  await denied(await request(route+'/'+sessionId+'/part',{headers:{'content-type':'application/octet-stream','x-talaworks-part-number':'1','x-talaworks-part-offset':'1'},body:Buffer.alloc(1)}),400,'INVALID_REQUEST');
+  assert.equal(owned,0);
+  const r=await request(route+'/'+sessionId+'/part',{headers:{'content-type':'application/octet-stream','x-talaworks-part-number':'1','x-talaworks-part-offset':'0'},body:Buffer.alloc(geometry.partBytes,9)});
+  assert.equal(r.status,200);assert.equal((await r.json()).confirmedParts,1);
+ },f.attachment,factory);
+ assert.equal(owned,1);assert.deepEqual(f.calls,['status','status']);
+});
