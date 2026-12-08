@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {bindHttpMultipart,createHttpMultipartRepository} from '../src/storage/http-multipart-repository.ts';
-import {createHttpMultipartCommit} from '../src/storage/http-multipart-commit.ts';
+import {bindHttpMultipart,createHttpMultipartRepository,createHttpStaffMultipartRepository} from '../src/storage/http-multipart-repository.ts';
+import {createHttpMultipartCommit,createHttpStaffMultipartCommit} from '../src/storage/http-multipart-commit.ts';
 import type {MultipartHttpOperation} from '../src/storage/attachment-http-identity.ts';
 import type {MultipartScope,MultipartWork} from '../src/storage/multipart-orchestrator.ts';
 import {planMultipart,partGeometry} from '../src/storage/multipart-contract.ts';
@@ -45,17 +45,21 @@ test('candidate denies foreign bindings, wrong evidence and malformed manifest w
  await assert.rejects(repo.record(write,{kind:'part',providerId:'other',partAttemptId,intent:first}));assert.equal(count,1);
  for(const m of [[],[manifest[0],manifest[0]],[{...manifest[0],fingerprint:'bad'}]])assert.throws(()=>bindHttpMultipart(async()=>actor,m));
 });
-function commitFixture(){
+function commitFixture(staff=false){
+ const activeScope=staff?{...scope,draftId:uid(22)}:scope;
  const calls:string[]=[];let committed=false,lose=false,corrupt=false,switchAt=0,checks=0;
- const receipt={attachmentId:uid(12),submissionId:scope.submissionId,slotId:uid(13),revision:2,bytes:g.bytes,mime:'application/pdf'};
- const api=createHttpMultipartCommit({async multipart(op,args){
-  calls.push(op);assert.equal(args.p_actor,actor.principalId);assert.equal(args.p_actor_session,actor.sessionId);assert.deepEqual(args.p_manifest,manifest);
+ const receipt={attachmentId:uid(12),submissionId:activeScope.submissionId,slotId:uid(13),revision:2,bytes:g.bytes,mime:'application/pdf',...(staff?{draftId:activeScope.draftId}:{})};
+ const invoke=async(op:MultipartHttpOperation,args:Record<string,unknown>)=>{
+  calls.push(op);assert.equal(args.p_draft,activeScope.draftId);assert.equal(args.p_actor,actor.principalId);assert.equal(args.p_actor_session,actor.sessionId);assert.deepEqual(args.p_manifest,manifest);
   if(op==='lookup')return committed?receipt:null;
   if(op==='work'){assert.equal(args.p_kind,'status');return status;}
   if(op==='commit'){assert.equal(args.p_generation,generation);assert.equal(args.p_sha256,sha256);assert.equal(args.p_bytes,g.bytes);assert.equal(args.p_expires_ms,200);committed=true;if(lose){lose=false;throw Error('lost acknowledgement');}return receipt;}
   throw Error('unexpected operation');
- }},async()=>{checks++;return checks===switchAt?{...actor,sessionId:uid(20)}:actor;},[{...manifest[0],store:{destinationId,reader(ref){assert.deepEqual(ref,{objectId,generation});return {async *read(){calls.push('read');yield corrupt?Buffer.alloc(data.length):data;}};}}}],()=>100);
- return {api,calls,receipt,lose:()=>{lose=true;},corrupt:()=>{corrupt=true;},switchAt:(n:number)=>{switchAt=n;}};
+ };
+ const verify=async()=>{checks++;return checks===switchAt?{...actor,sessionId:uid(20)}:actor;};
+ const bindings=[{...manifest[0],store:{destinationId,reader(ref){assert.deepEqual(ref,{objectId,generation});return {async *read(){calls.push('read');yield corrupt?Buffer.alloc(data.length):data;}};}}}];
+ const api=staff?createHttpStaffMultipartCommit({staffMultipart:invoke},verify,bindings,()=>100):createHttpMultipartCommit({multipart:invoke},verify,bindings,()=>100);
+ return {api,calls,receipt,activeScope,lose:()=>{lose=true;},corrupt:()=>{corrupt=true;},switchAt:(n:number)=>{switchAt=n;}};
 }
 test('HTTP commit performs canonical lookup, two authorized status reads, full readback, then commit',async()=>{
  const f=commitFixture();assert.deepEqual(await f.api(scope,sessionId,new AbortController().signal),f.receipt);assert.deepEqual(f.calls,['lookup','work','read','work','commit']);
@@ -66,4 +70,20 @@ test('lost acknowledgement recovers only by explicit lookup, without another rea
 test('corrupt readback or switched actor prevents commit',async()=>{
  const f=commitFixture();f.corrupt();await assert.rejects(f.api(scope,sessionId,new AbortController().signal));assert.equal(f.calls.includes('commit'),false);
  for(const n of [2,3,4]){const x=commitFixture();x.switchAt(n);await assert.rejects(x.api(scope,sessionId,new AbortController().signal));assert.equal(x.calls.includes('commit'),false);}
+});
+
+test('staff repository requires staff scope and routes evidence separately',async()=>{
+ const staffScope={...scope,draftId:uid(22)};const calls:{op:MultipartHttpOperation;args:Record<string,unknown>}[]=[];let value:unknown=start;
+ const repo=createHttpStaffMultipartRepository({async staffMultipart(op,args){calls.push({op,args});return value;}},bindHttpMultipart(async()=>actor,manifest));
+ await assert.rejects(repo.begin(scope));assert.equal(calls.length,0);
+ assert.deepEqual(await repo.begin(staffScope),start);assert.equal(calls[0].args.p_draft,staffScope.draftId);
+ value=uploading.progress;assert.deepEqual(await repo.record(start,{kind:'start',providerId:generation}),uploading.progress);
+ assert.equal(Object.hasOwn(calls[1].args,'p_actor'),false);
+});
+test('staff commit verifies full object and recovers exact draft receipt after lost response',async()=>{
+ const f=commitFixture(true);await assert.rejects(f.api(scope,sessionId,new AbortController().signal));assert.equal(f.calls.length,0);
+ f.lose();await assert.rejects(f.api(f.activeScope,sessionId,new AbortController().signal));
+ assert.deepEqual(await f.api(f.activeScope,sessionId,new AbortController().signal),f.receipt);
+ assert.deepEqual(f.calls,['lookup','work','read','work','commit','lookup']);
+ const corrupt=commitFixture(true);corrupt.corrupt();await assert.rejects(corrupt.api(corrupt.activeScope,sessionId,new AbortController().signal));assert.equal(corrupt.calls.includes('commit'),false);
 });

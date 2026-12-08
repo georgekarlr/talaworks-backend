@@ -43,7 +43,7 @@ test('signed machine claims allow only exact purpose RPCs and never send credent
   assert.equal(init?.method,'POST');
   if(mode==='rpc-redirect')return new Response(null,{status:307,headers:{location:'https://foreign.invalid/rpc'}});
   if(mode==='oversize')return Response.json('x'.repeat(65536));
-  assert.ok(['/rest/v1/rpc/tw_attachment_http_transfer_probe','/rest/v1/rpc/tw_attachment_http_reserve','/rest/v1/rpc/tw_attachment_http_file_control','/rest/v1/rpc/tw_attachment_http_staff_output_page','/rest/v1/rpc/tw_attachment_http_staff_output_command','/rest/v1/rpc/tw_attachment_http_output_reserve','/rest/v1/rpc/tw_attachment_http_output_claim','/rest/v1/rpc/tw_attachment_http_output_record_stored','/rest/v1/rpc/tw_attachment_http_output_commit_verified'].includes(url.pathname));
+  assert.ok(['/rest/v1/rpc/tw_attachment_http_transfer_probe','/rest/v1/rpc/tw_attachment_http_reserve','/rest/v1/rpc/tw_attachment_http_file_control','/rest/v1/rpc/tw_attachment_http_staff_output_page','/rest/v1/rpc/tw_attachment_http_staff_output_command','/rest/v1/rpc/tw_attachment_http_output_reserve','/rest/v1/rpc/tw_attachment_http_output_claim','/rest/v1/rpc/tw_attachment_http_output_record_stored','/rest/v1/rpc/tw_attachment_http_output_commit_verified' ,'/rest/v1/rpc/tw_attachment_http_staff_multipart_begin','/rest/v1/rpc/tw_attachment_http_staff_multipart_work','/rest/v1/rpc/tw_attachment_http_staff_multipart_record','/rest/v1/rpc/tw_attachment_http_staff_multipart_lookup','/rest/v1/rpc/tw_attachment_http_staff_multipart_commit'].includes(url.pathname));
   return Response.json(true);
  };
  const client=createAttachmentMachineClient(config,async()=>token,http);
@@ -57,7 +57,9 @@ test('signed machine claims allow only exact purpose RPCs and never send credent
  await assert.rejects(client.staffOutput('arbitrary' as never,{}));
  for(const op of ['reserve','claim','recordStored','commitVerified'] as const)assert.equal(await client.outputTransfer(op,{}),true);
  await assert.rejects(client.outputTransfer('arbitrary' as never,{}));
- assert.equal(calls.length,18);
+ for(const op of ['begin','work','record','lookup','commit'] as const)assert.equal(await client.staffMultipart(op,{}),true);
+ await assert.rejects(client.staffMultipart('arbitrary' as never,{}));
+ assert.equal(calls.length,28);
  for(const patch of [{role:'authenticated'},{role:'tw_attachment_http_cleanup'},{sub:session},{exp:now+301}]){
   token=await mint(patch);calls.length=0;assert.equal(await client.probe(),false);assert.deepEqual(calls,['/auth/v1/.well-known/jwks.json']);
  }
@@ -70,5 +72,6 @@ test('signed machine claims allow only exact purpose RPCs and never send credent
  await assert.rejects(cleanup.staffOutput('page',{}),/ATTACHMENT_HTTP_IDENTITY_UNAVAILABLE/);
  await assert.rejects(cleanup.staffOutput('command',{}),/ATTACHMENT_HTTP_IDENTITY_UNAVAILABLE/);
  for(const op of ['reserve','claim','recordStored','commitVerified'] as const)await assert.rejects(cleanup.outputTransfer(op,{}),/ATTACHMENT_HTTP_IDENTITY_UNAVAILABLE/);
+ for(const op of ['begin','work','record','lookup','commit'] as const)await assert.rejects(cleanup.staffMultipart(op,{}),/ATTACHMENT_HTTP_IDENTITY_UNAVAILABLE/);
  assert.equal(calls.length,0);
 });

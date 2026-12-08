@@ -8,10 +8,12 @@ const fail=():never=>{throw Error('MULTIPART_REPOSITORY_UNAVAILABLE');};
 const id=(x:unknown):x is string=>typeof x==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(x);
 const opaque=(x:unknown):x is string=>typeof x==='string'&&/^[A-Za-z0-9._-]{1,512}$/.test(x);
 export type MultipartMachineClient=Pick<ReturnType<typeof createAttachmentMachineClient>,'multipart'>;
-export function multipartScopeArgs(input:MultipartScope){
+export type StaffMultipartMachineClient=Pick<ReturnType<typeof createAttachmentMachineClient>,'staffMultipart'>;
+export type MultipartHttpKind='applicant'|'staff';
+export function multipartScopeArgs(input:MultipartScope,kind:MultipartHttpKind='applicant'){
  const s=validateMultipartScope(input);
- // Staff output multipart has a separate review milestone.
- if(s.draftId!==null)return fail();
+ // Separate paths; neither accepts the other domain's scope.
+ if(kind==='applicant'?s.draftId!==null:kind==='staff'?s.draftId===null:true)return fail();
  return {p_submission:s.submissionId,p_draft:s.draftId,p_res:s.reservationId,p_case_revision:s.caseRevision,p_revision:s.revision};
 }
 export function bindHttpMultipart(verify:()=>Promise<VerifiedActor>,manifest:readonly RuntimeDestination[]){
@@ -33,11 +35,11 @@ export function bindHttpMultipart(verify:()=>Promise<VerifiedActor>,manifest:rea
   return w;
  }};
 }
-export function createHttpMultipartRepository(client:MultipartMachineClient,context:ReturnType<typeof bindHttpMultipart>):MultipartRepository{
+function createScopedHttpMultipartRepository(client:MultipartMachineClient,context:ReturnType<typeof bindHttpMultipart>,domain:MultipartHttpKind):MultipartRepository{
  const {bound,actorArgs,scoped}=context;
  async function work(input:MultipartScope,sessionId:string,kind:'status'|'part'|'finish',intent?:PartIntent){
   if(!id(sessionId))return fail();
-  const scope=multipartScopeArgs(input),i=intent?{...intent}:undefined;
+  const scope=multipartScopeArgs(input,domain),i=intent?{...intent}:undefined;
   const w=scoped(parseMultipartWork(await client.multipart('work',{...await actorArgs(),...scope,p_session:sessionId,p_kind:kind,p_part:i?.partNumber??null,p_offset:i?.offset??null,p_bytes:i?.bytes??null,p_sha1:i?.sha1??null,p_sha256:i?.sha256??null})));
   if(w.target.sessionId!==sessionId||kind==='status'&&w.action!=='status'||kind==='finish'&&!['finish','reconcile_finish','finished'].includes(w.action)||kind==='part'&&!['write','reconcile','confirmed'].includes(w.action))return fail();
   if(i){const p=parsePartIntent(i,w.target);if(w.action==='confirmed'?w.progress.confirmedParts<p.partNumber:w.progress.pendingPart!==p.partNumber)return fail();}
@@ -45,7 +47,7 @@ export function createHttpMultipartRepository(client:MultipartMachineClient,cont
  }
  return {
   async begin(input){
-   const scope=multipartScopeArgs(input);
+   const scope=multipartScopeArgs(input,domain);
    const w=scoped(parseMultipartWork(await client.multipart('begin',{...await actorArgs(),...scope})));
    if(!['start','reconcile_start','status'].includes(w.action))return fail();
    return w;
@@ -74,4 +76,11 @@ export function createHttpMultipartRepository(client:MultipartMachineClient,cont
    return p;
   }
  };
+}
+
+export function createHttpMultipartRepository(client:MultipartMachineClient,context:ReturnType<typeof bindHttpMultipart>):MultipartRepository{
+ return createScopedHttpMultipartRepository(client,context,'applicant');
+}
+export function createHttpStaffMultipartRepository(client:StaffMultipartMachineClient,context:ReturnType<typeof bindHttpMultipart>):MultipartRepository{
+ return createScopedHttpMultipartRepository({multipart:(operation,args)=>client.staffMultipart(operation,args)},context,'staff');
 }
