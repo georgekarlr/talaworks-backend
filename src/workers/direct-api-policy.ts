@@ -1,6 +1,7 @@
 // Direct production API policy; no generic proxy, no secret in a URL.
 import {normalizeIdentityPost} from './json-request.ts';
 import {organizationMethods} from './organization-routes.ts';
+import {dataRoute,dataReview} from './data-routes.ts';
 import {groupRoute,groupReview} from './group-routes.ts';
 import {readinessFailureStages} from './native-identity-probe.ts';
 export const API_ORIGIN='https://talaworks-api.ceintelly.com';
@@ -104,7 +105,9 @@ export async function dispatchDirectApi(request:Request,env:Bindings,frontend:st
   if(organization&&!orgOn)return unavailable();
   const group=groupRoute(path),groups=groupReview(env);
   if(group&&!groups[group.feature])return unavailable();
-  const scoped=organization??group?.methods;
+  const data=dataRoute(path),features=dataReview(env);
+  if(data&&!features[data.feature])return unavailable();
+  const scoped=organization??group?.methods??data?.methods;
   // CLI-only acceptance: exact identity/approved organization routes, bounded expiry,
   // proof on every request, no browser origin or CORS preflight.
   if(acceptanceOn){
@@ -123,7 +126,7 @@ export async function dispatchDirectApi(request:Request,env:Bindings,frontend:st
   const method=request.method;
   if(!methods.includes(method))return error(request,frontend,405,'METHOD_NOT_ALLOWED');
   if(acceptanceOn||scoped||credentialRoutes.has(path)){
-   const allowed=await limit(request,env,acceptanceOn?'acceptance':group?'group':organization?'organization':'auth');
+   const allowed=await limit(request,env,acceptanceOn?'acceptance':data?'data':group?'group':organization?'organization':'auth');
    if(allowed!=='allowed')return allowed==='limited'?error(request,frontend,429,'RATE_LIMITED'):unavailable();
   }
   if(method==='POST'){
