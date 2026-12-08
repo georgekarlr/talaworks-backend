@@ -16,7 +16,7 @@ const flags=Object.fromEntries(['API','PUBLIC_API','STORAGE_ROUTES','ORGANIZATIO
 const {privateKey,publicKey}=await generateKeyPair('ES256'),jwk={...await exportJWK(publicKey),kid:'fixture',alg:'ES256'};
 const events=[],tokens=new Set();
 const extraApplicants=new Map([['fixture-applicant-two-000000000000',{id:uid(20),sid:uid(21)}],['fixture-applicant-three-000000000000',{id:uid(22),sid:uid(23)}]]);
-let pageStress=false,oversizePage=false,holdReads=null,heldReads=0;
+let pageStress=false,oversizePage=false,holdReads=null,heldReads=0,holdPages=null,heldPages=0;
 const longMime='application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 const allMimes=['application/pdf','image/png','image/jpeg','image/webp',longMime,'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','application/vnd.openxmlformats-officedocument.presentationml.presentation','text/csv','text/plain'];
 // Stress JSON escaping as well as UTF-8; the existing label parser accepts
@@ -60,6 +60,7 @@ const outboundService=async req=>{
   if(op==='tw_d2_my_attachment_page'||op==='tw_d2_submitted_attachment_page'){
    assert.equal(auth,'Bearer '+applicantToken);assert.equal(a.p_submission,submissionId);assert.equal(a.p_limit,100);assert.equal(a.p_after,null);
    if(op==='tw_d2_my_attachment_page'){assert.equal(a.p_revision,2);return Response.json(bigDraft);}
+   if(holdPages){heldPages++;await holdPages;}
    return Response.json(bigSubmitted);
   }
   assert.ok(tokens.has(auth));assert.deepEqual(a.p_manifest,manifest);assert.equal(a.p_submission,submissionId);
@@ -167,7 +168,10 @@ try{
  for(const [url,token,expected,label] of pageCases){
   const started=performance.now(),response=await run(runtime,url,token);assert.equal(response.status,200,await response.clone().text());
   const body=await response.text();assert.deepEqual(JSON.parse(body),expected);
-  assert.equal(Number(response.headers.get('content-length')),Buffer.byteLength(body));
+  // JSON uses the decoded payload contract; the final transport may compress
+  // or stream it and omit Content-Length. Binary downloads remain strict.
+  const length=response.headers.get('content-length');
+  if(length!==null&&!response.headers.has('content-encoding'))assert.equal(Number(length),Buffer.byteLength(body));
   console.log('MAXIMUM PAGE: '+label+' '+Buffer.byteLength(body)+' bytes '+Math.round(performance.now()-started)+' ms');
  }
  oversizePage=true;r=await run(runtime,base+'/approval-output-pages?limit=100',applicantToken);assert.equal(r.status,503);assert.deepEqual(await r.json(),{error:'SERVICE_UNAVAILABLE'});oversizePage=false;pageStress=false;
@@ -186,10 +190,29 @@ try{
   }
   assert.equal(events.slice(n).some(x=>x.startsWith('b2_')||x==='tw_attachment_http_released_output_target'),false);
  }finally{release();holdReads=null;const results=await Promise.all(pending);
-  for(const response of results){assert.equal(response.status,200,await response.clone().text());assert.equal(createHash('sha256').update(Buffer.from(await response.arrayBuffer())).digest('hex'),sha256);}
+  for(const response of results){if(response.status!==200)assert.fail('download status '+response.status+': '+await response.text());assert.equal(response.headers.get('content-length'),String(size));assert.equal(createHash('sha256').update(Buffer.from(await response.arrayBuffer())).digest('hex'),sha256);}
  }
  r=await run(runtime,download,'fixture-applicant-three-000000000000');assert.equal(r.status,200);assert.equal(createHash('sha256').update(Buffer.from(await r.arrayBuffer())).digest('hex'),sha256);
  console.log('CONCURRENT MAXIMUM DOWNLOADS: 2 admitted, same actor and third denied, slot reused; '+Math.round(performance.now()-started)+' ms total (local synthetic elapsed time, not isolate memory)');
+
+ // Prove the total in-flight ceiling with real bridge requests, not only
+ // heavy operations. Hold the caller-authorized RPC, then verify the ninth
+ // request is rejected before Auth/RPC dispatch and a slot is reusable.
+ let releasePages;holdPages=new Promise(resolve=>{releasePages=resolve;});heldPages=0;
+ const pageUrl=base+'/submitted-attachment-pages?limit=100';
+ const queued=Array.from({length:8},()=>run(runtime,pageUrl,applicantToken));
+ try{
+  const until=Date.now()+8000;while(heldPages<8&&Date.now()<until)await new Promise(resolve=>setTimeout(resolve,10));
+  assert.equal(heldPages,8,'eight requests must reach the held caller RPC');
+  n=events.length;
+  const rejected=await run(runtime,pageUrl,applicantToken);
+  assert.equal(rejected.status,429,await rejected.clone().text());assert.deepEqual(await rejected.json(),{error:'TRY_AGAIN_LATER'});assert.equal(events.length,n);
+ }finally{
+  releasePages();holdPages=null;
+  for(const response of await Promise.all(queued))assert.deepEqual(await ok(response),bigSubmitted);
+ }
+ assert.deepEqual(await ok(await run(runtime,pageUrl,applicantToken)),bigSubmitted);
+ console.log('CONCURRENT JSON ADMISSION: 8 admitted, ninth denied before Auth/RPC, slot reused');
  assert.equal(events.filter(x=>x==='b2_get_upload_url').length,1);assert.equal(events.filter(x=>x==='tw_attachment_http_output_commit_verified').length,1);assert.ok(events.indexOf('tw_attachment_http_output_record_stored')<events.indexOf('b2_download_file_by_id'));
 }finally{await runtime.dispose();}
 for(const review of [{...cfg.review,staffPages:false,staffTransfers:false},{...cfg.review,releasedDownloads:false}]){

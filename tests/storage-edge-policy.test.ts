@@ -134,3 +134,16 @@ test('candidate capability projection never advertises legacy fallback or disabl
  assert.throws(()=>projectWorkerCapabilities({...base,capabilities:{...base.capabilities,attachmentTransfer:true}},env,caps));
  assert.throws(()=>projectWorkerCapabilities({...base,capabilities:{...base.capabilities,privateKey:'fixture'}},env,caps));
 });
+test('eight-request ceiling includes pending verification and releases slots on settlement',async()=>{
+ const env={...flags,TALAWORKS_STORAGE_RATE_LIMITER:{async limit(){return {success:true};}}};
+ let release!:()=>void,entered=0,dispatched=0;
+ const hold=new Promise<void>(r=>{release=r;});
+ const run=createStorageEdgeDispatcher(frontend,caps,async()=>{entered++;await hold;return actor;},async()=>{dispatched++;return Response.json({ok:true});});
+ const pending=Array.from({length:8},()=>run(req(base+'/attachments'),env));
+ try{
+  while(entered<8)await new Promise(r=>setImmediate(r));
+  const ninth=await run(req(base+'/attachments'),env);
+  assert.equal(ninth.status,429);assert.deepEqual(await ninth.json(),{error:'TRY_AGAIN_LATER'});assert.equal(entered,8);assert.equal(dispatched,0);
+ }finally{release();for(const response of await Promise.all(pending))assert.equal(response.status,200);}
+ assert.equal((await run(req(base+'/attachments'),env)).status,200);assert.equal(dispatched,9);
+});
