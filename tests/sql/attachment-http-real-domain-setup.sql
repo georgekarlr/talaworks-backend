@@ -36,14 +36,14 @@ update tw_identity.data_intake_gate set enabled=true,processing_enabled=true,att
  attachment_reservations_enabled=true,attachment_transfers_enabled=true,attachment_cleanup_enabled=true,
  file_lifecycle_enabled=true,managed_cleanup_worker_enabled=true,attachment_downloads_enabled=true where singleton;
 insert into tw_identity.intake_rule_versions(org_id,group_id,version,instructions,metadata_fields,repeat_policy,published_by)
-values ('20000000-0000-4000-8000-000000000001','30000000-0000-4000-8000-000000000001',1,'Fixture','[]','concurrent','00000000-0000-4000-8000-000000000001');
+values ('20000000-0000-4000-8000-000000000001','30000000-0000-4000-8000-000000000001',1,'Fixture instructions','[{"id":"40000000-0000-4000-8000-000000000001","label":"Amount","type":"number","required":true}]','concurrent','00000000-0000-4000-8000-000000000001');
 insert into tw_identity.attachment_rule_versions(org_id,group_id,rule_version,mode,destination_id,slots,published_by)
 values ('20000000-0000-4000-8000-000000000001','30000000-0000-4000-8000-000000000001',1,'talaworks_managed','60000000-0000-4000-8000-000000000001','[{"slotId":"70000000-0000-4000-8000-000000000001","label":"Fixture document","minFiles":1,"maxFiles":2,"maxBytes":1024,"allowedMimeTypes":["application/pdf"]}]','00000000-0000-4000-8000-000000000001');
 -- Publish both immutable policies before any case uses this version.
 insert into tw_identity.approval_output_rule_versions(org_id,group_id,rule_version,policy,destination_id,slots)
 values ('20000000-0000-4000-8000-000000000001','30000000-0000-4000-8000-000000000001',1,'required_files','60000000-0000-4000-8000-000000000001','[{"slotId":"70000000-0000-4000-8000-000000000002","label":"Decision document","minFiles":1,"maxFiles":2,"maxBytes":1024,"allowedMimeTypes":["application/pdf"]}]');
-insert into tw_identity.data_submissions(id,org_id,group_id,applicant_id,rule_version,creation_key)
-values ('80000000-0000-4000-8000-000000000001','20000000-0000-4000-8000-000000000001','30000000-0000-4000-8000-000000000001','00000000-0000-4000-8000-000000000002',1,gen_random_uuid());
+insert into tw_identity.data_submissions(id,org_id,group_id,applicant_id,rule_version,creation_key,metadata_values)
+values ('80000000-0000-4000-8000-000000000001','20000000-0000-4000-8000-000000000001','30000000-0000-4000-8000-000000000001','00000000-0000-4000-8000-000000000002',1,gen_random_uuid(),'{"40000000-0000-4000-8000-000000000001":42}');
 
 -- The existing TLS fixture seeds a cleanup target; here we instead create
 -- the real plan and activate the group for authorized HTTP reservations.
