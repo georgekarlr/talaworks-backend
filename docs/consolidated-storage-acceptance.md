@@ -28,8 +28,8 @@ Before: isolated storage harness did not serve authenticated capability discover
 | --- | --- | --- |
 | 10 MiB object/part maximum | Actual workerd single and multipart boundary tests | Heap/native memory and runtime copies not measured |
 | 2 heavy operations / 1 per actor, 8 total per isolate | Local guard | No cross-isolate or deployment-wide lease |
-| 16 KiB request JSON, 64 KiB machine RPC response, 256 KiB edge JSON | Explicit body collectors | Legacy status and lifecycle responses need maximum-shape proof, including UTF-8 and escaping |
-| 100 rows per page, 5 slots | Strict parsers | Verify maximum DTO sizes and upstream RPC capacity; no silent truncation |
+| 16 KiB request JSON, 64 KiB machine RPC response (128 KiB released page only), 256 KiB edge JSON | Explicit body collectors | Legacy status and lifecycle responses need maximum-shape proof, including UTF-8 and escaping |
+| 100 rows per page, 5 slots | Strict parsers | Maximum-shape synthetic regression added; legacy status and lifecycle shapes still open; no silent truncation |
 | 45 s request collection, 30 s response collection | Bounded readers | End-to-end deadlines, slow client and cancellation effects not fully measured |
 | Machine issuance per request | Synthetic provider tests | Hosted session accumulation, issuance rate and signing profile not accepted |
 
@@ -45,3 +45,8 @@ Source-level accounting is not an upper bound: a 10 MiB single transfer allocate
 6. Review immutable bundle, environment gates, deployment and rollback approvals; no activation until evidence recorded and reviewed. Keep prior approved configuration and rollback procedure. Disabling intake must not prevent authorized cleanup of pending evidence.
 
 No production schema, secrets, provider data or deployment changes in this slice. No UI/user manual changes. All hosted and resource acceptance steps remain open.
+
+
+## 13D4B resource fixture
+
+Source review found parser-valid 100-row released-output pages with escaped 80-code-unit labels can exceed 64 KiB (approximately 71 KiB). Increase only released-output page RPC response envelope to 128 KiB; keep all other machine RPCs at 64 KiB and edge at 256 KiB. CI fixtures cover all four page types with 100 rows and five slots where applicable, control-character escaping (non-NUL), multibyte labels, exact response length and over-limit denial. These are parser-valid synthetic maximum-shape samples, not proof of actual hosted SQL label acceptance. Integrated 10 MiB staff transfer and simultaneous 10 MiB released downloads exercise local two-heavy-operation guard, duplicate actor and third actor denial before provider I/O and slot reuse. CI logs report actual wire response bytes and local elapsed time only. Peak isolate memory, CPU, slow external clients, eight-request total ceiling under workerd, concurrent maximum uploads, distributed admission, legacy unbounded status/lifecycle and hosted acceptance remain open. No production changes or capacity increase.

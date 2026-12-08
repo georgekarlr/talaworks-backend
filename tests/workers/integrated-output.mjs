@@ -8,13 +8,27 @@ const {Miniflare}=require('miniflare');
 const uid=n=>'10000000-0000-4000-8000-'+String(n).padStart(12,'0');
 const subject=uid(1),machineSession=uid(2),principal=uid(3),actorSession=uid(4),submissionId=uid(5),destinationId=uid(6),reservationId=uid(7),slotId=uid(8),attachmentId=uid(9),objectId=uid(10),attemptId=uid(11),draftId=uid(12),applicant=uid(13),applicantSession=uid(14);
 const origin='https://example.supabase.co',staffToken='fixture-staff-token-000000000000',applicantToken='fixture-applicant-token-000000000000',generation='fixture-output-generation',mime='text/plain';
-const data=Buffer.from('Synthetic verified approval output'),size=data.length,sha256=createHash('sha256').update(data).digest('hex'),sha1=createHash('sha1').update(data).digest('hex');
+const data=Buffer.alloc(10*1024*1024,65),size=data.length,sha256=createHash('sha256').update(data).digest('hex'),sha1=createHash('sha1').update(data).digest('hex');
 const store={destinationId,accountId:'fixture-account',bucketId:'fixture-bucket',prefix:'review/',keyId:'fixture-transfer-key',applicationKey:'synthetic-transfer-secret-123'};
 const name=store.prefix+destinationId+'/'+objectId,fingerprint=createHash('sha256').update(JSON.stringify(['b2-native-v4',destinationId,store.accountId,store.bucketId,store.prefix+destinationId+'/'])).digest('hex'),manifest=[{destinationId,mode:'byos',fingerprint}];
 const cfg={review:{enabled:true,reviewed:true,fileLifecycle:true,staffPages:true,staffTransfers:true,releasedPages:true,releasedDownloads:true},machine:{reviewed:true,issuanceReviewed:true,url:origin,publishableKey:'sb_publishable_fixture',purpose:'transfer',subject,email:'transfer@example.invalid',password:'x'.repeat(40)},byos:[store]};
 const flags=Object.fromEntries(['API','PUBLIC_API','STORAGE_ROUTES','ORGANIZATION','GROUP_DIRECTORY','GROUP_INTAKE','DATA_INTAKE','DATA_PROCESSING','ATTACHMENT_PLANNING'].map(x=>['TALAWORKS_WORKER_'+x+'_REVIEWED','true']));
 const {privateKey,publicKey}=await generateKeyPair('ES256'),jwk={...await exportJWK(publicKey),kid:'fixture',alg:'ES256'};
 const events=[],tokens=new Set();
+const extraApplicants=new Map([['fixture-applicant-two-000000000000',{id:uid(20),sid:uid(21)}],['fixture-applicant-three-000000000000',{id:uid(22),sid:uid(23)}]]);
+let pageStress=false,oversizePage=false,holdReads=null,heldReads=0;
+const longMime='application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+const allMimes=['application/pdf','image/png','image/jpeg','image/webp',longMime,'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','application/vnd.openxmlformats-officedocument.presentationml.presentation','text/csv','text/plain'];
+// Stress JSON escaping as well as UTF-8; the existing label parser accepts
+// these non-NUL characters. Fixtures are parser-valid, not real user data.
+const labels=['\u0001'.repeat(80),'界'.repeat(80),'😀'.repeat(40),'\\'.repeat(80),'\"'.repeat(80)];
+const bigSlots=Array.from({length:5},(_,n)=>({slotId:uid(100+n),label:labels[n],minFiles:1,maxFiles:20,maxBytes:10485760,allowedMimeTypes:allMimes}));
+const slotCounts=bigSlots.map(s=>({slotId:s.slotId,activeCount:20,committedCount:20}));
+const bigRows=Array.from({length:100},(_,n)=>({reservationId:uid(1000+n),slotId:bigSlots[n%5].slotId,bytes:10485760,mime:longMime,status:'committed',canRemove:false}));
+const bigStaff={summary:{submissionId,caseRevision:8,draftId,revision:2,policy:'required_files',released:true,activeCount:100,blockingCount:0,outputRequirementsMet:true,canReviewRelease:false,slotCounts},slots:bigSlots,allowedCommands:[],items:bigRows,nextCursor:bigRows.at(-1).reservationId};
+const bigReleased={submissionId,items:bigRows.map((r,n)=>({attachmentId:uid(2000+n),slotId:r.slotId,label:labels[0],bytes:r.bytes,mime:r.mime,available:true})),nextCursor:uid(2099)};
+const bigSubmitted={...bigReleased,items:bigReleased.items.map(({available,...r})=>r)};
+const bigDraft={summary:{submissionId,revision:2,ruleVersion:2147483646,activeCount:100,blockingCount:0,canUpload:true,allocationWithinQuota:true,attachmentRequirementsMet:true,slotCounts},slots:bigSlots,cleanupAvailable:true,items:bigRows.map((r,n)=>({...r,attachmentId:uid(2000+n),expiresAt:Number.MAX_SAFE_INTEGER})),nextCursor:bigRows.at(-1).reservationId};
 let issuance=0,created=false,reserved=false,claimed=false,stored=false,recorded=false,committed=false,released=false,revision=null,caseRevision=7,malformed=false,changed=false,readCount=0;
 const expiresAt=Date.now()+300000;
 const reserve={expectedRevision:1,slotId,idempotencyKey:uid(15),bytes:size,mime,sha256};
@@ -30,8 +44,9 @@ const outboundService=async req=>{
  const u=new URL(req.url),op=u.pathname.split('/').at(-1),auth=req.headers.get('authorization');events.push(op);
  if(u.origin===origin){
   if(op==='user'||op==='tw_c2_session'){
-   assert.ok(['Bearer '+staffToken,'Bearer '+applicantToken].includes(auth));
-   const staff=auth==='Bearer '+staffToken,id=staff?principal:applicant,sid=staff?actorSession:applicantSession;
+   const extra=extraApplicants.get(auth?.slice(7));
+   assert.ok(extra||['Bearer '+staffToken,'Bearer '+applicantToken].includes(auth));
+   const staff=auth==='Bearer '+staffToken,id=extra?.id??(staff?principal:applicant),sid=extra?.sid??(staff?actorSession:applicantSession);
    if(op==='user')return Response.json({id,email:'fixture@example.invalid',email_confirmed_at:'2026-01-01',is_anonymous:false});
    return Response.json({principal:{principalId:id},session:{principalId:id,sessionId:sid,authMethod:'native_tala'},identities:[{}]});
   }
@@ -41,12 +56,19 @@ const outboundService=async req=>{
    tokens.add('Bearer '+token);return Response.json({access_token:token,refresh_token:'fixture-refresh-'+issuance,token_type:'bearer',user:{id:subject}});
   }
   if(op==='jwks.json'){assert.equal(auth,null);return Response.json({keys:[jwk]});}
-  const a=await req.json();assert.ok(tokens.has(auth));assert.deepEqual(a.p_manifest,manifest);assert.equal(a.p_submission,submissionId);
+  const a=await req.json();
+  if(op==='tw_d2_my_attachment_page'||op==='tw_d2_submitted_attachment_page'){
+   assert.equal(auth,'Bearer '+applicantToken);assert.equal(a.p_submission,submissionId);assert.equal(a.p_limit,100);assert.equal(a.p_after,null);
+   if(op==='tw_d2_my_attachment_page'){assert.equal(a.p_revision,2);return Response.json(bigDraft);}
+   return Response.json(bigSubmitted);
+  }
+  assert.ok(tokens.has(auth));assert.deepEqual(a.p_manifest,manifest);assert.equal(a.p_submission,submissionId);
   const denial=()=>Response.json({code:'42501'},{status:403});
   if(op.startsWith('tw_attachment_http_released_output_')){
-   assert.equal(a.p_actor,applicant);assert.equal(a.p_session,applicantSession);
+   assert.ok(a.p_actor===applicant&&a.p_session===applicantSession||[...extraApplicants.values()].some(x=>x.id===a.p_actor&&x.sid===a.p_session));
    if(!released)return denial();
    if(op.endsWith('_page')){
+    if(pageStress){assert.equal(a.p_limit,100);assert.equal(a.p_after,null);if(oversizePage)return Response.json({...bigReleased,extra:'x'.repeat(131073)});return Response.json(bigReleased);}
     assert.equal(a.p_limit,1);assert.ok(a.p_after===null||a.p_after===attachmentId);
     return Response.json({submissionId,items:a.p_after===null?[{attachmentId,slotId,label:'Approval document',bytes:size,mime,available:true}]:[],nextCursor:null});
    }
@@ -58,7 +80,7 @@ const outboundService=async req=>{
   }
   if(op==='tw_attachment_http_staff_output_page'){
    if(a.p_case_revision!==caseRevision||(!a.p_discover&&a.p_revision!==revision))return denial();
-   assert.equal(a.p_discover,a.p_revision===null);assert.equal(a.p_limit,1);
+   assert.equal(a.p_discover,a.p_revision===null);if(pageStress){assert.equal(a.p_limit,100);assert.equal(a.p_after,null);return Response.json(bigStaff);}assert.equal(a.p_limit,1);
    const page=staffPage(a.p_after,a.p_limit);
    if(malformed)page.summary.generation=generation;
    return Response.json(page);
@@ -102,6 +124,7 @@ const outboundService=async req=>{
   assert.deepEqual(Buffer.from(await req.arrayBuffer()),data);stored=true;return Response.json({bucketId:store.bucketId,fileName:name,contentLength:size,contentSha1:sha1,action:'upload',fileId:generation});
  }
  assert.equal(op,'b2_download_file_by_id');assert.ok(recorded&&stored);assert.equal(auth,'transfer-provider-token');assert.equal(u.searchParams.get('fileId'),generation);readCount++;
+ if(holdReads){heldReads++;await holdReads;}
  return new Response(data,{headers:{'X-Bz-File-Id':generation,'X-Bz-File-Name':name,'Content-Length':String(size)}});
 };
 const common={modules:true,modulesRoot:process.env.WORKERS_TEST_DIR,scriptPath:resolve(process.env.WORKERS_TEST_DIR,'integrated-storage-test.mjs'),compatibilityDate:'2026-07-30',compatibilityFlags:['nodejs_compat','enable_nodejs_http_server_modules'],cf:false,host:'127.0.0.1',outboundService,ratelimits:{TALAWORKS_STORAGE_RATE_LIMITER:{namespace_id:'12361',simple:{limit:50,period:60}}}};
@@ -136,6 +159,37 @@ try{
  readCount=0;r=await run(runtime,download,applicantToken);assert.equal(r.status,200);assert.equal(r.headers.get('content-length'),String(size));assert.equal(r.headers.get('content-disposition'),'attachment');assert.equal(r.headers.get('x-talaworks-verified-length'),null);assert.equal(r.headers.get('cache-control'),'private, no-store');assert.deepEqual(Buffer.from(await r.arrayBuffer()),data);
  changed=true;readCount=0;r=await run(runtime,download,applicantToken);assert.equal(r.status,403);assert.deepEqual(await r.json(),{error:'ATTACHMENT_READ_UNAVAILABLE'});changed=false;
  for(const path of [base+'/approval-outputs',base+'/output-management',base+'/submitted-attachments']){n=events.length;r=await run(runtime,path);assert.equal(r.status,503);assert.equal(events.length,n);}
+
+ // Full 100-row page and five-slot projections, including escaping expansion.
+ pageStress=true;
+ const pageCases=[[staff+'?caseRevision=8&revision=2&limit=100',staffToken,bigStaff,'staff'],[base+'/approval-output-pages?limit=100',applicantToken,bigReleased,'released'],[base+'/submitted-attachment-pages?limit=100',applicantToken,bigSubmitted,'submitted'],[base+'/draft-attachment-pages?revision=2&limit=100',applicantToken,bigDraft,'draft']];
+ assert.ok(Buffer.byteLength(JSON.stringify(bigReleased))>65536);
+ for(const [url,token,expected,label] of pageCases){
+  const started=performance.now(),response=await run(runtime,url,token);assert.equal(response.status,200,await response.clone().text());
+  const body=await response.text();assert.deepEqual(JSON.parse(body),expected);
+  assert.equal(Number(response.headers.get('content-length')),Buffer.byteLength(body));
+  console.log('MAXIMUM PAGE: '+label+' '+Buffer.byteLength(body)+' bytes '+Math.round(performance.now()-started)+' ms');
+ }
+ oversizePage=true;r=await run(runtime,base+'/approval-output-pages?limit=100',applicantToken);assert.equal(r.status,503);assert.deepEqual(await r.json(),{error:'SERVICE_UNAVAILABLE'});oversizePage=false;pageStress=false;
+ // Hold provider reads to make overlap deterministic. The same isolate
+ // must admit two distinct actors and deny a duplicate and third actor
+ // before any additional provider read. No production data or network.
+ let release;holdReads=new Promise(resolve=>{release=resolve;});heldReads=0;
+ const started=performance.now(),first=run(runtime,download,applicantToken),second=run(runtime,download,'fixture-applicant-two-000000000000');
+ let pending=[first,second];
+ try{
+  const until=Date.now()+8000;while(heldReads<2&&Date.now()<until)await new Promise(resolve=>setTimeout(resolve,10));
+  assert.equal(heldReads,2,'two independent reads must reach the provider concurrently');
+  n=events.length;
+  for(const token of [applicantToken,'fixture-applicant-three-000000000000']){
+   const denied=await run(runtime,download,token);assert.equal(denied.status,429,await denied.clone().text());assert.deepEqual(await denied.json(),{error:'TRY_AGAIN_LATER'});
+  }
+  assert.equal(events.slice(n).some(x=>x.startsWith('b2_')||x==='tw_attachment_http_released_output_target'),false);
+ }finally{release();holdReads=null;const results=await Promise.all(pending);
+  for(const response of results){assert.equal(response.status,200,await response.clone().text());assert.equal(createHash('sha256').update(Buffer.from(await response.arrayBuffer())).digest('hex'),sha256);}
+ }
+ r=await run(runtime,download,'fixture-applicant-three-000000000000');assert.equal(r.status,200);assert.equal(createHash('sha256').update(Buffer.from(await r.arrayBuffer())).digest('hex'),sha256);
+ console.log('CONCURRENT MAXIMUM DOWNLOADS: 2 admitted, same actor and third denied, slot reused; '+Math.round(performance.now()-started)+' ms total (local synthetic elapsed time, not isolate memory)');
  assert.equal(events.filter(x=>x==='b2_get_upload_url').length,1);assert.equal(events.filter(x=>x==='tw_attachment_http_output_commit_verified').length,1);assert.ok(events.indexOf('tw_attachment_http_output_record_stored')<events.indexOf('b2_download_file_by_id'));
 }finally{await runtime.dispose();}
 for(const review of [{...cfg.review,staffPages:false,staffTransfers:false},{...cfg.review,releasedDownloads:false}]){

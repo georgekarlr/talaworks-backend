@@ -120,12 +120,12 @@ export function createAttachmentMachineClient(config:MachineConfig,tokenProvider
   await verifyToken(token);
   return token;
  }
- async function rpc(name:string,args:Record<string,unknown>){
+ async function rpc(name:string,args:Record<string,unknown>,responseLimit=65536){
   try{
    const body=JSON.stringify(args);
    if(new TextEncoder().encode(body).length>16384)return fail();
    const token=await authenticatedToken();
-   return await request('/rest/v1/rpc/'+name,{method:'POST',headers:{apikey:publishableKey,authorization:'Bearer '+token,'content-type':'application/json'},body},65536);
+   return await request('/rest/v1/rpc/'+name,{method:'POST',headers:{apikey:publishableKey,authorization:'Bearer '+token,'content-type':'application/json'},body},responseLimit);
   }catch{return fail();}
  }
  return {
@@ -145,7 +145,9 @@ export function createAttachmentMachineClient(config:MachineConfig,tokenProvider
   },
   async releasedOutput(operation:ReleasedOutputHttpOperation,args:Record<string,unknown>):Promise<unknown>{
    if(purpose!=='transfer'||!Object.hasOwn(releasedOutputOperations,operation))return fail();
-   return rpc(releasedOutputOperations[operation],args);
+   // A 100-row page with escaped 80-code-unit labels can exceed 64 KiB.
+   // Only this bounded page projection needs the larger response envelope.
+   return rpc(releasedOutputOperations[operation],args,operation==='page'?131072:65536);
   },
   async staffOutput(operation:StaffOutputHttpOperation,args:Record<string,unknown>):Promise<unknown>{
    if(purpose!=='transfer'||!Object.hasOwn(staffOutputOperations,operation))return fail();
