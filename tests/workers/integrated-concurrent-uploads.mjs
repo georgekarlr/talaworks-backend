@@ -11,7 +11,7 @@ import {createRequire} from 'node:module';
 import {startWorkerdSample} from './workerd-process-sample.mjs';
 const require=createRequire(process.env.WORKERS_TEST_DIR+'/package.json');
 const {Miniflare}=require('miniflare');
-async function exerciseUploads(distributed=false,cancellation=false){
+async function exerciseUploads(distributed=false,cancellation=false,errorParity=false){
 const uid=n=>'10000000-0000-4000-8000-'+String(n).padStart(12,'0');
 const origin='https://example.supabase.co',subject=uid(1),machineSession=uid(2),destinationId=uid(3),slotId=uid(4),size=distributed?41:10*1024*1024,mime='text/plain';
 const store={destinationId,accountId:'fixture-account',bucketId:'fixture-bucket',prefix:'review/',keyId:'fixture-transfer-key',applicationKey:'synthetic-transfer-secret-123'};
@@ -27,7 +27,7 @@ const fixtures=Array.from({length:3},(_,n)=>{
 for(const f of fixtures){f.name=store.prefix+destinationId+'/'+f.objectId;f.receipt={attachmentId:f.attachmentId,submissionId:f.submissionId,slotId,revision:2,bytes:size,mime};}
 const tokens=new Set();let issued=0,held=0,release,hold=new Promise(r=>{release=r;});
 const events=[],correlations=new Map(),proofChecks=[];
-let disconnected=false;
+let disconnected=false;const classifications=[];
 const expectedEvents=['tw_attachment_http_reserve','tw_attachment_http_claim','provider_upload','tw_attachment_http_record_stored','provider_readback','tw_attachment_http_commit_verified'];
 const transferPath=f=>'/api/v1/data-submissions/'+f.submissionId+'/attachment-reservations/'+f.reservationId+'/transfer';
 const validLease=l=>l&&Object.keys(l).sort().join(',')==='expiresAt,fence,kind,leaseId,phase,principalId,sessionId'&&l.kind==='write'&&l.phase==='active'&&Number.isSafeInteger(l.fence)&&l.fence>0&&l.expiresAt===300100&&/^[0-9a-f-]{36}$/.test(l.leaseId);
@@ -44,10 +44,25 @@ const proofService=async req=>{
    assert.ok(!correlations.has(l.leaseId)&&![...correlations.values()].some(x=>x.f===f));
    correlations.set(l.leaseId,{lease:l,f,verified:false});return new Response(null,{status:204});
   }
+  if(op==='classify'){
+   assert.ok(errorParity);const c=correlations.get(l.leaseId);assert.ok(c);assert.deepEqual(c.lease,l);
+   assert.deepEqual(a.outcome,{status:409,error:'ATTACHMENT_TRANSFER_UNCONFIRMED'});
+   assert.equal(c.classified,undefined);
+   // The synthetic canonical claim rejected without effect; no provider
+   // execution or mutation may have occurred for this exact reservation.
+   const verified=f===fixtures[0]&&f.claimRejected===true&&!f.claimed&&!f.providerActive&&!f.stored&&!f.recorded&&!f.committed&&JSON.stringify(f.events)===JSON.stringify(['tw_attachment_http_reserve','tw_attachment_http_claim']);
+   c.classified=verified;classifications.push({f,verified});return Response.json({verified});
+  }
   assert.equal(op,'verify');const c=correlations.get(l.leaseId);
   assert.ok(c);assert.deepEqual(c.lease,l);assert.equal(c.f,f);assert.equal(c.verified,false);
   const {phase,expiresAt,...ref}=l;assert.deepEqual(a.command,{type:'settled',...ref});
   // Independent mock provider and RPC records, NOT the HTTP app response.
+  if(errorParity&&f===fixtures[0]){
+   assert.equal(c.classified,true);assert.equal(f.claimRejected,true);
+   assert.deepEqual(f.events,['tw_attachment_http_reserve','tw_attachment_http_claim']);
+   assert.ok(!f.claimed&&!f.providerActive&&!f.stored&&!f.recorded&&!f.committed);
+   c.verified=true;proofChecks.push({f,verified:true});return Response.json({verified:true});
+  }
   assert.deepEqual(f.events,expectedEvents);assert.ok(f.stored&&f.recorded&&f.committed&&!f.providerActive);
   // A disconnected fixture client provides no trusted termination proof.
   // Even a complete synthetic commit must not be mistaken for such proof.
@@ -78,7 +93,9 @@ const outboundService=async req=>{
    return Response.json({reservationId:f.reservationId,submissionId:f.submissionId,slotId,expiresAt:f.expiresAt,bytes:size,mime});
   }
   if(op==='tw_attachment_http_claim'){
-   assert.ok(f.reserved&&!f.claimed);assert.equal(a.p_res,f.reservationId);f.claimed=true;
+   assert.ok(f.reserved&&!f.claimed);assert.equal(a.p_res,f.reservationId);
+   if(errorParity&&f===fixtures[0]){f.claimRejected=true;return Response.json({code:'40001',message:'synthetic definitive claim rejection'},{status:409});}
+   f.claimed=true;
    return Response.json({reservationId:f.reservationId,destinationId,objectId:f.objectId,attemptId:f.attemptId,draftRevision:1,expectedBytes:size,expectedSha256:f.sha256,expectedMime:mime,allowedMimeTypes:[mime],expiresAt:f.expiresAt});
   }
   if(op==='tw_attachment_http_record_stored'){
@@ -98,6 +115,7 @@ const outboundService=async req=>{
   f.events.push('provider_upload');f.providerActive=true;
   if(distributed)assert.ok([...correlations.values()].some(x=>x.f===f));
   try{if(hold){held++;await hold;}}finally{f.providerActive=false;}
+  if(errorParity&&f===fixtures[2])return Response.json({error:'synthetic uncertain provider outcome'},{status:503});
   f.stored=true;return Response.json({bucketId:store.bucketId,fileName:f.name,contentLength:size,contentSha1:f.sha1,action:'upload',fileId:f.generation});
  }
  assert.equal(op,'b2_download_file_by_id');const f=fixtures.find(f=>f.generation===u.searchParams.get('fileId'));assert.ok(f&&f.stored&&f.recorded);assert.equal(auth,'transfer-provider-token');f.events.push('provider_readback');
@@ -109,7 +127,7 @@ const dir=distributed?mkdtempSync(resolve(tmpdir(),'tw-bridge-admission-')):unde
 const classes={ADMISSION:{className:'EdgeAdmissionFixture',useSQLite:true},JOURNAL:{className:'EdgeJournalFixture',useSQLite:true},EVIDENCE:{className:'EdgeEvidenceFixture',useSQLite:true}};
 const runtime=distributed?new Miniflare({cf:false,host:'127.0.0.1',durableObjectsPersist:dir,workers:[
  {...common,name:'authority',scriptPath:resolve(process.env.WORKERS_TEST_DIR,'storage-admission-do-test.mjs'),bindings:{FIXTURE_ROLE:'authority',FIXTURE_PROVIDER_SETTLEMENT:'true',...(cancellation?{FIXTURE_LOOPBACK_CANCEL:'true'}:{})},durableObjects:classes,serviceBindings:{EDGE_A:'bridge-a',EDGE_B:'bridge-b',SETTLEMENT:proofService}},
- ...['bridge-a','bridge-b'].map((name,i)=>({...app,name,bindings:{...app.bindings,FIXTURE_PROVIDER_SETTLEMENT:'true',...(cancellation?{FIXTURE_LOOPBACK_CANCEL:'true'}:{})},durableObjects:{ADMISSION:{...classes.ADMISSION,scriptName:'authority'}},serviceBindings:{SETTLEMENT:proofService},ratelimits:{TALAWORKS_STORAGE_RATE_LIMITER:{namespace_id:String(12380+i),simple:{limit:50,period:60}}}}))
+ ...['bridge-a','bridge-b'].map((name,i)=>({...app,name,bindings:{...app.bindings,FIXTURE_PROVIDER_SETTLEMENT:'true',...(cancellation?{FIXTURE_LOOPBACK_CANCEL:'true'}:{}),...(errorParity?{FIXTURE_ERROR_PARITY:'true'}:{})},durableObjects:{ADMISSION:{...classes.ADMISSION,scriptName:'authority'}},serviceBindings:{SETTLEMENT:proofService},ratelimits:{TALAWORKS_STORAGE_RATE_LIMITER:{namespace_id:String(12380+i),simple:{limit:50,period:60}}}}))
 ]}):new Miniflare({...app,cf:false,host:'127.0.0.1'});
 const route=f=>'https://talaworks-api.ceintelly.com/api/v1/data-submissions/'+f.submissionId+'/attachment-reservations';
 const post=(f,url,headers,body,edge='a')=>runtime.dispatchFetch(url,{method:'POST',headers:{authorization:'Bearer '+f.token,origin:'https://app.example.test','cf-connecting-ip':'192.0.2.1',...(distributed?{'x-fixture-edge':edge}:{}),...headers},body});
@@ -123,6 +141,26 @@ let stopSample=()=>{};
 try{
  if(distributed)assert.deepEqual(await control('provision'),{ok:true});
  for(const f of fixtures){const r=await post(f,route(f),{'content-type':'application/json'},JSON.stringify({expectedRevision:1,slotId,idempotencyKey:f.key,bytes:size,mime,sha256:f.sha256}));assert.equal(r.status,201,await r.clone().text());assert.equal((await r.json()).reservationId,f.reservationId);}
+ if(errorParity){
+  release();hold=null;
+  const rejected=await upload(fixtures[0]);
+  assert.equal(rejected.status,409,await rejected.clone().text());assert.deepEqual(await rejected.json(),{error:'ATTACHMENT_TRANSFER_UNCONFIRMED'});
+  assert.deepEqual(await control('inspect'),{storage:0,cleanup:0,quarantined:0});
+  assert.deepEqual(classifications.map(x=>[fixtures.indexOf(x.f),x.verified]),[[0,true]]);
+  assert.deepEqual(proofChecks.map(x=>[fixtures.indexOf(x.f),x.verified]),[[0,true]]);
+  await receipt(fixtures[1],await upload(fixtures[1],'b'));
+  const uncertain=await upload(fixtures[2]);
+  assert.equal(uncertain.status,503,await uncertain.clone().text());assert.deepEqual(await uncertain.json(),{error:'SERVICE_UNAVAILABLE'});
+  assert.deepEqual(await control('inspect'),{storage:1,cleanup:0,quarantined:1});
+  assert.deepEqual(classifications.map(x=>[fixtures.indexOf(x.f),x.verified]),[[0,true],[2,false]]);
+  assert.deepEqual(proofChecks.map(x=>[fixtures.indexOf(x.f),x.verified]),[[0,true],[1,true]]);
+  assert.deepEqual(fixtures[0].events,['tw_attachment_http_reserve','tw_attachment_http_claim']);
+  assert.deepEqual(fixtures[1].events,expectedEvents);
+  assert.deepEqual(fixtures[2].events,['tw_attachment_http_reserve','tw_attachment_http_claim','provider_upload']);
+  assert.equal((await control('journal')).pending,false);
+  console.log('PREPARED ADMISSION ERROR PARITY: exact claim rejection preserved, success reused capacity, uncertain provider error quarantined');
+  return;
+ }
  if(cancellation){
   const f=fixtures[0],url=await runtime.ready;
   assert.equal(url.protocol,'http:');assert.equal(url.hostname,'127.0.0.1');
@@ -232,4 +270,5 @@ try{
 await exerciseUploads();
 await exerciseUploads(true);
 await exerciseUploads(true,true);
+await exerciseUploads(true,false,true);
 

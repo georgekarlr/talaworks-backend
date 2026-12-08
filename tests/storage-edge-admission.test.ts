@@ -78,3 +78,36 @@ test('abort propagates into normalized request but held dispatch retains lease u
  finally{release();}
  assert.equal((await p).status,503);assert.equal(f.state().leases[0].phase,'quarantined');assert.equal(f.proofCalls(),0);
 });
+
+test('opt-in exact transfer error requires classification AND separate settlement; malformed or ambiguous errors quarantine',async()=>{
+ for(const mode of ['verified','classifier-denied','settlement-denied','wrong-code','extra-field','wrong-status','read','throws','missing-length']){
+  const f=fixture();let classifications=0;
+  if(mode==='settlement-denied')f.proof(false);
+  const admission=createStorageEdgeAdmission(f.authority,()=>100,async(lease,outcome,signal)=>{
+   classifications++;assert.equal(lease.kind,'write');assert.equal(lease.phase,'active');assert.equal(signal.aborted,false);
+   assert.deepEqual(outcome,{status:409,error:'ATTACHMENT_TRANSFER_UNCONFIRMED'});
+   if(mode==='throws')throw Error('evidence unavailable');
+   return mode!=='classifier-denied';
+  });
+  const run=createStorageEdgeDispatcher(frontend,caps,async()=>actor,async()=>{
+   const value=mode==='wrong-code'?{error:'REVISION_CONFLICT'}:mode==='extra-field'?{error:'ATTACHMENT_TRANSFER_UNCONFIRMED',private:'fixture'}:{error:'ATTACHMENT_TRANSFER_UNCONFIRMED'};
+   return Response.json(value,{status:mode==='wrong-status'?403:409});
+  },admission);
+  // The edge always supplies actual collected content-length. Exercise the
+  // missing-length rejection directly at the adapter as a separate boundary.
+  if(mode==='missing-length'){
+   await assert.rejects(admission.run('write',actor,async()=>actor,new AbortController().signal,async()=>Response.json({error:'ATTACHMENT_TRANSFER_UNCONFIRMED'},{status:409})));
+   assert.equal(classifications,0);assert.equal(f.proofCalls(),0);assert.equal(f.state().leases[0].phase,'quarantined');continue;
+  }
+  const r=await run(mode==='read'?request(download):request(app+'/transfer','POST',binary,Uint8Array.of(9)),env);
+  if(mode==='verified'){
+   assert.equal(r.status,409);assert.deepEqual(await r.json(),{error:'ATTACHMENT_TRANSFER_UNCONFIRMED'});
+   assert.equal(classifications,1);assert.equal(f.proofCalls(),1);assert.equal(f.state().leases.length,0);
+  }else{
+   assert.equal(r.status,503);assert.deepEqual(await r.json(),{error:'SERVICE_UNAVAILABLE'});
+   assert.equal(f.state().leases[0].phase,'quarantined');
+   assert.equal(classifications,['classifier-denied','settlement-denied','throws'].includes(mode)?1:0);
+   assert.equal(f.proofCalls(),mode==='settlement-denied'?1:0);
+  }
+ }
+});
