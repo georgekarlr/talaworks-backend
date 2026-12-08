@@ -36,7 +36,7 @@ export function validateStorageQuery(url:URL,route:StorageRoute){
 type BodyPlan={kind:'none'|'empty'|'json'|'binary';length:number|null;max:number;headers:Headers};
 export function planStorageBody(request:Request,route:StorageRoute):BodyPlan{
  const h=request.headers,method=request.method;
- if(h.has('expect')||h.has('content-encoding')||h.has('transfer-encoding'))return bad();
+ if(h.has('expect')||h.has('content-encoding'))return bad();
  const allowed=storageAllowedHeaders(route,method);
  const headers=new Headers();
  for(const name of [...allowed,'origin']){const v=h.get(name);if(v!==null)headers.set(name,v);}
@@ -45,6 +45,12 @@ export function planStorageBody(request:Request,route:StorageRoute):BodyPlan{
  if(raw!==null&&! /^(0|[1-9][0-9]{0,9})$/.test(raw))return bad();
  const length=raw===null?null:Number(raw);
  const kind=method==='GET'?'none':route.framing;
+ // workerd has already parsed edge HTTP framing. Like the existing JSON
+ // admission path, accept chunked JSON only without a competing length;
+ // bound decoded bytes and reconstruct a fixed-length request. Never accept
+ // chunked binary, empty multipart or GET requests.
+ const transfer=h.get('transfer-encoding');
+ if(transfer!==null&&(kind!=='json'||transfer.toLowerCase()!=='chunked'||length!==null))return bad();
  if(kind==='none'){
   if(method!=='GET'||request.body||length!==null&&length!==0)return bad();
   return {kind,length:0,max:0,headers};

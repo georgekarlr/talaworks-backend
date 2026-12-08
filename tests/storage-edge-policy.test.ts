@@ -55,6 +55,8 @@ test('normalization retains exact bytes and pagination, discards unrelated heade
  const p=await f.run(req(base+'/draft-attachment-pages?revision=7&limit=1'));assert.equal((await p.json()).search,'?revision=7&limit=1');
  const e=await f.run(req(mp+'/commit','POST',{'x-talaworks-draft-revision':'7','x-talaworks-case-revision':'7'}));assert.equal(e.status,200);assert.equal((await e.json()).length,'0');
  const j=await f.run(req(base+'/file-commands','POST',{'content-type':'application/json'},'{}'));assert.equal(j.status,200);assert.equal((await j.json()).length,'2');
+ const chunked=await f.run(req(base+'/file-commands','POST',{'content-type':'application/json','transfer-encoding':'chunked'},'{}'));assert.equal(chunked.status,200);assert.equal((await chunked.json()).length,'2');
+ const conflict=await f.run(req(base+'/file-commands','POST',{'content-type':'application/json','transfer-encoding':'chunked','content-length':'2'},'{}'));assert.equal(conflict.status,400);
 });
 test('rate limit and actor admission happen before body buffering; shared local guard prevents concurrent binary work',async()=>{
  const blocked=fixture({TALAWORKS_STORAGE_RATE_LIMITER:undefined}),limited=fixture({TALAWORKS_STORAGE_RATE_LIMITER:{async limit(){return {success:false};}}});
