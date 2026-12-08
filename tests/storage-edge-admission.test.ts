@@ -111,3 +111,37 @@ test('opt-in exact transfer error requires classification AND separate settlemen
   }
  }
 });
+
+test('error parity is bound to exact route and lease kind; canonical response and both proof checks required',async()=>{
+ const cases=[
+  {url:download,method:'GET',status:403,error:'ATTACHMENT_READ_UNAVAILABLE',eligible:true},
+  {url:base+'/approval-outputs/'+uid(5)+'/download',method:'GET',status:403,error:'ATTACHMENT_READ_UNAVAILABLE',eligible:true},
+  {url:mp+'/part',method:'POST',status:400,error:'INVALID_REQUEST',eligible:true},
+  {url:staff+'/multipart/'+uid(4)+'/part',method:'POST',status:400,error:'INVALID_REQUEST',eligible:true},
+  {url:mp+'/status',method:'POST',status:403,error:'ATTACHMENT_READ_UNAVAILABLE',eligible:false},
+  {url:mp+'/finish',method:'POST',status:409,error:'ATTACHMENT_TRANSFER_UNCONFIRMED',eligible:false},
+  {url:app+'/transfer',method:'POST',status:400,error:'INVALID_REQUEST',eligible:false},
+  {url:mp+'/part',method:'POST',status:409,error:'REVISION_CONFLICT',eligible:false}
+ ] as const;
+ for(const c of cases){
+  const f=fixture();let classified=0;
+  const admission=createStorageEdgeAdmission(f.authority,()=>100,async(lease,outcome,signal,scope)=>{
+   classified++;assert.deepEqual(scope,{path:new URL(c.url).pathname,method:c.method});assert.ok(Object.isFrozen(scope));assert.equal(lease.kind,storageRoute(scope.path)?.admission);assert.deepEqual(outcome,{status:c.status,error:c.error});return !signal.aborted;
+  });
+  const run=createStorageEdgeDispatcher(frontend,caps,async()=>actor,async()=>Response.json({error:c.error},{status:c.status}),admission);
+  const part=c.url.endsWith('/part'),transfer=c.url.endsWith('/transfer');
+  const headers=part?{...binary,...rev,'x-talaworks-part-number':'1','x-talaworks-part-offset':'0'}:transfer?binary:c.method==='POST'?rev:{};
+  const r=await run(request(c.url,c.method,headers,part||transfer?Uint8Array.of(9):undefined),env);
+  assert.equal(r.status,c.eligible?c.status:503,c.url);assert.deepEqual(await r.json(),{error:c.eligible?c.error:'SERVICE_UNAVAILABLE'});
+  assert.equal(classified,c.eligible?1:0);assert.equal(f.proofCalls(),c.eligible?1:0);assert.equal(f.state().leases.length,c.eligible?0:1);
+ }
+});
+test('canonical classifier rejects duplicate keys, overlength and absent scope; cancellation invalidates approved classification',async()=>{
+ for(const mode of ['duplicate','oversize','no-scope','abort']){
+  const f=fixture(),controller=new AbortController();let classified=0;
+  const admission=createStorageEdgeAdmission(f.authority,()=>100,async()=>{classified++;controller.abort();return true;});
+  const raw=mode==='duplicate'?'{"error":"INVALID_REQUEST","error":"INVALID_REQUEST"}':mode==='oversize'?' '.repeat(97):'{"error":"INVALID_REQUEST"}';
+  await assert.rejects(admission.run('write',actor,async()=>actor,controller.signal,async()=>new Response(raw,{status:400,headers:{'content-type':'application/json','content-length':String(raw.length)}}),mode==='no-scope'?undefined:{path:new URL(mp+'/part').pathname,method:'POST'}));
+  assert.equal(classified,mode==='abort'?1:0);assert.equal(f.proofCalls(),0);assert.equal(f.state().leases[0].phase,'quarantined');
+ }
+});

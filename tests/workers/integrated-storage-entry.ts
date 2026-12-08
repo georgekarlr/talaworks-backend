@@ -27,10 +27,10 @@ const distributed=bindings.FIXTURE_PROVIDER_SETTLEMENT==='true'
  ?createStorageEdgeAdmission({
   apply:c=>(bindings.ADMISSION as PrivateAuthority).getByName('edge-admission-ci').applyCommand(c),
   settle:c=>(bindings.ADMISSION as PrivateAuthority).getByName('edge-admission-ci').settleCommand(c)
- },()=>100,bindings.FIXTURE_ERROR_PARITY==='true'?async(lease,outcome,signal)=>{
+ },()=>100,bindings.FIXTURE_ERROR_PARITY==='true'?async(lease,outcome,signal,scope)=>{
   if(signal.aborted)return false;
   const binding=bindings.SETTLEMENT as {fetch:(r:Request)=>Promise<Response>};
-  const r=await binding.fetch(new Request('https://settlement.fixture.invalid/classify',{method:'POST',redirect:'manual',headers:{'content-type':'application/json'},body:JSON.stringify({lease,outcome})}));
+  const r=await binding.fetch(new Request('https://settlement.fixture.invalid/classify',{method:'POST',redirect:'manual',headers:{'content-type':'application/json'},body:JSON.stringify({lease,outcome,scope})}));
   return r.status===200&&(await r.json() as {verified?:boolean}).verified===true;
  }:undefined)
  :undefined;

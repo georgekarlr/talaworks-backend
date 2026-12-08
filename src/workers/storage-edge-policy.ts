@@ -109,7 +109,7 @@ export function createStorageEdgeDispatcher(frontend:string,capabilities:Capabil
    if(distributed&&r.admission!=='local'){
     // Hold local and distributed admission before normalization and until
     // bounded response collection AND independent settlement complete.
-    return await distributed.run(r.admission,pinned,()=>verify(auth.slice(7)),request.signal,work);
+    return await distributed.run(r.admission,pinned,()=>verify(auth.slice(7)),request.signal,work,Object.freeze({path:u.pathname,method:request.method}));
    }
    return await work();
   }catch(e){

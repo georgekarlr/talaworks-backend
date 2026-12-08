@@ -20,7 +20,7 @@ const manifest=[{destinationId,mode:'talaworks_managed',fingerprint}];
 const cfg={review:{enabled:true,reviewed:true,fileLifecycle:true},machine:{reviewed:true,issuanceReviewed:true,url:origin,publishableKey:'sb_publishable_fixture',purpose:'transfer',subject,email:'transfer@example.invalid',password:'x'.repeat(40)},managed:[store]};
 const flags=Object.fromEntries(['API','PUBLIC_API','STORAGE_ROUTES','ORGANIZATION','GROUP_DIRECTORY','GROUP_INTAKE','DATA_INTAKE','DATA_PROCESSING','ATTACHMENT_PLANNING'].map(x=>['TALAWORKS_WORKER_'+x+'_REVIEWED','true']));
 const {privateKey,publicKey}=await generateKeyPair('ES256'),jwk={...await exportJWK(publicKey),kid:'fixture',alg:'ES256'};
-const fixtures=Array.from({length:3},(_,n)=>{
+const fixtures=Array.from({length:errorParity?4:3},(_,n)=>{
  const i=100+n*20,bytes=Buffer.alloc(size,65+n),sha256=createHash('sha256').update(bytes).digest('hex'),sha1=createHash('sha1').update(bytes).digest('hex');
  return {token:'fixture-upload-actor-'+n+'-000000000000',principal:uid(i),session:uid(i+1),submissionId:uid(i+2),reservationId:uid(i+3),attachmentId:uid(i+4),objectId:uid(i+5),attemptId:uid(i+6),key:uid(i+7),generation:'fixture-generation-'+n,bytes,sha256,sha1,expiresAt:Date.now()+300000,events:[],reserved:false,claimed:false,stored:false,recorded:false,committed:false};
 });
@@ -30,7 +30,8 @@ const events=[],correlations=new Map(),proofChecks=[];
 let disconnected=false;const classifications=[];
 const expectedEvents=['tw_attachment_http_reserve','tw_attachment_http_claim','provider_upload','tw_attachment_http_record_stored','provider_readback','tw_attachment_http_commit_verified'];
 const transferPath=f=>'/api/v1/data-submissions/'+f.submissionId+'/attachment-reservations/'+f.reservationId+'/transfer';
-const validLease=l=>l&&Object.keys(l).sort().join(',')==='expiresAt,fence,kind,leaseId,phase,principalId,sessionId'&&l.kind==='write'&&l.phase==='active'&&Number.isSafeInteger(l.fence)&&l.fence>0&&l.expiresAt===300100&&/^[0-9a-f-]{36}$/.test(l.leaseId);
+const downloadPath=f=>'/api/v1/data-submissions/'+f.submissionId+'/submitted-attachments/'+f.attachmentId+'/download';
+const validLease=l=>l&&Object.keys(l).sort().join(',')==='expiresAt,fence,kind,leaseId,phase,principalId,sessionId'&&['read','write'].includes(l.kind)&&l.phase==='active'&&Number.isSafeInteger(l.fence)&&l.fence>0&&l.expiresAt===300100&&/^[0-9a-f-]{36}$/.test(l.leaseId);
 const proofService=async req=>{
  try{
   const u=new URL(req.url),op=u.pathname.split('/').at(-1),auth=req.headers.get('authorization');
@@ -40,23 +41,32 @@ const proofService=async req=>{
   assert.ok(validLease(l));
   const f=fixtures.find(f=>f.principal===l.principalId&&f.session===l.sessionId);assert.ok(f);
   if(op==='start'){
-   assert.equal(a.path,transferPath(f));assert.equal(a.method,'POST');assert.ok(f.reserved&&!f.claimed);
+   const read=errorParity&&f===fixtures[3];
+   assert.equal(l.kind,read?'read':'write');assert.equal(a.path,read?downloadPath(f):transferPath(f));assert.equal(a.method,read?'GET':'POST');assert.ok(f.reserved&&!f.claimed);
    assert.ok(!correlations.has(l.leaseId)&&![...correlations.values()].some(x=>x.f===f));
-   correlations.set(l.leaseId,{lease:l,f,verified:false});return new Response(null,{status:204});
+   correlations.set(l.leaseId,{lease:l,f,scope:{path:a.path,method:a.method},verified:false});return new Response(null,{status:204});
   }
   if(op==='classify'){
    assert.ok(errorParity);const c=correlations.get(l.leaseId);assert.ok(c);assert.deepEqual(c.lease,l);
-   assert.deepEqual(a.outcome,{status:409,error:'ATTACHMENT_TRANSFER_UNCONFIRMED'});
+   assert.deepEqual(a.scope,c.scope);
+   const read=f===fixtures[3];
+   assert.deepEqual(a.outcome,read?{status:403,error:'ATTACHMENT_READ_UNAVAILABLE'}:{status:409,error:'ATTACHMENT_TRANSFER_UNCONFIRMED'});
    assert.equal(c.classified,undefined);
    // The synthetic canonical claim rejected without effect; no provider
    // execution or mutation may have occurred for this exact reservation.
-   const verified=f===fixtures[0]&&f.claimRejected===true&&!f.claimed&&!f.providerActive&&!f.stored&&!f.recorded&&!f.committed&&JSON.stringify(f.events)===JSON.stringify(['tw_attachment_http_reserve','tw_attachment_http_claim']);
+   const verified=(read?f.readRejected===true&&JSON.stringify(f.events)===JSON.stringify(['tw_attachment_http_reserve','tw_attachment_http_read_target']):f===fixtures[0]&&f.claimRejected===true&&JSON.stringify(f.events)===JSON.stringify(['tw_attachment_http_reserve','tw_attachment_http_claim']))&&!f.claimed&&!f.providerActive&&!f.stored&&!f.recorded&&!f.committed;
    c.classified=verified;classifications.push({f,verified});return Response.json({verified});
   }
   assert.equal(op,'verify');const c=correlations.get(l.leaseId);
   assert.ok(c);assert.deepEqual(c.lease,l);assert.equal(c.f,f);assert.equal(c.verified,false);
   const {phase,expiresAt,...ref}=l;assert.deepEqual(a.command,{type:'settled',...ref});
   // Independent mock provider and RPC records, NOT the HTTP app response.
+  if(errorParity&&f===fixtures[3]){
+   assert.equal(c.classified,true);assert.equal(f.readRejected,true);
+   assert.deepEqual(f.events,['tw_attachment_http_reserve','tw_attachment_http_read_target']);
+   assert.ok(!f.claimed&&!f.providerActive&&!f.stored&&!f.recorded&&!f.committed);
+   c.verified=true;proofChecks.push({f,verified:true});return Response.json({verified:true});
+  }
   if(errorParity&&f===fixtures[0]){
    assert.equal(c.classified,true);assert.equal(f.claimRejected,true);
    assert.deepEqual(f.events,['tw_attachment_http_reserve','tw_attachment_http_claim']);
@@ -91,6 +101,11 @@ const outboundService=async req=>{
   if(op==='tw_attachment_http_reserve'){
    assert.ok(!f.reserved);assert.equal(a.p_bytes,size);assert.equal(a.p_sha256,f.sha256);assert.equal(a.p_key,f.key);f.reserved=true;
    return Response.json({reservationId:f.reservationId,submissionId:f.submissionId,slotId,expiresAt:f.expiresAt,bytes:size,mime});
+  }
+  if(op==='tw_attachment_http_read_target'){
+   assert.ok(errorParity&&f===fixtures[3]);assert.equal(a.p_attachment,f.attachmentId);
+   assert.ok(!f.claimed&&!f.stored);f.readRejected=true;
+   return Response.json({code:'42501',message:'synthetic definitive read denial'},{status:403});
   }
   if(op==='tw_attachment_http_claim'){
    assert.ok(f.reserved&&!f.claimed);assert.equal(a.p_res,f.reservationId);
@@ -148,17 +163,22 @@ try{
   assert.deepEqual(await control('inspect'),{storage:0,cleanup:0,quarantined:0});
   assert.deepEqual(classifications.map(x=>[fixtures.indexOf(x.f),x.verified]),[[0,true]]);
   assert.deepEqual(proofChecks.map(x=>[fixtures.indexOf(x.f),x.verified]),[[0,true]]);
+  const read=fixtures[3],beforeRead=events.length;
+  const denied=await runtime.dispatchFetch('https://talaworks-api.ceintelly.com'+downloadPath(read),{headers:{authorization:'Bearer '+read.token,origin:'https://app.example.test','cf-connecting-ip':'192.0.2.1','x-fixture-edge':'b'}});
+  assert.equal(denied.status,403,await denied.clone().text());assert.deepEqual(await denied.json(),{error:'ATTACHMENT_READ_UNAVAILABLE'});
+  assert.equal(events.slice(beforeRead).some(op=>op.startsWith('b2_')),false);
+  assert.deepEqual(await control('inspect'),{storage:0,cleanup:0,quarantined:0});
   await receipt(fixtures[1],await upload(fixtures[1],'b'));
   const uncertain=await upload(fixtures[2]);
   assert.equal(uncertain.status,503,await uncertain.clone().text());assert.deepEqual(await uncertain.json(),{error:'SERVICE_UNAVAILABLE'});
   assert.deepEqual(await control('inspect'),{storage:1,cleanup:0,quarantined:1});
-  assert.deepEqual(classifications.map(x=>[fixtures.indexOf(x.f),x.verified]),[[0,true],[2,false]]);
-  assert.deepEqual(proofChecks.map(x=>[fixtures.indexOf(x.f),x.verified]),[[0,true],[1,true]]);
+  assert.deepEqual(classifications.map(x=>[fixtures.indexOf(x.f),x.verified]),[[0,true],[3,true],[2,false]]);
+  assert.deepEqual(proofChecks.map(x=>[fixtures.indexOf(x.f),x.verified]),[[0,true],[3,true],[1,true]]);
   assert.deepEqual(fixtures[0].events,['tw_attachment_http_reserve','tw_attachment_http_claim']);
   assert.deepEqual(fixtures[1].events,expectedEvents);
   assert.deepEqual(fixtures[2].events,['tw_attachment_http_reserve','tw_attachment_http_claim','provider_upload']);
   assert.equal((await control('journal')).pending,false);
-  console.log('PREPARED ADMISSION ERROR PARITY: exact claim rejection preserved, success reused capacity, uncertain provider error quarantined');
+  console.log('PREPARED ADMISSION ERROR PARITY: exact claim and read rejection preserved, success reused capacity, uncertain provider error quarantined');
   return;
  }
  if(cancellation){
