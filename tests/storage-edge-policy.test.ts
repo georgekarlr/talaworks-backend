@@ -99,6 +99,8 @@ test('bridge admission tickets are single-use, method/path/token bound, expiring
  const token=auth.authorization.slice(7),r=req(base+'/attachments'),revoke=a.issue(r,actor);
  const node={headers:{[STORAGE_ADMISSION_HEADER]:r.headers.get(STORAGE_ADMISSION_HEADER)!},url:new URL(r.url).pathname,method:'GET'};
  assert.deepEqual(a.consume(node,token),actor);assert.throws(()=>a.consume(node,token));revoke();
+ const absolute=req(base+'/attachments');const revokeAbsolute=a.issue(absolute,actor);assert.deepEqual(a.consume({...node,url:absolute.url,headers:{[STORAGE_ADMISSION_HEADER]:absolute.headers.get(STORAGE_ADMISSION_HEADER)!}},token),actor);revokeAbsolute();
+ const foreign=req(base+'/attachments');const revokeForeign=a.issue(foreign,actor);assert.throws(()=>a.consume({...node,url:'https://foreign.invalid'+node.url,headers:{[STORAGE_ADMISSION_HEADER]:foreign.headers.get(STORAGE_ADMISSION_HEADER)!}},token));revokeForeign();
  for(const mismatch of ['method','url','token','expiry','revoke']){
   const q=req(base+'/attachments'),revoke=a.issue(q,actor),n={...node,headers:{[STORAGE_ADMISSION_HEADER]:q.headers.get(STORAGE_ADMISSION_HEADER)!}};
   if(mismatch==='method')n.method='POST';if(mismatch==='url')n.url+='?x=1';if(mismatch==='expiry')now+=10000;if(mismatch==='revoke')revoke();

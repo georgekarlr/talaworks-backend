@@ -8,7 +8,7 @@ export const STORAGE_ADMISSION_HEADER='x-talaworks-internal-admission';
 const deny=():never=>{throw new ApiError(403,'ACCESS_DENIED');};
 const uuid=(x:unknown):x is string=>typeof x==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(x);
 const hash=(x:string)=>createHash('sha256').update(x).digest('hex');
-type Entry={actor:VerifiedActor;tokenHash:string;target:string;method:string;expires:number};
+type Entry={actor:VerifiedActor;tokenHash:string;target:string;origin:string;method:string;expires:number};
 export function createStorageBridgeAdmission(now=Date.now){
  const entries=new Map<string,Entry>();
  function issue(request:Request,actor:VerifiedActor){
@@ -17,7 +17,7 @@ export function createStorageBridgeAdmission(now=Date.now){
   const time=now();for(const [k,v] of entries)if(v.expires<=time)entries.delete(k);
   if(entries.size>=8)throw new ApiError(429,'TRY_AGAIN_LATER');
   const key=randomUUID(),url=new URL(request.url);
-  entries.set(key,{actor:{...actor},tokenHash:hash(auth.slice(7)),target:url.pathname+url.search,method:request.method,expires:time+10000});
+  entries.set(key,{actor:{...actor},tokenHash:hash(auth.slice(7)),target:url.pathname+url.search,origin:url.origin,method:request.method,expires:time+10000});
   request.headers.set(STORAGE_ADMISSION_HEADER,key);
   return ()=>{entries.delete(key);};
  }
@@ -25,7 +25,11 @@ export function createStorageBridgeAdmission(now=Date.now){
   const key=req.headers[STORAGE_ADMISSION_HEADER];
   if(!uuid(key))return deny();
   const entry=entries.get(key);entries.delete(key);
-  if(!entry||entry.expires<=now()||entry.tokenHash!==hash(token)||entry.target!==req.url||entry.method!==req.method)return deny();
+  if(!entry||entry.expires<=now()||entry.tokenHash!==hash(token)||entry.method!==req.method||typeof req.url!=='string')return deny();
+  // The native Node bridge may expose an absolute URL rather than the
+  // origin-form target. Accept only the exact original origin and target.
+  const raw=req.url;
+  if(raw!==entry.target&&raw!==entry.origin+entry.target)return deny();
   return {...entry.actor};
  }
  return Object.freeze({issue,consume});

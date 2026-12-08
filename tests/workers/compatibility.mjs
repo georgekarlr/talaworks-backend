@@ -640,7 +640,7 @@ try{
    const json={'content-type':'application/json'},binary={'content-type':'application/octet-stream','content-length':String(size),'x-talaworks-draft-revision':'1'};
    changeSession=true;sessionChecks=0;const before=events.length;
    let denied=await run(route,'POST',{...json,'x-talaworks-internal-admission':uid(99)},JSON.stringify(reserve));
-   assert.equal(denied.status,403,await denied.clone().text());assert.equal(events.slice(before).some(x=>x==='token'||x.startsWith('tw_attachment_http_')||x.startsWith('b2_')),false);
+   assert.equal(denied.status,403,await denied.clone().text());assert.ok(sessionChecks>=2,'must reach application actor recheck');assert.equal(events.slice(before).some(x=>x==='token'||x.startsWith('tw_attachment_http_')||x.startsWith('b2_')),false);
    changeSession=false;
    let r=await run(route,'POST',json,JSON.stringify(reserve));assert.equal(r.status,201,await r.clone().text());assert.equal((await r.json()).reservationId,reservationId);
    r=await run(route+'/'+reservationId+'/transfer','POST',binary,bytes);assert.equal(r.status,200,await r.clone().text());assert.deepEqual(await r.json(),receipt);
