@@ -58,10 +58,13 @@ run docs/sql/d2-multipart-recovery-release-candidate.sql
 run docs/sql/d2-multipart-commit-candidate.sql
 run docs/sql/d2-multipart-receipt-lookup-candidate.sql
 run docs/sql/d2-multipart-committed-cleanup-candidate.sql
-run tests/sql/attachment-http-real-domain-setup.sql
+run tests/sql/attachment-http-domain-auth-setup.sql
 run docs/sql/attachment-http-claims-candidate.sql
 run docs/sql/attachment-http-transfer-fixture-candidate.sql
 run docs/sql/attachment-http-token-hook-fixture-candidate.sql
+run docs/sql/attachment-http-multipart-fixture-candidate.sql
+run tests/sql/attachment-http-multipart-regression.sql
+run tests/sql/attachment-http-real-domain-setup.sql
 run tests/sql/attachment-http-token-hook-regression.sql
 run docs/sql/attachment-http-lifecycle-fixture-candidate.sql
 run tests/sql/attachment-http-lifecycle-regression.sql
