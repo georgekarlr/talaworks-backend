@@ -146,3 +146,21 @@ test('protected organization acceptance is independently gated and never bypasse
  assert.equal((await dispatchDirectApi(request(path,{headers:hdr}),env,frontend,f.dispatch)).status,200);
  assert.equal(f.calls.length,1);assert.equal(f.calls[0].headers.has('x-talaworks-operator-proof'),false);
 });
+
+test('C3 directory and intake paths depend on hierarchical review, exact methods and rate limiting',async()=>{
+ const f=fixture(),pub={TALAWORKS_WORKER_PUBLIC_API_REVIEWED:'true',TALAWORKS_AUTH_RATE_LIMITER:f.binding};
+ const org={...pub,TALAWORKS_WORKER_ORGANIZATION_REVIEWED:'true'},dir={...org,TALAWORKS_WORKER_GROUP_DIRECTORY_REVIEWED:'true'},full={...dir,TALAWORKS_WORKER_GROUP_INTAKE_REVIEWED:'true'};
+ const id='10000000-0000-4000-8000-000000000001',root='/api/v1/organizations/'+id+'/group-directory',detail=root+'/'+id,intake=detail+'/intake-settings';
+ const headers={origin:frontend,'cf-connecting-ip':ip,authorization:'Bearer fixture.token.value'};
+ const make=(path:string,method='GET')=>request(path,{method,headers:{...headers,...(method==='POST'?{'content-type':'application/json'}:{})},...(method==='POST'?{body:'{}'}:{})});
+ for(const env of [pub,org,{...pub,TALAWORKS_WORKER_GROUP_DIRECTORY_REVIEWED:'true',TALAWORKS_WORKER_GROUP_INTAKE_REVIEWED:'true'}])assert.equal((await dispatchDirectApi(make(root),env,frontend,f.dispatch)).status,503);
+ assert.equal((await dispatchDirectApi(make(intake),dir,frontend,f.dispatch)).status,503);
+ for(const p of [root+'/bad',detail+'/publish-rules',detail+'/commands/extra','/api/v1/groups',detail+'/intake-control'])assert.equal((await dispatchDirectApi(make(p),full,frontend,f.dispatch)).status,503);
+ assert.equal((await dispatchDirectApi(make(detail,'POST'),full,frontend,f.dispatch)).status,405);
+ assert.equal((await dispatchDirectApi(make(root+'?x=1'),full,frontend,f.dispatch)).status,400);
+ assert.equal((await dispatchDirectApi(request(intake,{method:'OPTIONS',headers:{origin:frontend,'access-control-request-method':'POST','access-control-request-headers':'authorization,content-type,x-talaworks-contract'}}),full,frontend,f.dispatch)).status,204);
+ assert.equal(f.calls.length,0);
+ for(const [path,method] of [[root,'GET'],[root,'POST'],[detail,'GET'],[detail+'/commands','POST'],[intake,'GET'],[intake,'POST']])assert.equal((await dispatchDirectApi(make(path,method),full,frontend,f.dispatch)).status,200);
+ assert.equal(f.calls.length,6);assert.deepEqual(f.keys,Array(6).fill('group:'+ip));
+ for(const req of f.calls){assert.equal(req.headers.get('authorization'),headers.authorization);assert.equal(req.headers.get('origin'),frontend);}
+});
