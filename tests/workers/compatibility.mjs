@@ -343,3 +343,46 @@ try{
   console.log('SYNTHETIC D1 DATA AND PROCESSING: 19 checks passed');
  }finally{await runtime.dispose();}
  }
+
+ // D2 metadata planning only; no object service or privileged SQL connection.
+ {
+ const oid='50000000-0000-4000-8000-000000000001',gid='50000000-0000-4000-8000-000000000002',slot='50000000-0000-4000-8000-000000000003',foreign='50000000-0000-4000-8000-000000000004';
+ const group='/organizations/'+oid+'/group-directory/'+gid,scope={p_org:oid,p_group:gid};
+ const payload={confirm:true,mode:'talaworks_managed',destinationId:null,slots:[{slotId:slot,label:' Supporting document ',minFiles:1,maxFiles:2,maxBytes:10485760,allowedMimeTypes:['application/pdf']}]};
+ const projection={organizationId:oid,groupId:gid,uploadsAvailable:false};
+ const ops=[
+ ['GET',group+'/attachment-plan',undefined,'tw_d2_attachment_plan',scope],
+ ['POST',group+'/attachment-plan',{...payload,expectedRevision:1},'tw_d2_save_attachment_plan',{...scope,p_revision:1,p_payload:{...payload,slots:[{...payload.slots[0],label:'Supporting document'}]}}],
+ ['POST',group+'/publish-attachment-rules',{expectedRevision:2,confirm:true},'tw_d2_publish_attachment_rules',{...scope,p_revision:2,p_confirm:true}]
+ ];
+ const calls=[];
+ const runtime=new Miniflare({
+  modules:true,modulesRoot:process.env.WORKERS_TEST_DIR,scriptPath:resolve(process.env.WORKERS_TEST_DIR,'worker.mjs'),compatibilityDate:'2026-07-30',compatibilityFlags:['nodejs_compat','enable_nodejs_http_server_modules'],cf:false,host:'127.0.0.1',
+  bindings:{...bindings,TALAWORKS_WORKER_PUBLIC_API_REVIEWED:'true',TALAWORKS_WORKER_ORGANIZATION_REVIEWED:'true',TALAWORKS_WORKER_GROUP_DIRECTORY_REVIEWED:'true',TALAWORKS_WORKER_GROUP_INTAKE_REVIEWED:'true',TALAWORKS_WORKER_DATA_INTAKE_REVIEWED:'true',TALAWORKS_WORKER_DATA_PROCESSING_REVIEWED:'true',TALAWORKS_WORKER_ATTACHMENT_PLANNING_REVIEWED:'true'},
+  ratelimits:{TALAWORKS_AUTH_RATE_LIMITER:{namespace_id:'12351',simple:{limit:20,period:60}}},
+  outboundService:async req=>{
+   const url=new URL(req.url);assert.equal(url.origin,'https://example.supabase.co');assert.equal(req.headers.get('authorization'),'Bearer '+accessToken);assert.equal(req.headers.get('apikey'),'sb_publishable_test');
+   if(url.pathname==='/auth/v1/user')return Response.json({id:principalId,email,email_confirmed_at:'2026-01-01T00:00:00Z',is_anonymous:false});
+   assert.equal(req.method,'POST');const rpc=url.pathname.split('/').at(-1),args=await req.json();calls.push(rpc);
+   if(args.p_org===foreign)return Response.json({code:'42501'},{status:403});
+   if(args.p_revision===99)return Response.json({code:'40001'},{status:409});
+   const op=ops.find(x=>x[3]===rpc);assert.ok(op);assert.deepEqual(args,op[4]);return Response.json(projection);
+  }
+ });
+ try{
+  const base='https://talaworks-api.ceintelly.com/api/v1',origin='https://app.example.test',headers={origin,'cf-connecting-ip':'192.0.2.5',authorization:'Bearer '+accessToken};
+  const run=(method,path,body)=>runtime.dispatchFetch(base+path,{method,headers:{...headers,...(body===undefined?{}:{'content-type':'application/json'})},...(body===undefined?{}:{body:JSON.stringify(body)})});
+  const caps=await run('GET','/capabilities');assert.equal(caps.status,200);
+  const {capabilities}=await caps.json();assert.equal(capabilities.attachmentPlanning,true);
+  for(const key of ['attachmentTransfer','attachmentDownload','fileLifecycle','attachmentPages','approvalOutputManagement','staffOutputTransfers','attachmentMultipart'])assert.equal(capabilities[key],false);
+  for(const [method,path,body] of ops){const response=await run(method,path,body);assert.equal(response.status,200);assert.equal(response.headers.get('cache-control'),'no-store');assert.equal(response.headers.get('access-control-allow-origin'),origin);assert.deepEqual(await response.json(),projection);}
+  assert.equal((await run('GET','/organizations/'+foreign+'/group-directory/'+gid+'/attachment-plan')).status,403);
+  assert.equal((await run('POST',group+'/publish-attachment-rules',{expectedRevision:99,confirm:true})).status,409);
+  assert.equal((await run('POST',group+'/attachment-plan',{...payload,expectedRevision:1,slots:[{...payload.slots[0],filename:'private.pdf'}]})).status,400);
+  assert.equal((await run('POST',group+'/publish-attachment-rules',{expectedRevision:2,confirm:false})).status,400);
+  assert.equal((await run('GET','/data-submissions/'+gid+'/attachments')).status,503);
+  assert.equal((await run('POST','/data-submissions/'+gid+'/attachment-reservations',{})).status,503);
+  assert.deepEqual(calls,[...ops.map(x=>x[3]),'tw_d2_attachment_plan','tw_d2_publish_attachment_rules']);
+  console.log('SYNTHETIC D2 ATTACHMENT PLANNING: 10 checks passed');
+ }finally{await runtime.dispose();}
+ }
