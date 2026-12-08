@@ -52,6 +52,13 @@ const staffOutputOperations={
  command:'tw_attachment_http_staff_output_command',
 } as const;
 export type StaffOutputHttpOperation=keyof typeof staffOutputOperations;
+const outputTransferOperations={
+ "reserve": "tw_attachment_http_output_reserve",
+ "claim": "tw_attachment_http_output_claim",
+ "recordStored": "tw_attachment_http_output_record_stored",
+ "commitVerified": "tw_attachment_http_output_commit_verified"
+} as const;
+export type OutputTransferHttpOperation=keyof typeof outputTransferOperations;
 /** Candidate only: no credential issuance, no production bindings or routes.
  * The named RPCs are a proposed contract, not existing live functions.
  * The caller must supply a server-owned token provider, never browser input.
@@ -87,6 +94,10 @@ export function createAttachmentMachineClient(config:MachineConfig,tokenProvider
  return {
   async probe():Promise<boolean>{try{return await rpc(probes[purpose],{})===true;}catch{return false;}},
   // Deliberately not an arbitrary path proxy. Cleanup cannot call transfer RPCs.
+  async outputTransfer(operation:OutputTransferHttpOperation,args:Record<string,unknown>):Promise<unknown>{
+   if(purpose!=='transfer'||!Object.hasOwn(outputTransferOperations,operation))return fail();
+   return rpc(outputTransferOperations[operation],args);
+  },
   async staffOutput(operation:StaffOutputHttpOperation,args:Record<string,unknown>):Promise<unknown>{
    if(purpose!=='transfer'||!Object.hasOwn(staffOutputOperations,operation))return fail();
    return rpc(staffOutputOperations[operation],args);
