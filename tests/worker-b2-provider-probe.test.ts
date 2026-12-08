@@ -7,7 +7,7 @@ function fixture(bucketType='allPrivate',namePrefix=config.prefix+config.destina
  const calls:string[]=[];
  const http:typeof fetch=async(input,init)=>{
   const url=String(input);calls.push(url);
-  assert.equal(init?.cache,'no-store');assert.equal(init?.redirect,'error');
+  assert.equal(init?.cache,'no-store');assert.equal(init?.redirect,'manual');
   if(url==='https://api.backblazeb2.com/b2api/v4/b2_authorize_account')return Response.json({accountId:config.accountId,authorizationToken:'synthetic-token',apiInfo:{storageApi:{apiUrl:'https://api001.backblazeb2.com',downloadUrl:'https://f001.backblazeb2.com',allowed:{buckets:[{id:config.bucketId}],namePrefix,capabilities:['listBuckets','listFiles','readFiles','writeFiles']}}}});
   assert.equal(url,'https://api001.backblazeb2.com/b2api/v4/b2_list_buckets');
   assert.equal(init?.method,'POST');
