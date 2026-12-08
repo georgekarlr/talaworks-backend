@@ -855,3 +855,5 @@ await import('./integrated-checkpoint-do.mjs');
 await import('./integrated-prepared-do.mjs');
 
 await import('./integrated-concurrent-multipart.mjs');
+
+await import('./integrated-download-bridge.mjs');

@@ -42,6 +42,7 @@ jobs:
           "$d/node_modules/.bin/esbuild" tests/workers/admission-do-entry.ts --bundle --platform=node --format=esm --external:cloudflare:* --outfile="$d/admission-do-test.mjs"
           "$d/node_modules/.bin/esbuild" tests/workers/checkpoint-do-entry.ts --bundle --platform=node --format=esm --external:cloudflare:* --outfile="$d/checkpoint-do-test.mjs"
           "$d/node_modules/.bin/esbuild" tests/workers/prepared-do-entry.ts --bundle --platform=node --format=esm --external:cloudflare:* --outfile="$d/prepared-do-test.mjs"
+          "$d/node_modules/.bin/esbuild" tests/workers/download-bridge-entry.ts --bundle --platform=node --format=esm --external:cloudflare:* --outfile="$d/download-bridge-test.mjs"
           printf 'WORKERS_TEST_DIR=%s\n' "$d" >> "$GITHUB_ENV"
       - name: Exercise actual Worker runtime without external networking
         run: |
