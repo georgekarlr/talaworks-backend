@@ -84,3 +84,33 @@ test('download bridge reconstructs fixed length and hides internal verified leng
   if(status===200){assert.equal(r.headers.get('content-length'),'3');assert.equal(r.headers.get('cache-control'),'private, no-store');assert.deepEqual(new Uint8Array(await r.arrayBuffer()),body);}
  }
 });
+test('edge binds verified actor, strips injected internal admission, bounds JSON response',async()=>{
+ const {STORAGE_ADMISSION_HEADER}=await import('../src/workers/storage-bridge-admission.ts');
+ const env={...flags,TALAWORKS_STORAGE_RATE_LIMITER:{async limit(){return {success:true};}}};
+ const run=createStorageEdgeDispatcher(frontend,caps,async()=>actor,async(r,pinned)=>{
+  assert.deepEqual(pinned,actor);assert.equal(r.headers.get(STORAGE_ADMISSION_HEADER),null);
+  return Response.json({large:'x'.repeat(256*1024)});
+ });
+ assert.equal((await run(req(base+'/attachments','GET',{[STORAGE_ADMISSION_HEADER]:uid(99)}),env)).status,503);
+});
+test('bridge admission tickets are single-use, method/path/token bound, expiring and bounded',async()=>{
+ const {createStorageBridgeAdmission,STORAGE_ADMISSION_HEADER}=await import('../src/workers/storage-bridge-admission.ts');
+ let now=100;const a=createStorageBridgeAdmission(()=>now);
+ const token=auth.authorization.slice(7),r=req(base+'/attachments'),revoke=a.issue(r,actor);
+ const node={headers:{[STORAGE_ADMISSION_HEADER]:r.headers.get(STORAGE_ADMISSION_HEADER)!},url:new URL(r.url).pathname,method:'GET'};
+ assert.deepEqual(a.consume(node,token),actor);assert.throws(()=>a.consume(node,token));revoke();
+ for(const mismatch of ['method','url','token','expiry','revoke']){
+  const q=req(base+'/attachments'),revoke=a.issue(q,actor),n={...node,headers:{[STORAGE_ADMISSION_HEADER]:q.headers.get(STORAGE_ADMISSION_HEADER)!}};
+  if(mismatch==='method')n.method='POST';if(mismatch==='url')n.url+='?x=1';if(mismatch==='expiry')now+=10000;if(mismatch==='revoke')revoke();
+  assert.throws(()=>a.consume(n,mismatch==='token'?token+'x':token));revoke();
+ }
+ const releases=Array.from({length:8},()=>a.issue(req(base+'/attachments'),actor));
+ assert.throws(()=>a.issue(req(base+'/attachments'),actor));releases.forEach(fn=>fn());
+ a.issue(req(base+'/attachments'),actor)();
+});
+test('response deadline rejects stalled bridge body and cancels reader',async()=>{
+ const {collectStorageResponse}=await import('../src/workers/storage-response.ts');
+ let cancelled=false;const stream=new ReadableStream<Uint8Array>({pull(){return new Promise(()=>{});},cancel(){cancelled=true;}});
+ const c=new AbortController(),result=collectStorageResponse(new Response(stream),3,3,c.signal);
+ c.abort();await assert.rejects(result);assert.equal(cancelled,true);
+});

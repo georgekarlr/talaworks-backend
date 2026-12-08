@@ -548,7 +548,7 @@ try{
   const bytes=Buffer.alloc(size,65),sha256=createHash('sha256').update(bytes).digest('hex'),sha1=createHash('sha1').update(bytes).digest('hex');
   const reserve={expectedRevision:1,slotId,idempotencyKey:uid(14),bytes:size,mime,sha256};
   const receipt={attachmentId,submissionId,slotId,revision:2,bytes:size,mime};
-  const events=[],tokens=new Map();let issuance=0,reserved=false,claimed=false,stored=false,recorded=false,committed=false,removalRequested=false,released=false,corrupt=false,denyCleanup=false;
+  const events=[],tokens=new Map();let issuance=0,reserved=false,claimed=false,stored=false,recorded=false,committed=false,removalRequested=false,released=false,corrupt=false,denyCleanup=false,changeSession=false,sessionChecks=0;
   const expiresAt=Date.now()+300000;
   const outboundService=async req=>{
    const u=new URL(req.url),op=u.pathname.split('/').at(-1),auth=req.headers.get('authorization');
@@ -560,7 +560,7 @@ try{
     }
     if(op==='tw_c2_session'){
      assert.equal(auth,'Bearer '+userToken);
-     return Response.json({principal:{principalId:principal},session:{principalId:principal,sessionId:actorSession,authMethod:'native_tala'},identities:[{}]});
+     sessionChecks++;return Response.json({principal:{principalId:principal},session:{principalId:principal,sessionId:changeSession&&sessionChecks>1?uid(99):actorSession,authMethod:'native_tala'},identities:[{}]});
     }
     if(op==='token'){
      assert.equal(u.search,'?grant_type=password');assert.equal(auth,null);
@@ -638,6 +638,10 @@ try{
   try{
    const run=(url,method='GET',headers={},body)=>runtime.dispatchFetch(url,{method,headers:{...auth,...headers},...(body===undefined?{}:{body})});
    const json={'content-type':'application/json'},binary={'content-type':'application/octet-stream','content-length':String(size),'x-talaworks-draft-revision':'1'};
+   changeSession=true;sessionChecks=0;const before=events.length;
+   let denied=await run(route,'POST',{...json,'x-talaworks-internal-admission':uid(99)},JSON.stringify(reserve));
+   assert.equal(denied.status,403,await denied.clone().text());assert.equal(events.slice(before).some(x=>x==='token'||x.startsWith('tw_attachment_http_')||x.startsWith('b2_')),false);
+   changeSession=false;
    let r=await run(route,'POST',json,JSON.stringify(reserve));assert.equal(r.status,201,await r.clone().text());assert.equal((await r.json()).reservationId,reservationId);
    r=await run(route+'/'+reservationId+'/transfer','POST',binary,bytes);assert.equal(r.status,200,await r.clone().text());assert.deepEqual(await r.json(),receipt);
    r=await run(base+'/submitted-attachment-pages?limit=1');assert.equal(r.status,200,await r.clone().text());assert.equal((await r.json()).items[0].attachmentId,attachmentId);
