@@ -133,7 +133,17 @@ const base='https://talaworks-api.ceintelly.com/api/v1/data-submissions/'+submis
 const make=(review,patch={},withLimiter=true)=>new Miniflare({...common,ratelimits:withLimiter?common.ratelimits:{},bindings:{...flags,...patch,INTEGRATED_STORAGE_FIXTURE:JSON.stringify({...cfg,review})}});
 const runtime=make(cfg.review);
 const run=(runtime,url,token=staffToken,method='GET',headers={},body)=>runtime.dispatchFetch(url,{method,headers:{authorization:'Bearer '+token,origin:'https://app.example.test','cf-connecting-ip':'192.0.2.1',...headers},...(body===undefined?{}:{body})});
-const ok=async(r,status=200)=>{assert.equal(r.status,status,await r.clone().text());return r.json();};
+const ok=async(r,status=200)=>{const body=await r.text();assert.equal(r.status,status,body);return JSON.parse(body);};
+// Consume each concurrent response inside its own continuation, rather
+// than retaining unread Miniflare response bodies until all have arrived.
+const observe=(promise,consume)=>{const result=promise.then(consume);void result.catch(()=>{});return result;};
+const verifiedDownload=async response=>{
+ if(response.status!==200)assert.fail('download status '+response.status+': '+await response.text());
+ assert.equal(response.headers.get('content-length'),String(size));
+ const bytes=Buffer.from(await response.arrayBuffer());
+ assert.equal(bytes.length,size);
+ assert.equal(createHash('sha256').update(bytes).digest('hex'),sha256);
+};
 const post=(url,body)=>run(runtime,url,staffToken,'POST',{'content-type':'application/json'},JSON.stringify(body));
 try{
  const discovery=await ok(await run(runtime,'https://talaworks-api.ceintelly.com/api/v1/capabilities',applicantToken));
@@ -179,8 +189,7 @@ try{
  // must admit two distinct actors and deny a duplicate and third actor
  // before any additional provider read. No production data or network.
  let release;holdReads=new Promise(resolve=>{release=resolve;});heldReads=0;
- const started=performance.now(),first=run(runtime,download,applicantToken),second=run(runtime,download,'fixture-applicant-two-000000000000');
- let pending=[first,second];
+ const started=performance.now(),pending=[applicantToken,'fixture-applicant-two-000000000000'].map(token=>observe(run(runtime,download,token),verifiedDownload));
  try{
   const until=Date.now()+8000;while(heldReads<2&&Date.now()<until)await new Promise(resolve=>setTimeout(resolve,10));
   assert.equal(heldReads,2,'two independent reads must reach the provider concurrently');
@@ -189,9 +198,13 @@ try{
    const denied=await run(runtime,download,token);assert.equal(denied.status,429,await denied.clone().text());assert.deepEqual(await denied.json(),{error:'TRY_AGAIN_LATER'});
   }
   assert.equal(events.slice(n).some(x=>x.startsWith('b2_')||x==='tw_attachment_http_released_output_target'),false);
- }finally{release();holdReads=null;const results=await Promise.all(pending);
-  for(const response of results){if(response.status!==200)assert.fail('download status '+response.status+': '+await response.text());assert.equal(response.headers.get('content-length'),String(size));assert.equal(createHash('sha256').update(Buffer.from(await response.arrayBuffer())).digest('hex'),sha256);}
- }
+ }catch(e){
+  release();holdReads=null;
+  const results=await Promise.allSettled(pending);
+  console.error('CONCURRENT MAXIMUM DOWNLOADS contention failure',JSON.stringify({heldReads,results:results.map(x=>x.status)}));
+  throw e;
+ }finally{release();holdReads=null;}
+ await Promise.all(pending);
  r=await run(runtime,download,'fixture-applicant-three-000000000000');assert.equal(r.status,200);assert.equal(createHash('sha256').update(Buffer.from(await r.arrayBuffer())).digest('hex'),sha256);
  console.log('CONCURRENT MAXIMUM DOWNLOADS: 2 admitted, same actor and third denied, slot reused; '+Math.round(performance.now()-started)+' ms total (local synthetic elapsed time, not isolate memory)');
 
@@ -200,17 +213,20 @@ try{
  // request is rejected before Auth/RPC dispatch and a slot is reusable.
  let releasePages;holdPages=new Promise(resolve=>{releasePages=resolve;});heldPages=0;
  const pageUrl=base+'/submitted-attachment-pages?limit=100';
- const queued=Array.from({length:8},()=>run(runtime,pageUrl,applicantToken));
+ const queued=Array.from({length:8},()=>observe(run(runtime,pageUrl,applicantToken),async response=>assert.deepEqual(await ok(response),bigSubmitted)));
  try{
   const until=Date.now()+8000;while(heldPages<8&&Date.now()<until)await new Promise(resolve=>setTimeout(resolve,10));
   assert.equal(heldPages,8,'eight requests must reach the held caller RPC');
   n=events.length;
   const rejected=await run(runtime,pageUrl,applicantToken);
   assert.equal(rejected.status,429,await rejected.clone().text());assert.deepEqual(await rejected.json(),{error:'TRY_AGAIN_LATER'});assert.equal(events.length,n);
- }finally{
+ }catch(e){
   releasePages();holdPages=null;
-  for(const response of await Promise.all(queued))assert.deepEqual(await ok(response),bigSubmitted);
- }
+  const results=await Promise.allSettled(queued);
+  console.error('CONCURRENT JSON ADMISSION contention failure',JSON.stringify({heldPages,results:results.map(x=>x.status)}));
+  throw e;
+ }finally{releasePages();holdPages=null;}
+ await Promise.all(queued);
  assert.deepEqual(await ok(await run(runtime,pageUrl,applicantToken)),bigSubmitted);
  console.log('CONCURRENT JSON ADMISSION: 8 admitted, ninth denied before Auth/RPC, slot reused');
  assert.equal(events.filter(x=>x==='b2_get_upload_url').length,1);assert.equal(events.filter(x=>x==='tw_attachment_http_output_commit_verified').length,1);assert.ok(events.indexOf('tw_attachment_http_output_record_stored')<events.indexOf('b2_download_file_by_id'));
