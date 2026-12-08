@@ -31,6 +31,14 @@ const transferOperations={
  downloadTarget:'tw_attachment_http_read_target',
 } as const;
 export type TransferHttpOperation=keyof typeof transferOperations;
+const lifecycleOperations={
+ control:'tw_attachment_http_file_control',
+ open:'tw_attachment_http_file_open',
+ form:'tw_attachment_http_file_form',
+ create:'tw_attachment_http_file_create',
+ command:'tw_attachment_http_file_command',
+} as const;
+export type LifecycleHttpOperation=keyof typeof lifecycleOperations;
 /** Candidate only: no credential issuance, no production bindings or routes.
  * The named RPCs are a proposed contract, not existing live functions.
  * The caller must supply a server-owned token provider, never browser input.
@@ -66,6 +74,10 @@ export function createAttachmentMachineClient(config:MachineConfig,tokenProvider
  return {
   async probe():Promise<boolean>{try{return await rpc(probes[purpose],{})===true;}catch{return false;}},
   // Deliberately not an arbitrary path proxy. Cleanup cannot call transfer RPCs.
+  async lifecycle(operation:LifecycleHttpOperation,args:Record<string,unknown>):Promise<unknown>{
+   if(purpose!=='transfer'||!Object.hasOwn(lifecycleOperations,operation))return fail();
+   return rpc(lifecycleOperations[operation],args);
+  },
   async transfer(operation:TransferHttpOperation,args:Record<string,unknown>):Promise<unknown>{
    if(purpose!=='transfer'||!Object.hasOwn(transferOperations,operation))return fail();
    return rpc(transferOperations[operation],args);
