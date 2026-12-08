@@ -67,5 +67,6 @@ begin
 end $t$;
 reset role;
 reset session authorization;
+\ir attachment-http-staff-output-regression.sql
 rollback;
 select 'REAL D2 HTTP STORAGE DOMAIN FIXTURE PASSED' as result;

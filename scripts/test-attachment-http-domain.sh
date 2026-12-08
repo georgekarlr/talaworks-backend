@@ -68,4 +68,5 @@ run tests/sql/attachment-http-real-domain-setup.sql
 run tests/sql/attachment-http-token-hook-regression.sql
 run docs/sql/attachment-http-lifecycle-fixture-candidate.sql
 run tests/sql/attachment-http-lifecycle-regression.sql
+run docs/sql/attachment-http-staff-output-fixture-candidate.sql
 run tests/sql/attachment-http-real-domain-regression.sql
