@@ -843,3 +843,5 @@ try{
   }finally{await runtime.dispose();await cleanup.dispose();}
  }
 }
+
+await import('./integrated-output.mjs');
