@@ -5,7 +5,8 @@ import {createServer,type ServerResponse} from 'node:http';
 import {httpServerHandler} from 'cloudflare:node';
 import {handoffVerifiedDownload} from '../../src/http/download-response-handoff.ts';
 import {collectStorageResponse} from '../../src/workers/storage-response.ts';
-const bytes=Buffer.from('verified synthetic download fixture bytes');
+const payload='verified synthetic download fixture bytes';
+const expectedLength=new TextEncoder().encode(payload).byteLength;
 type State={at:string;headersSent:boolean;destroyed:boolean;writableFinished:boolean;writableEnded:boolean};
 type Trace={states:State[];events:string[];outcome:string};
 const traces=new Map<string,Trace>();
@@ -15,6 +16,9 @@ function state(t:Trace,at:string,res:ServerResponse){
 const server=createServer(async(req,res)=>{
  const mode=req.url?.split('/').pop()??'',t=traces.get(mode);
  if(!t){res.writeHead(404);res.end();return;}
+ // Fresh buffer per invocation: the bridge may transfer/detach its backing
+ // storage. Never reuse handed-off buffers as expected data or in other calls.
+ const bytes=Buffer.from(payload);
  const controller=new AbortController();
  const timer=setTimeout(()=>{t.events.push('deadline');controller.abort();if(mode==='prior'&&res.headersSent&&!res.writableFinished)res.destroy();},1500);
  const closed=()=>{if(!res.writableFinished)controller.abort();};
@@ -77,7 +81,7 @@ export default{
    if(mode==='cancel'){
     if(response.body){const reader=response.body.getReader();try{const chunk=await Promise.race([reader.read(),deadline]);result.length=chunk.value?.byteLength??0;await Promise.race([reader.cancel(),deadline]);result.cancelled=true;}finally{reader.releaseLock();}}
    }else{
-    const received=await Promise.race([collectStorageResponse(response,bytes.length,bytes.length,AbortSignal.timeout(2500)),deadline]);result.length=received.length;result.exact=received.length===bytes.length&&received.every((v,i)=>v===bytes[i]);
+    const received=await Promise.race([collectStorageResponse(response,expectedLength,expectedLength,AbortSignal.timeout(2500)),deadline]);result.length=received.length;result.exact=received.length===expectedLength&&new TextDecoder('utf-8',{fatal:true}).decode(received)===payload;
    }
   }catch{trace.events.push('consumer-rejected');}
   finally{if(timeout!==undefined)clearTimeout(timeout);}

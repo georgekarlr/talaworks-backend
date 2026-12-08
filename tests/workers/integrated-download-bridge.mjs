@@ -14,7 +14,7 @@ try{
  // Baseline and prior are historical diagnostics, not acceptance paths:
  // observed reentrant close made the earlier baseline reject.
  const corrected=reports[2];
- assert.equal(corrected.status,200);assert.equal(corrected.exact,true);
+ assert.equal(corrected.status,200);assert.equal(corrected.length,41);assert.equal(corrected.exact,true);
  assert.equal(corrected.outcome,'finish-acknowledged');
  for(const report of reports)assert.ok(report.states.some(s=>s.at==='before-head'));
  console.log('DOWNLOAD BRIDGE CORRECTION: exact bytes and handoff acknowledged; historical and partial cancel traces captured');

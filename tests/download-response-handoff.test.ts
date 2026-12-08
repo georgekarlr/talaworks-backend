@@ -5,7 +5,8 @@ import type {ServerResponse} from 'node:http';
 import {handoffVerifiedDownload} from '../src/http/download-response-handoff.ts';
 class Fixture extends EventEmitter{
  destroyed=false;writableEnded=false;writableFinished=false;ends=0;destroys=0;
- constructor(private mode:'sync-close'|'finish'|'close'|'stall'|'error'|'throw'){super();}
+ private mode:'sync-close'|'finish'|'close'|'stall'|'error'|'throw';
+ constructor(mode:'sync-close'|'finish'|'close'|'stall'|'error'|'throw'){super();this.mode=mode;}
  end(_bytes:Uint8Array){
   this.ends++;
   if(this.mode==='throw')throw Error('fixture');
