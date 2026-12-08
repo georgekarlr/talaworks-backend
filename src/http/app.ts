@@ -73,7 +73,7 @@ export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch, 
   const staffOutputPagesEnabled=()=>filesEnabled&&typeof attachmentService?.staffOutputPage==='function'&&typeof attachmentService?.staffOutputCommand==='function';
   const staffOutputTransfersEnabled=()=>staffOutputPagesEnabled()&&typeof attachmentService?.reserveOutput==='function'&&typeof attachmentService?.transferOutput==='function';
   const attachmentMultipartEnabled=()=>filesEnabled&&typeof attachmentService?.fileLifecycle==='function'&&!!multipartHandler;
-  const staffOutputMultipartEnabled=()=>attachmentMultipartEnabled()&&staffOutputTransfersEnabled();
+  const staffOutputMultipartEnabled=()=>attachmentMultipartEnabled()&&staffOutputTransfersEnabled()&&config?.staffMultipartHttpEnabled!==false;
   const outputManagementEnabled=()=>filesEnabled&&typeof attachmentService?.outputManagement==='function';
   const outputPagesEnabled=()=>filesEnabled&&typeof attachmentService?.outputPage==='function'&&typeof attachmentService?.outputDownload==='function';
   const outputDownloadsEnabled=()=>filesEnabled&&typeof attachmentService?.outputList==='function'&&typeof attachmentService?.outputDownload==='function';
