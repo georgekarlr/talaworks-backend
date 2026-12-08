@@ -133,7 +133,7 @@ reset session authorization;
 select 'REAL D2 HTTP STAFF SINGLE TRANSFER FIXTURE PASSED' as result;
 -- Runs inside the real-domain staff regression before and after release.
 -- No new actor privileges, provider I/O, or persistent gate changes.
-do $declare f regprocedure;r text;begin
+do $$declare f regprocedure;r text;begin
  foreach f in array array['public.tw_attachment_http_released_output_page(uuid,uuid,jsonb,uuid,uuid,integer)'::regprocedure,'public.tw_attachment_http_released_output_target(uuid,uuid,jsonb,uuid,uuid)'::regprocedure,'tw_attachment_http_private.released_output_page(uuid,uuid,jsonb,uuid,uuid,integer)'::regprocedure,'tw_attachment_http_private.released_output_target(uuid,uuid,jsonb,uuid,uuid)'::regprocedure] loop
   foreach r in array array['anon','authenticated','service_role','tw_attachment_http_cleanup','tw_attachment_http_transfer'] loop
    if has_function_privilege(r,f,'EXECUTE') is distinct from (r='tw_attachment_http_transfer') then raise exception 'Released RPC ACL mismatch % %',r,f;end if;
@@ -142,27 +142,27 @@ do $declare f regprocedure;r text;begin
  foreach f in array array['tw_identity.service_released_output_page(uuid,uuid,integer)'::regprocedure,'tw_identity.service_released_output_target(uuid,uuid)'::regprocedure,'tw_identity.released_output_rows(uuid)'::regprocedure] loop
   if has_function_privilege('tw_attachment_http_transfer',f,'EXECUTE') or has_function_privilege('tw_attachment_http_cleanup',f,'EXECUTE') then raise exception 'Direct released output grant';end if;
  end loop;
-end $;
+end $$;
 
 select set_config('request.jwt.claims',current_setting('tw.fixture_machine_claims'),true);
 select set_config('request.jwt.claim.sub','',true);
 set session authorization authenticator;
 set local role tw_attachment_http_transfer;
-do $declare a uuid:='00000000-0000-4000-8000-000000000002';s uuid:='10000000-0000-4000-8000-000000000002';sub uuid:='80000000-0000-4000-8000-000000000001';m jsonb:='[{"destinationId":"60000000-0000-4000-8000-000000000001","mode":"talaworks_managed","fingerprint":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]';
+do $$declare a uuid:='00000000-0000-4000-8000-000000000002';s uuid:='10000000-0000-4000-8000-000000000002';sub uuid:='80000000-0000-4000-8000-000000000001';m jsonb:='[{"destinationId":"60000000-0000-4000-8000-000000000001","mode":"talaworks_managed","fingerprint":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]';
 begin
  begin perform public.tw_attachment_http_released_output_page(a,s,m,sub,null,10);raise exception 'Disabled release page accepted';exception when insufficient_privilege then null;end;
-end $;
+end $$;
 reset role;
 reset session authorization;
 update tw_identity.data_intake_gate set released_output_pages_enabled=true where singleton;
 set session authorization authenticator;
 set local role tw_attachment_http_transfer;
-do $declare a uuid:='00000000-0000-4000-8000-000000000002';s uuid:='10000000-0000-4000-8000-000000000002';sub uuid:='80000000-0000-4000-8000-000000000001';m jsonb:='[{"destinationId":"60000000-0000-4000-8000-000000000001","mode":"talaworks_managed","fingerprint":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]';att uuid:=current_setting('tw.fixture_output_attachment')::uuid;v jsonb;
+do $$declare a uuid:='00000000-0000-4000-8000-000000000002';s uuid:='10000000-0000-4000-8000-000000000002';sub uuid:='80000000-0000-4000-8000-000000000001';m jsonb:='[{"destinationId":"60000000-0000-4000-8000-000000000001","mode":"talaworks_managed","fingerprint":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]';att uuid:=current_setting('tw.fixture_output_attachment')::uuid;v jsonb;
 begin
  v:=public.tw_attachment_http_released_output_page(a,s,m,sub,null,10);
  if v->'items' is distinct from '[]'::jsonb or v->'nextCursor' is distinct from 'null'::jsonb then raise exception 'Premature output page %',v;end if;
  begin perform public.tw_attachment_http_released_output_target(a,s,m,sub,att);raise exception 'Premature output read';exception when insufficient_privilege then null;end;
-end $;
+end $$;
 reset role;
 reset session authorization;
 
@@ -207,7 +207,7 @@ select set_config('request.jwt.claims',current_setting('tw.fixture_machine_claim
 select set_config('request.jwt.claim.sub','',true);
 set session authorization authenticator;
 set local role tw_attachment_http_transfer;
-do $declare a uuid:='00000000-0000-4000-8000-000000000002';s uuid:='10000000-0000-4000-8000-000000000002';sub uuid:='80000000-0000-4000-8000-000000000001';m jsonb:='[{"destinationId":"60000000-0000-4000-8000-000000000001","mode":"talaworks_managed","fingerprint":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]';att uuid:=current_setting('tw.fixture_output_attachment')::uuid;v jsonb;t jsonb;original text:=current_setting('request.jwt.claims');
+do $$declare a uuid:='00000000-0000-4000-8000-000000000002';s uuid:='10000000-0000-4000-8000-000000000002';sub uuid:='80000000-0000-4000-8000-000000000001';m jsonb:='[{"destinationId":"60000000-0000-4000-8000-000000000001","mode":"talaworks_managed","fingerprint":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]';att uuid:=current_setting('tw.fixture_output_attachment')::uuid;v jsonb;t jsonb;original text:=current_setting('request.jwt.claims');
 begin
  v:=public.tw_attachment_http_released_output_page(a,s,m,sub,null,1);
  if jsonb_array_length(v->'items')<>1 or v->'items'->0->>'attachmentId'<>att::text or v->'items'->0->'available' is distinct from 'true'::jsonb or v->'nextCursor' is distinct from 'null'::jsonb or (select array_agg(k order by k) from jsonb_object_keys(v->'items'->0) k) is distinct from array['attachmentId','available','bytes','label','mime','slotId'] then raise exception 'Released safe page mismatch %',v;end if;
@@ -220,15 +220,15 @@ begin
  begin perform public.tw_attachment_http_released_output_target(a,gen_random_uuid(),m,sub,att);raise exception 'Foreign session read';exception when insufficient_privilege then null;end;
  begin perform public.tw_attachment_http_released_output_target(a,s,jsonb_set(m,'{0,fingerprint}',to_jsonb(repeat('f',64))),sub,att);raise exception 'Foreign binding read';exception when insufficient_privilege then null;end;
  if current_setting('request.jwt.claims')<>original or coalesce(current_setting('tw.runtime_destinations',true),'')<>'' or coalesce(current_setting('tw.http_machine_claims',true),'')<>'' then raise exception 'Released context not restored';end if;
-end $;
+end $$;
 reset role;
 reset session authorization;
 update tw_identity.data_intake_gate set approval_output_downloads_enabled=false where singleton;
 set session authorization authenticator;
 set local role tw_attachment_http_transfer;
-do $begin
+do $$begin
  begin perform public.tw_attachment_http_released_output_target('00000000-0000-4000-8000-000000000002','10000000-0000-4000-8000-000000000002','[{"destinationId":"60000000-0000-4000-8000-000000000001","mode":"talaworks_managed","fingerprint":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]','80000000-0000-4000-8000-000000000001',current_setting('tw.fixture_output_attachment')::uuid);raise exception 'Disabled download accepted';exception when insufficient_privilege then null;end;
-end $;
+end $$;
 reset role;
 reset session authorization;
 select 'REAL D2 HTTP RELEASED OUTPUT FIXTURE PASSED' as result;
