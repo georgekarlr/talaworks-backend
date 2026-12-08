@@ -1,35 +1,77 @@
-import {createRemoteJWKSet,jwtVerify,type JWTPayload} from 'jose';
+import {createLocalJWKSet,jwtVerify,type JWTPayload,type JSONWebKeySet} from 'jose';
 export type MachinePurpose='transfer'|'cleanup';
 const roles={transfer:'tw_attachment_http_transfer',cleanup:'tw_attachment_http_cleanup'} as const;
 const probes={transfer:'tw_attachment_http_transfer_probe',cleanup:'tw_attachment_http_cleanup_probe'} as const;
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const fail=()=>new Error('ATTACHMENT_HTTP_IDENTITY_UNAVAILABLE');
+const fail=():never=>{throw new Error('ATTACHMENT_HTTP_IDENTITY_UNAVAILABLE');};
 export function machineClaimsAccepted(claims:JWTPayload,purpose:MachinePurpose,subject:string,issuer:string,now:number):boolean{
- return uuid.test(subject)&&claims.sub===subject&&claims.iss===issuer&&claims.aud==='authenticated'&&claims.role===roles[purpose]&&claims.is_anonymous===false&&
+ return Object.hasOwn(roles,purpose)&&uuid.test(subject)&&claims.sub===subject&&claims.iss===issuer&&claims.aud==='authenticated'&&claims.role===roles[purpose]&&claims.is_anonymous===false&&
  typeof claims.session_id==='string'&&uuid.test(claims.session_id)&&typeof claims.iat==='number'&&Number.isSafeInteger(claims.iat)&&typeof claims.exp==='number'&&Number.isSafeInteger(claims.exp)&&
  claims.iat<=now&&claims.exp>now&&claims.exp>claims.iat&&claims.exp-claims.iat<=300;
 }
-type Config={reviewed:boolean;url:string;publishableKey:string;purpose:MachinePurpose;subject:string};
-type TokenProvider=()=>Promise<string>;
-/** Candidate only: no credential issuance, no browser input, no evidence/write operations.
- * The named probe RPC does not exist yet; only a reviewed database deployment may enable this.
+export type MachineConfig={reviewed:boolean;url:string;publishableKey:string;purpose:MachinePurpose;subject:string};
+export type MachineTokenProvider=()=>Promise<string>;
+// Bounded provider JSON, no response bodies or credentials in errors.
+async function readJson(response:Response,limit:number):Promise<unknown>{
+ if(!response.ok||!response.body||response.headers.get('content-type')?.split(';')[0].trim().toLowerCase()!=='application/json'){await response.body?.cancel().catch(()=>{});return fail();}
+ const declared=response.headers.get('content-length');
+ if(declared!==null&&(!/^(0|[1-9][0-9]*)$/.test(declared)||Number(declared)>limit)){await response.body.cancel().catch(()=>{});return fail();}
+ const reader=response.body.getReader(),bytes=new Uint8Array(limit);let size=0;
+ try{
+  while(true){const {done,value}=await reader.read();if(done)break;if(value.byteLength>limit-size)return fail();bytes.set(value,size);size+=value.byteLength;}
+  if(declared!==null&&Number(declared)!==size)return fail();
+  return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes.subarray(0,size)));
+ }finally{void reader.cancel().catch(()=>{});reader.releaseLock();}
+}
+const transferOperations={
+ reserve:'tw_attachment_http_reserve',
+ claim:'tw_attachment_http_claim',
+ recordStored:'tw_attachment_http_record_stored',
+ commitVerified:'tw_attachment_http_commit_verified',
+ downloadTarget:'tw_attachment_http_read_target',
+} as const;
+export type TransferHttpOperation=keyof typeof transferOperations;
+/** Candidate only: no credential issuance, no production bindings or routes.
+ * The named RPCs are a proposed contract, not existing live functions.
+ * The caller must supply a server-owned token provider, never browser input.
  */
-export function createAttachmentIdentityProbe(config:Config,tokenProvider:TokenProvider,http:typeof fetch=fetch){
- if(config.reviewed!==true||!Object.hasOwn(roles,config.purpose)||!uuid.test(config.subject)||!/^sb_publishable_[A-Za-z0-9_-]+$/.test(config.publishableKey))throw fail();
+export function createAttachmentMachineClient(config:MachineConfig,tokenProvider:MachineTokenProvider,http:typeof fetch=fetch){
+ if(config.reviewed!==true||!Object.hasOwn(roles,config.purpose)||!uuid.test(config.subject)||!/^sb_publishable_[A-Za-z0-9_-]+$/.test(config.publishableKey))return fail();
  const origin=new URL(config.url);
- if(origin.protocol!=='https:'||!(/^[a-z0-9]+\.supabase\.co$/.test(origin.hostname))||origin.username||origin.password||origin.port||origin.pathname!=='/'||origin.search||origin.hash)throw fail();
- const issuer=origin.origin+'/auth/v1';
- const jwks=createRemoteJWKSet(new URL(issuer+'/.well-known/jwks.json'),{timeoutDuration:5000});
- const {purpose,subject,publishableKey}=config;
- return async ():Promise<boolean>=>{
-  try{
-   const token=await tokenProvider();
-   if(typeof token!=='string'||token.length>8192||!(/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(token)))return false;
-   const {payload}=await jwtVerify(token,jwks,{issuer,audience:'authenticated',algorithms:['ES256','RS256'],requiredClaims:['sub','iat','exp','session_id']});
-   if(!machineClaimsAccepted(payload,purpose,subject,issuer,Math.floor(Date.now()/1000)))return false;
-   const r=await http(origin.origin+'/rest/v1/rpc/'+probes[purpose],{method:'POST',headers:{apikey:publishableKey,authorization:'Bearer '+token,'content-type':'application/json'},body:'{}',cache:'no-store',redirect:'error',signal:AbortSignal.timeout(10000)});
-   if(!r.ok){await r.body?.cancel();return false;}
-   return await r.text()==='true';
-  }catch{return false;}
+ if(origin.protocol!=='https:'||!(/^[a-z0-9]+\.supabase\.co$/.test(origin.hostname))||origin.username||origin.password||origin.port||origin.pathname!=='/'||origin.search||origin.hash)return fail();
+ const issuer=origin.origin+'/auth/v1', {purpose,subject,publishableKey}=config;
+ const request=async(path:string,init:RequestInit,limit:number)=>{
+  const response=await http(origin.origin+path,{...init,redirect:'manual',cache:'no-store',signal:AbortSignal.timeout(10000)});
+  return readJson(response,limit);
  };
+ async function authenticatedToken(){
+  const token=await tokenProvider();
+  if(typeof token!=='string'||token.length>8192||!(/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(token)))return fail();
+  // No API key, bearer token, or user data on the JWKS request. Fixed origin,
+  // bounded response and no redirects; no cross-request authorization cache.
+  const keys=await request('/auth/v1/.well-known/jwks.json',{method:'GET'},32768);
+  if(!keys||typeof keys!=='object'||!Array.isArray((keys as JSONWebKeySet).keys)||(keys as JSONWebKeySet).keys.length<1||(keys as JSONWebKeySet).keys.length>16)return fail();
+  const {payload}=await jwtVerify(token,createLocalJWKSet(keys as JSONWebKeySet),{issuer,audience:'authenticated',algorithms:['ES256','RS256'],requiredClaims:['sub','iat','exp','session_id']});
+  if(!machineClaimsAccepted(payload,purpose,subject,issuer,Math.floor(Date.now()/1000)))return fail();
+  return token;
+ }
+ async function rpc(name:string,args:Record<string,unknown>){
+  try{
+   const body=JSON.stringify(args);
+   if(new TextEncoder().encode(body).length>16384)return fail();
+   const token=await authenticatedToken();
+   return await request('/rest/v1/rpc/'+name,{method:'POST',headers:{apikey:publishableKey,authorization:'Bearer '+token,'content-type':'application/json'},body},65536);
+  }catch{return fail();}
+ }
+ return {
+  async probe():Promise<boolean>{try{return await rpc(probes[purpose],{})===true;}catch{return false;}},
+  // Deliberately not an arbitrary path proxy. Cleanup cannot call transfer RPCs.
+  async transfer(operation:TransferHttpOperation,args:Record<string,unknown>):Promise<unknown>{
+   if(purpose!=='transfer'||!Object.hasOwn(transferOperations,operation))return fail();
+   return rpc(transferOperations[operation],args);
+  },
+ };
+}
+export function createAttachmentIdentityProbe(config:MachineConfig,tokenProvider:MachineTokenProvider,http:typeof fetch=fetch){
+ return createAttachmentMachineClient(config,tokenProvider,http).probe;
 }
