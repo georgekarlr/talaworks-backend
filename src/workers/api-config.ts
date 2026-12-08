@@ -1,7 +1,7 @@
+import {groupReview} from './group-routes.ts';
 import type {OnlineConfig} from '../http/gateway.ts';
 
-// Only the existing HTTP identity routes are admitted in this first Worker release.
-// File services, registration, recovery, renewal and group/data feature flags stay off.
+// Reviewed identity, organization and C3 routes only. Other feature flags stay off.
 export function readWorkerApiConfig(env:Record<string,unknown>):OnlineConfig|undefined {
  if(env.TALAWORKS_WORKER_API_REVIEWED!=='true') return undefined;
  for(const [name,value] of Object.entries(env)) {
@@ -14,6 +14,7 @@ export function readWorkerApiConfig(env:Record<string,unknown>):OnlineConfig|und
   const u=new URL(url),o=new URL(origin);
   if(u.protocol!=='https:'||!(/^[a-z0-9]+\.supabase\.co$/.test(u.hostname))||u.origin!==url||o.protocol!=='https:'||o.origin!==origin)return undefined;
   if(!/^sb_publishable_[A-Za-z0-9_-]+$/.test(key)||!privateKeyPem.trim()||privateKeyPem.length>16384||!(/^[A-Za-z0-9_-]{1,80}$/.test(keyId))||!(/^[0-9a-f]{64}$/.test(challengeSecret)))return undefined;
-  return {url,publishableKey:key,allowedOrigin:origin,organizationRoutesReviewed:env.TALAWORKS_WORKER_ORGANIZATION_REVIEWED==='true',credentialConfig:{privateKeyPem,keyId,challengeSecret}};
+  const groups=groupReview(env);
+  return {url,publishableKey:key,allowedOrigin:origin,groupDirectoryEnabled:groups.directory,groupIntakeSettingsEnabled:groups.intake,organizationRoutesReviewed:env.TALAWORKS_WORKER_ORGANIZATION_REVIEWED==='true',credentialConfig:{privateKeyPem,keyId,challengeSecret}};
  }catch{return undefined;}
 }
