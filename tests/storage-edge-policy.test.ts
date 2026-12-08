@@ -119,3 +119,18 @@ test('response deadline rejects stalled bridge body and cancels reader',async()=
  const c=new AbortController(),result=collectStorageResponse(new Response(stream),3,3,c.signal);
  c.abort();await assert.rejects(result);assert.equal(cancelled,true);
 });
+test('candidate capability projection never advertises legacy fallback or disabled storage gates',async()=>{
+ const {projectWorkerCapabilities}=await import('../src/workers/candidate-api-dispatch.ts');
+ const keys=['acceptedInvitationFlow','organizationProfileEditing','organizationOwnershipTransfer','organizationMultiGroupAssignment','groupInvitationAcceptance','groupDirectory','groupIntakeSettings','dataIntake','dataProcessing','attachmentPlanning','attachmentDownload','fileLifecycle','attachmentPages','draftAttachmentPages','approvalOutputManagement','staffOutputPages','staffOutputTransfers','attachmentMultipart','staffOutputMultipart','approvalOutputDownloads','releasedOutputPages','attachmentTransfer'];
+ const base={contractVersion:'2026-11-30.v1',capabilities:Object.fromEntries(keys.map((k,i)=>[k,i===0||i>=5&&i<=9]))};
+ const env={...flags,TALAWORKS_STORAGE_RATE_LIMITER:{async limit(){return {success:true};}}};
+ const all=projectWorkerCapabilities(base,env,{...caps,staffMultipart:true}).capabilities;
+ assert.equal(all.staffOutputMultipart,true);assert.equal(all.releasedOutputPages,true);assert.equal(all.approvalOutputDownloads,false);assert.equal(all.approvalOutputManagement,false);
+ for(const patch of [{TALAWORKS_WORKER_STORAGE_ROUTES_REVIEWED:'false'},{TALAWORKS_WORKER_GROUP_DIRECTORY_REVIEWED:'false'},{TALAWORKS_STORAGE_RATE_LIMITER:undefined},{TALAWORKS_WORKER_PROBE_REVIEWED:'true'},{TALAWORKS_WORKER_ACCEPTANCE_REVIEWED:'true'}]){
+  const c=projectWorkerCapabilities(base,{...env,...patch},caps).capabilities;
+  for(const k of keys.slice(10))assert.equal(c[k as keyof typeof c],false,k);
+ }
+ assert.equal(projectWorkerCapabilities(base,env,{...caps,approvalOutputDownloads:false}).capabilities.releasedOutputPages,false);
+ assert.throws(()=>projectWorkerCapabilities({...base,capabilities:{...base.capabilities,attachmentTransfer:true}},env,caps));
+ assert.throws(()=>projectWorkerCapabilities({...base,capabilities:{...base.capabilities,privateKey:'fixture'}},env,caps));
+});

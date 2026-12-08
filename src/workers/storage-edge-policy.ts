@@ -1,27 +1,19 @@
 // Unregistered storage edge candidate. The existing direct API policy and
 // production entrypoint remain unchanged. Only exact reviewed storage routes.
 import {storageRoute} from './storage-routes.ts';
-import {attachmentPlanningReviewed} from './attachment-planning-routes.ts';
+import {workerStorageFeatures,type StorageCapabilities} from './storage-features.ts';
 import {normalizeStorageRequest,planStorageBody,storageAllowedHeaders,validateStorageQuery} from './storage-request.ts';
 import {API_ORIGIN} from './direct-api-policy.ts';
 import {ApiError} from '../http/gateway.ts';
 import {MAX_STAGED_BYTES} from '../storage/staged-object-verifier.ts';
 import {collectStorageResponse,MAX_STORAGE_JSON_RESPONSE} from './storage-response.ts';
-import type {createHttpStorageRuntime} from '../storage/http-storage-runtime.ts';
 import type {VerifiedActor} from '../storage/transfer-repository.ts';
-type Capabilities=NonNullable<ReturnType<typeof createHttpStorageRuntime>>['capabilities'];
+type Capabilities=StorageCapabilities;
 type Dispatch=(request:Request,actor:VerifiedActor)=>Promise<Response>;
 type Verify=(token:string)=>Promise<VerifiedActor>;
 type Env=Record<string,unknown>;
 const uuid=(x:unknown):x is string=>typeof x==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(x);
 const bearer=/^Bearer [A-Za-z0-9._~-]{20,8192}$/;
-function enabled(c:Capabilities,feature:string){
- const base=c.fileLifecycle===true&&c.attachmentTransfer===true&&c.attachmentDownload===true;
- const staff=base&&c.staffOutputPages===true;
- const transfer=staff&&c.staffOutputTransfers===true;
- const multipart=base&&c.attachmentMultipart===true;
- return feature==='base'?base:feature==='staffPages'?staff:feature==='staffTransfers'?transfer:feature==='releasedPages'?base&&c.releasedOutputPages===true&&c.approvalOutputDownloads===true:feature==='multipart'?multipart:feature==='staffMultipart'?multipart&&transfer&&c.staffMultipart===true:false;
-}
 function headers(request:Request,frontend:string){
  const h=new Headers({'cache-control':'no-store','x-content-type-options':'nosniff'});
  if(request.headers.get('origin')===frontend){h.set('access-control-allow-origin',frontend);h.set('vary','Origin');}
@@ -59,7 +51,7 @@ export function createStorageEdgeDispatcher(frontend:string,capabilities:Capabil
   let actorId:string|undefined,admitted=false;
   try{
    const u=new URL(request.url),r=storageRoute(u.pathname);
-   if(u.origin!==API_ORIGIN||!r||env.TALAWORKS_WORKER_API_REVIEWED!=='true'||env.TALAWORKS_WORKER_PUBLIC_API_REVIEWED!=='true'||env.TALAWORKS_WORKER_STORAGE_ROUTES_REVIEWED!=='true'||env.TALAWORKS_WORKER_ACCEPTANCE_REVIEWED==='true'||env.TALAWORKS_WORKER_PROBE_REVIEWED==='true'||!attachmentPlanningReviewed(env)||!enabled(caps,r.feature))return unavailable();
+   if(u.origin!==API_ORIGIN||!r||!workerStorageFeatures(env,caps)[r.feature])return unavailable();
    const origin=request.headers.get('origin');
    if(origin!==null&&origin!==frontend)return error(403,'ACCESS_DENIED');
    validateStorageQuery(u,r);

@@ -1,0 +1,47 @@
+# Consolidated Worker storage acceptance — candidate only
+
+Status: **NOT ACCEPTED / production activation prohibited.** Existing production entrypoint stays API-only. The integrated candidate is CI-only.
+
+## Decisions and architecture
+
+Use the existing frontend UI and exact paginated contracts, no new environment or filename display. Compose an authenticated storage-free base application and independently admitted storage application. The same review and runtime predicates drive storage routing and capability discovery. Never fall back to a legacy route if a storage gate is closed. Retain the existing restricted TLS path until hosted acceptance is documented.
+
+```mermaid
+flowchart TD
+ A[Frontend] --> B[Exact candidate route selector]
+ B --> C[Existing direct API policy]
+ B --> D[Storage edge policy]
+ C --> E[Storage-free base app]
+ E --> F[Authenticated capability projection]
+ D --> G[Pinned actor bridge and HTTP storage app]
+ G --> H[Restricted HTTP RPC and private B2]
+ F --> I[Shared runtime and review predicates]
+ D --> I
+ J[Independent cleanup runtime] --> H
+```
+
+Before: isolated storage harness did not serve authenticated capability discovery. After: CI-only consolidated route selector delegates nonstorage operations to existing direct policy, derives discovery from base contract plus shared storage gates, preserves false legacy list/management flags and suppresses storage capability when limiter binding is missing. No claim of hosted readiness.
+
+## Resource accounting and remaining blockers
+
+| Bound | Candidate evidence | Acceptance gap |
+| --- | --- | --- |
+| 10 MiB object/part maximum | Actual workerd single and multipart boundary tests | Heap/native memory and runtime copies not measured |
+| 2 heavy operations / 1 per actor, 8 total per isolate | Local guard | No cross-isolate or deployment-wide lease |
+| 16 KiB request JSON, 64 KiB machine RPC response, 256 KiB edge JSON | Explicit body collectors | Legacy status and lifecycle responses need maximum-shape proof, including UTF-8 and escaping |
+| 100 rows per page, 5 slots | Strict parsers | Verify maximum DTO sizes and upstream RPC capacity; no silent truncation |
+| 45 s request collection, 30 s response collection | Bounded readers | End-to-end deadlines, slow client and cancellation effects not fully measured |
+| Machine issuance per request | Synthetic provider tests | Hosted session accumulation, issuance rate and signing profile not accepted |
+
+Source-level accounting is not an upper bound: a 10 MiB single transfer allocates edge input, application input, transfer copy and provider adapter copy (up to 40 MiB explicit full-size allocations across the path, before framework/transport copies or garbage collection). Multipart similarly allocates edge, handler, orchestrator and provider part copies. Download allocates verified application buffer and edge response buffer (20 MiB explicit allocations). Two simultaneous heavy operations can multiply these allocations; cannot infer actual peak isolate memory, CPU or safe traffic capacity from test fixture success. Edge holds admission through internal response collection, not through delivery to a slow external client. Do not enable public storage until measured resource headroom, cancellation behavior and deployment-wide admission are demonstrated. No speculative retries on unknown provider/SQL outcomes.
+
+## Acceptance sequence
+
+1. CI verify consolidated route selection, capability parity, disabled features, actor and response bounds. Review frontend branch and maximum DTO shapes, including legacy status callers.
+2. Measure actual isolated runtime memory/CPU and latency under concurrent maximum-size operations, slow requests and failures. Record environment, counts, peak and thresholds; agree concurrency budget, distributed admission and session lifecycle policy.
+3. Perform read-only hosted Auth/DB and B2 inventory under separate operator approval. Review production-specific migration, exact grants, hook preservation, machine token and ordinary Auth parity as described in hosted-machine-identity-acceptance.md. Disposable fixtures are not migration scripts.
+4. Establish independent transfer/cleanup credentials and verify bound private bucket and prefix with least privileges; prove deny paths and provider outcomes without real user data. Require explicit approval before any write trial.
+5. Run limited hosted end-to-end trial with rollback plan, failure/recovery accounting and both managed/BYOS modes. Validate frontend capability/route parity, provider response framing, error sanitization and resource envelope.
+6. Review immutable bundle, environment gates, deployment and rollback approvals; no activation until evidence recorded and reviewed. Keep prior approved configuration and rollback procedure. Disabling intake must not prevent authorized cleanup of pending evidence.
+
+No production schema, secrets, provider data or deployment changes in this slice. No UI/user manual changes. All hosted and resource acceptance steps remain open.

@@ -106,12 +106,16 @@ const outboundService=async req=>{
 };
 const common={modules:true,modulesRoot:process.env.WORKERS_TEST_DIR,scriptPath:resolve(process.env.WORKERS_TEST_DIR,'integrated-storage-test.mjs'),compatibilityDate:'2026-07-30',compatibilityFlags:['nodejs_compat','enable_nodejs_http_server_modules'],cf:false,host:'127.0.0.1',outboundService,ratelimits:{TALAWORKS_STORAGE_RATE_LIMITER:{namespace_id:'12361',simple:{limit:50,period:60}}}};
 const base='https://talaworks-api.ceintelly.com/api/v1/data-submissions/'+submissionId,staff=base+'/staff-output-pages',command=base+'/staff-output-commands',route=base+'/output-drafts/'+draftId+'/output-reservations',page=base+'/approval-output-pages?limit=1',download=base+'/approval-outputs/'+attachmentId+'/download';
-const make=review=>new Miniflare({...common,bindings:{...flags,INTEGRATED_STORAGE_FIXTURE:JSON.stringify({...cfg,review})}});
+const make=(review,patch={},withLimiter=true)=>new Miniflare({...common,ratelimits:withLimiter?common.ratelimits:{},bindings:{...flags,...patch,INTEGRATED_STORAGE_FIXTURE:JSON.stringify({...cfg,review})}});
 const runtime=make(cfg.review);
 const run=(runtime,url,token=staffToken,method='GET',headers={},body)=>runtime.dispatchFetch(url,{method,headers:{authorization:'Bearer '+token,origin:'https://app.example.test','cf-connecting-ip':'192.0.2.1',...headers},...(body===undefined?{}:{body})});
 const ok=async(r,status=200)=>{assert.equal(r.status,status,await r.clone().text());return r.json();};
 const post=(url,body)=>run(runtime,url,staffToken,'POST',{'content-type':'application/json'},JSON.stringify(body));
 try{
+ const discovery=await ok(await run(runtime,'https://talaworks-api.ceintelly.com/api/v1/capabilities',applicantToken));
+ assert.equal(discovery.contractVersion,'2026-11-30.v1');
+ for(const k of ['attachmentPlanning','fileLifecycle','attachmentTransfer','attachmentDownload','attachmentPages','draftAttachmentPages','staffOutputPages','staffOutputTransfers','releasedOutputPages'])assert.equal(discovery.capabilities[k],true,k);
+ for(const k of ['approvalOutputManagement','approvalOutputDownloads','attachmentMultipart','staffOutputMultipart'])assert.equal(discovery.capabilities[k],false,k);
  let n=events.length;
  let r=await run(runtime,staff+'?caseRevision=7&limit=1',applicantToken);
  assert.equal(r.status,503);assert.equal(events.slice(n).some(x=>x.startsWith('b2_')),false);
@@ -135,9 +139,21 @@ try{
  assert.equal(events.filter(x=>x==='b2_get_upload_url').length,1);assert.equal(events.filter(x=>x==='tw_attachment_http_output_commit_verified').length,1);assert.ok(events.indexOf('tw_attachment_http_output_record_stored')<events.indexOf('b2_download_file_by_id'));
 }finally{await runtime.dispose();}
 for(const review of [{...cfg.review,staffPages:false,staffTransfers:false},{...cfg.review,releasedDownloads:false}]){
- const disabled=make(review);try{const n=events.length;
+ const disabled=make(review);try{
+  const caps=(await ok(await run(disabled,'https://talaworks-api.ceintelly.com/api/v1/capabilities'))).capabilities;
+  assert.equal(caps.staffOutputPages,review.staffPages);assert.equal(caps.staffOutputTransfers,review.staffTransfers);assert.equal(caps.releasedOutputPages,review.releasedDownloads);assert.equal(caps.approvalOutputDownloads,false);
+  const n=events.length;
   for(const url of review.staffPages?[page,download]:[staff+'?caseRevision=7&limit=1',route]){const r=await run(disabled,url);assert.equal(r.status,503);}
   assert.equal(events.length,n);
  }finally{await disabled.dispose();}
 }
+for(const [patch,withLimiter] of [[{TALAWORKS_WORKER_STORAGE_ROUTES_REVIEWED:'false'},true],[{TALAWORKS_WORKER_ATTACHMENT_PLANNING_REVIEWED:'false'},true],[{},false]]){
+ const disabled=make(cfg.review,patch,withLimiter);
+ try{
+  const caps=(await ok(await run(disabled,'https://talaworks-api.ceintelly.com/api/v1/capabilities'))).capabilities;
+  for(const k of ['fileLifecycle','attachmentTransfer','attachmentDownload','attachmentPages','draftAttachmentPages','staffOutputPages','staffOutputTransfers','releasedOutputPages','approvalOutputDownloads'])assert.equal(caps[k],false,k);
+  const n=events.length;assert.equal((await run(disabled,staff+'?caseRevision=7&limit=1')).status,503);assert.equal(events.length,n);
+ }finally{await disabled.dispose();}
+}
 console.log('INTEGRATED STAFF AND RELEASED OUTPUT: complete lifecycle and capability denial passed');
+console.log('CONSOLIDATED STORAGE CAPABILITIES: enabled, disabled, dependency and missing limiter checks passed');
