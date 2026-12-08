@@ -38,9 +38,9 @@ grant execute on function auth.jwt(),tw_identity.attachment_http_claims_match(te
 -- Machine claims derive from PostgREST's original verified request context.
 -- No user-supplied identity parameter enters this guard. No membership grant
 -- to authenticator is made here. Test harness grants it only in its own DB.
-create function tw_attachment_http_private.machine_ok(p_purpose text) returns boolean
+create function tw_attachment_http_private.machine_claims_ok(p_purpose text,c jsonb) returns boolean
 language plpgsql security definer stable set search_path='' as $f$
-declare c jsonb:=auth.jwt(); r record; expected_role text; now_epoch bigint:=floor(extract(epoch from statement_timestamp()))::bigint;
+declare r record; expected_role text; now_epoch bigint:=floor(extract(epoch from statement_timestamp()))::bigint;
 begin
  if p_purpose not in ('transfer','cleanup') or p_purpose is null then return false;end if;
  expected_role:='tw_attachment_http_'||p_purpose;
@@ -53,6 +53,12 @@ begin
  if not found then return false;end if;
  return tw_identity.attachment_http_claims_match(session_user,current_setting('role',true),expected_role,c,r.subject,r.active_session,r.enabled,r.account_active,r.session_active,now_epoch);
 end $f$;
+create function tw_attachment_http_private.machine_ok(p_purpose text) returns boolean
+language sql stable security definer set search_path='' as $f$
+ select tw_attachment_http_private.machine_claims_ok(p_purpose,auth.jwt())
+$f$;
+alter function tw_attachment_http_private.machine_claims_ok(text,jsonb) owner to tw_attachment_http_owner;
+revoke all on function tw_attachment_http_private.machine_claims_ok(text,jsonb) from public,anon,authenticated,service_role,tw_attachment_http_transfer,tw_attachment_http_cleanup;
 -- The validated machine context is checked BEFORE replacing local user claims.
 -- Unlike the existing dedicated-SQL-login binder this private binder is only
 -- reachable through fixed guarded RPCs. Existing SQL login guards unchanged.
