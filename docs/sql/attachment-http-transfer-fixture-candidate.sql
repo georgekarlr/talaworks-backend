@@ -83,7 +83,7 @@ end $f$;
 create function tw_attachment_http_private.bind_actor(p_actor uuid,p_session uuid) returns void
 language plpgsql security invoker set search_path='' as $f$
 begin
- if p_actor is null or p_session is null or exists(select 1 from tw_attachment_http_private.registry where subject=p_actor) or not exists(select 1 from tw_identity.principals where id=p_actor and state='active') then raise exception 'Actor denied' using errcode='42501';end if;
+ if p_actor is null or p_session is null or exists(select 1 from tw_attachment_http_private.registry where subject=p_actor) or not exists(select 1 from tw_identity.principals where id=p_actor and state='active') or not exists(select 1 from auth.users u join auth.sessions s on s.user_id=u.id where u.id=p_actor and s.id=p_session and u.deleted_at is null and u.email is not null and u.email_confirmed_at is not null and not u.is_anonymous and (u.banned_until is null or u.banned_until<statement_timestamp()) and s.created_at is not null and (s.not_after is null or s.not_after>statement_timestamp())) then raise exception 'Actor denied' using errcode='42501';end if;
  perform set_config('request.jwt.claims',jsonb_build_object('sub',p_actor,'session_id',p_session,'is_anonymous',false)::text,true);
  perform set_config('request.jwt.claim.sub',p_actor::text,true);
  if tw_identity.actor() is distinct from p_actor then raise exception 'Actor denied' using errcode='42501';end if;
