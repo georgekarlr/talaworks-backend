@@ -291,3 +291,55 @@ try{
   console.log('SYNTHETIC C3 DIRECTORY AND INTAKE: 12 checks passed');
  }finally{await runtime.dispose();}
  }
+
+ // D1 data-only transport: existing SQL remains authoritative for actual state.
+ {
+ const oid='40000000-0000-4000-8000-000000000001',gid='40000000-0000-4000-8000-000000000002',sid='40000000-0000-4000-8000-000000000003',key='40000000-0000-4000-8000-000000000004',field='40000000-0000-4000-8000-000000000005',foreign='40000000-0000-4000-8000-000000000006';
+ const org='/organizations/'+oid,group=org+'/group-directory/'+gid,intake='/data-intake/'+oid+'/'+gid,mine='/data-submissions',sub=mine+'/'+sid,staff=org+'/data-received/'+gid+'/'+sid,scope={p_org:oid,p_group:gid},projection={organizationId:oid,groupId:gid,submissionId:sid};
+ const save={command:'save',expectedRevision:1,values:{[field]:'Fixture'}},review={command:'start_review',expectedRevision:2,reason:''};
+ const ops=[
+ ['POST',group+'/publish-rules',{expectedRevision:1,repeatPolicy:'after_closure'},'tw_d1_publish_rules',{...scope,p_revision:1,p_repeat:'after_closure'},200,{...scope,intakeOpened:false}],
+ ['GET',intake+'/form',undefined,'tw_d1_data_form',scope,200,projection],
+ ['POST',intake+'/drafts',{ruleVersion:1,idempotencyKey:key},'tw_d1_create_draft',{...scope,p_version:1,p_key:key},201,projection],
+ ['GET',mine,undefined,'tw_d1_my_list',{},200,{items:[projection]}],
+ ['GET',sub,undefined,'tw_d1_my_submission',{p_id:sid},200,projection],
+ ['POST',sub+'/commands',save,'tw_d1_draft_command',{p_id:sid,p_command:'save',p_revision:1,p_values:save.values},200,projection],
+ ['GET',group+'/intake-control',undefined,'tw_d1_intake_control',scope,200,projection],
+ ['POST',group+'/intake-control',{expectedRevision:2,command:'open',confirm:true},'tw_d1_set_intake',{...scope,p_revision:2,p_command:'open',p_confirm:true},200,projection],
+ ['GET',org+'/data-received',undefined,'tw_d1_received',{p_org:oid},200,{items:[projection]}],
+ ['GET',staff,undefined,'tw_d1_staff_detail',{...scope,p_id:sid},200,projection],
+ ['POST',staff+'/commands',review,'tw_d1_staff_command',{...scope,p_id:sid,p_revision:2,p_command:'start_review',p_reason:''},200,projection],
+ ['GET',sub+'/history',undefined,'tw_d1_my_history',{p_id:sid},200,{submissionId:sid}],
+ ];
+ const calls=[];
+ const runtime=new Miniflare({
+  modules:true,modulesRoot:process.env.WORKERS_TEST_DIR,scriptPath:resolve(process.env.WORKERS_TEST_DIR,'worker.mjs'),compatibilityDate:'2026-07-30',compatibilityFlags:['nodejs_compat','enable_nodejs_http_server_modules'],cf:false,host:'127.0.0.1',
+  bindings:{...bindings,TALAWORKS_WORKER_PUBLIC_API_REVIEWED:'true',TALAWORKS_WORKER_ORGANIZATION_REVIEWED:'true',TALAWORKS_WORKER_GROUP_DIRECTORY_REVIEWED:'true',TALAWORKS_WORKER_GROUP_INTAKE_REVIEWED:'true',TALAWORKS_WORKER_DATA_INTAKE_REVIEWED:'true',TALAWORKS_WORKER_DATA_PROCESSING_REVIEWED:'true'},
+  ratelimits:{TALAWORKS_AUTH_RATE_LIMITER:{namespace_id:'12350',simple:{limit:20,period:60}}},
+  outboundService:async req=>{
+   const url=new URL(req.url);assert.equal(url.origin,'https://example.supabase.co');assert.equal(req.headers.get('authorization'),'Bearer '+accessToken);assert.equal(req.headers.get('apikey'),'sb_publishable_test');
+   if(url.pathname==='/auth/v1/user')return Response.json({id:principalId,email,email_confirmed_at:'2026-01-01T00:00:00Z',is_anonymous:false});
+   assert.equal(req.method,'POST');const rpc=url.pathname.split('/').at(-1),args=await req.json();calls.push(rpc);
+   if(args.p_org===foreign||args.p_id===foreign)return Response.json({code:'42501'},{status:403});
+   if(args.p_revision===99)return Response.json({code:'40001'},{status:409});
+   const op=ops.find(x=>x[3]===rpc);assert.ok(op);assert.deepEqual(args,op[4]);return Response.json(op[6]);
+  }
+ });
+ try{
+  const base='https://talaworks-api.ceintelly.com/api/v1',origin='https://app.example.test',headers={origin,'cf-connecting-ip':'192.0.2.4',authorization:'Bearer '+accessToken};
+  const run=(method,path,body)=>runtime.dispatchFetch(base+path,{method,headers:{...headers,...(body===undefined?{}:{'content-type':'application/json'})},...(body===undefined?{}:{body:JSON.stringify(body)})});
+  const caps=await run('GET','/capabilities');assert.equal(caps.status,200);
+  const {capabilities}=await caps.json();assert.equal(capabilities.dataIntake,true);assert.equal(capabilities.dataProcessing,true);assert.equal(capabilities.attachmentPlanning,false);assert.equal(capabilities.attachmentTransfer,false);
+  for(const [method,path,body,rpc,args,status,value] of ops){
+   const response=await run(method,path,body);assert.equal(response.status,status);assert.equal(response.headers.get('cache-control'),'no-store');assert.equal(response.headers.get('access-control-allow-origin'),origin);assert.deepEqual(await response.json(),value);
+  }
+  assert.equal((await run('GET','/data-submissions/'+foreign)).status,403);
+  assert.equal((await run('GET','/organizations/'+foreign+'/data-received')).status,403);
+  assert.equal((await run('POST',staff+'/commands',{...review,expectedRevision:99})).status,409);
+  assert.equal((await run('POST',sub+'/commands',{...save,values:{[field]:'x'.repeat(2001)}})).status,400);
+  assert.equal((await run('POST',staff+'/commands',{command:'approve',expectedRevision:2,reason:''})).status,400);
+  assert.equal((await run('GET',sub+'/attachments')).status,503);
+  assert.deepEqual(calls,[...ops.map(x=>x[3]),'tw_d1_my_submission','tw_d1_received','tw_d1_staff_command']);
+  console.log('SYNTHETIC D1 DATA AND PROCESSING: 19 checks passed');
+ }finally{await runtime.dispose();}
+ }
