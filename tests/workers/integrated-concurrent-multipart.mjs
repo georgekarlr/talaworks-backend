@@ -10,22 +10,25 @@ import {tmpdir} from 'node:os';
 import {createRequire} from 'node:module';
 import {startWorkerdSample} from './workerd-process-sample.mjs';
 const require=createRequire(process.env.WORKERS_TEST_DIR+'/package.json'),{Miniflare}=require('miniflare');
-async function exerciseMultipart(distributed=false,completionFailure=null){
+async function exerciseMultipart(distributed=false,completionFailure=null,staffDomain=false){
 const uid=n=>'10000000-0000-4000-8000-'+String(n).padStart(12,'0');
 const origin='https://example.supabase.co',subject=uid(1),machineSession=uid(2),destinationId=uid(3),slotId=uid(4),size=10*1024*1024,partBytes=8*1024*1024,mime='text/plain';
 const store={destinationId,accountId:'fixture-account',bucketId:'fixture-bucket',prefix:'review/',keyId:'fixture-transfer-key',applicationKey:'synthetic-transfer-secret-123'};
 const fingerprint=createHash('sha256').update(JSON.stringify(['b2-native-v4-managed',destinationId,store.accountId,store.bucketId,store.prefix+destinationId+'/'])).digest('hex');
 const mode='talaworks_managed',manifest=[{destinationId,mode,fingerprint}],g={bytes:size,partBytes,partCount:2};
-const cfg={review:{enabled:true,reviewed:true,fileLifecycle:true,multipart:true},machine:{reviewed:true,issuanceReviewed:true,url:origin,publishableKey:'sb_publishable_fixture',purpose:'transfer',subject,email:'transfer@example.invalid',password:'x'.repeat(40)},managed:[store]};
+const cfg={review:{enabled:true,reviewed:true,fileLifecycle:true,multipart:true,...(staffDomain?{staffPages:true,staffTransfers:true,staffMultipart:true}:{})},machine:{reviewed:true,issuanceReviewed:true,url:origin,publishableKey:'sb_publishable_fixture',purpose:'transfer',subject,email:'transfer@example.invalid',password:'x'.repeat(40)},managed:[store]};
 const flags=Object.fromEntries(['API','PUBLIC_API','STORAGE_ROUTES','ORGANIZATION','GROUP_DIRECTORY','GROUP_INTAKE','DATA_INTAKE','DATA_PROCESSING','ATTACHMENT_PLANNING'].map(x=>['TALAWORKS_WORKER_'+x+'_REVIEWED','true']));
 const {privateKey,publicKey}=await generateKeyPair('ES256'),jwk={...await exportJWK(publicKey),kid:'fixture',alg:'ES256'};
 const fixtures=Array.from({length:3},(_,n)=>{
  const i=100+n*20,bytes=Buffer.alloc(size,65+n),sha256=createHash('sha256').update(bytes).digest('hex');
  const f={token:'fixture-multipart-actor-'+n+'-000000000000',principal:uid(i),actorSession:uid(i+1),submissionId:uid(i+2),reservationId:uid(i+3),attachmentId:uid(i+4),objectId:uid(i+5),transferAttemptId:uid(i+6),sessionId:uid(i+7),attempts:[uid(i+8),uid(i+9)],providerId:'fixture-multipart-'+n,bytes,sha256,expiresAt:Date.now()+300000,events:[],parts:new Map(),state:'start_pending',provider:'absent',started:false,confirmed:0,pending:null,finished:false,committed:false};
+ // Staff and applicant use separate canonical scope and revisions.
+ f.draftId=staffDomain&&n<2?uid(i+10):null;
+ f.caseRevision=f.draftId===null?3:7;
  f.name=store.prefix+destinationId+'/'+f.objectId;
  f.target={...g,sessionId:f.sessionId,objectId:f.objectId,destinationId,sha256,expiresAt:f.expiresAt};
  f.intents=[0,1].map(index=>{const offset=index*partBytes,b=bytes.subarray(offset,Math.min(offset+partBytes,size));return {partNumber:index+1,offset,bytes:b.length,sha1:createHash('sha1').update(b).digest('hex'),sha256:createHash('sha256').update(b).digest('hex')};});
- f.receipt={attachmentId:f.attachmentId,submissionId:f.submissionId,slotId,revision:4,bytes:size,mime};
+ f.receipt={attachmentId:f.attachmentId,submissionId:f.submissionId,slotId,revision:4,bytes:size,mime,...(f.draftId===null?{}:{draftId:f.draftId})};
  return f;
 });
 const progress=f=>({...g,sessionId:f.sessionId,state:f.state,confirmedParts:f.confirmed,confirmedBytes:Math.min(size,f.confirmed*partBytes),pendingPart:f.pending});
@@ -35,9 +38,13 @@ const find=(key,value)=>{const f=fixtures.find(x=>x[key]===value);assert.ok(f,'s
 let issuance=0,release,held=0,hold=new Promise(r=>{release=r;});
 let completionHold=null,releaseCompletion=()=>{},heldCompletion=null;
 const holdCompletion=stage=>{heldCompletion=null;completionHold={stage,wait:new Promise(r=>{releaseCompletion=r;})};};
-const tokens=new Set(),events=[],rpc='tw_attachment_http_multipart_';
+const tokens=new Set(),events=[],rpc='tw_attachment_http_multipart_',staffRpc='tw_attachment_http_staff_multipart_';
+const rpcFor=f=>f.draftId===null?rpc:staffRpc;
+const isRpc=op=>op.startsWith(rpc)||op.startsWith(staffRpc);
+const scopeDenials=[];
+const wrongDraft=uid(999);
 const correlations=new Map(),classifications=[],settlements=[];
-const pathFor=f=>'/api/v1/data-submissions/'+f.submissionId+'/attachment-reservations/'+f.reservationId+'/multipart';
+const pathFor=(f,draft=f.draftId)=>'/api/v1/data-submissions/'+f.submissionId+(draft===null?'/attachment-reservations/':'/output-drafts/'+draft+'/output-reservations/')+f.reservationId+'/multipart';
 const snapshot=f=>({started:f.started,state:f.state,provider:f.provider,confirmed:f.confirmed,pending:f.pending,parts:[...f.parts.keys()],finished:f.finished,committed:f.committed});
 const noProvider=c=>!events.slice(c.eventOffset).some(op=>op.startsWith('b2_')||op==='fixture');
 const delta=c=>c.f.events.slice(c.offset);
@@ -51,8 +58,12 @@ const proofService=async req=>{
   if(u.pathname==='/start'){
    assert.equal(a.method,'POST');assert.ok(!correlations.has(l.leaseId));
    const action=a.path===pathFor(f)?'begin':a.path===pathFor(f)+'/'+f.sessionId+'/status'?'status':a.path===pathFor(f)+'/'+f.sessionId+'/part'?'part':a.path===pathFor(f)+'/'+f.sessionId+'/finish'?'finish':a.path===pathFor(f)+'/'+f.sessionId+'/commit'?'commit':null;
-   assert.ok(action);assert.equal(l.kind,action==='status'?'read':'write');
-   correlations.set(l.leaseId,{f,lease:l,action,scope:{path:a.path,method:a.method},before:snapshot(f),offset:f.events.length,eventOffset:events.length,classified:false,settled:false});
+   // For the explicit negative case only, allow the actual application to
+   // see a syntactically valid but unauthorized output draft. Do not
+   // authorize settlement for that scope even if an error response exists.
+   const wrong=staffDomain&&completionFailure==='scope'&&f===fixtures[1]&&a.path===pathFor(f,wrongDraft)+'/'+f.sessionId+'/status';
+   assert.ok(action||wrong);assert.equal(l.kind,action==='status'||wrong?'read':'write');
+   correlations.set(l.leaseId,{f,lease:l,action:wrong?'wrong-draft':action,scope:{path:a.path,method:a.method},before:snapshot(f),offset:f.events.length,eventOffset:events.length,classified:false,settled:false});
    return new Response(null,{status:204});
   }
   const c=correlations.get(l.leaseId);assert.ok(c);assert.deepEqual(c.lease,l);assert.equal(c.f,f);assert.equal(c.settled,false);
@@ -61,7 +72,7 @@ const proofService=async req=>{
    assert.equal(c.classified,false);const verified=noEffect(c);
    c.classified=verified;classifications.push({f,verified});return Response.json({verified});
   }
-  assert.equal(u.pathname,'/verify');
+  assert.equal(u.pathname,'/verify');assert.notEqual(c.action,'wrong-draft','unauthorized scope must not settle');
   const {phase,expiresAt,...ref}=l;assert.deepEqual(a.command,{type:'settled',...ref});
   assert.equal(!!f.providerActive,false);
   if(c.action==='begin'){
@@ -106,9 +117,16 @@ const outboundService=async req=>{
    tokens.add('Bearer '+token);return Response.json({access_token:token,refresh_token:'fixture-refresh-'+issuance,token_type:'bearer',user:{id:subject}});
   }
   if(op==='jwks.json'){assert.equal(auth,null);return Response.json({keys:[jwk]});}
-  assert.ok(tokens.has(auth));assert.ok(op.startsWith(rpc),op);
-  const a=await req.json();assert.deepEqual(a.p_manifest,manifest);const kind=op.slice(rpc.length);
+  assert.ok(tokens.has(auth));assert.ok(isRpc(op),op);
+  const a=await req.json();assert.deepEqual(a.p_manifest,manifest);const prefix=op.startsWith(staffRpc)?staffRpc:rpc,kind=op.slice(prefix.length);
   const f=kind==='record'?find('sessionId',a.p_session):find('submissionId',a.p_submission);
+  assert.equal(prefix,rpcFor(f),'applicant/staff RPC namespace must match canonical domain');
+  if(kind!=='record'&&a.p_draft!==f.draftId){
+   assert.ok(staffDomain&&completionFailure==='scope'&&f===fixtures[1]&&kind==='work'&&a.p_kind==='status'&&a.p_draft===wrongDraft);
+   assert.equal(a.p_actor,f.principal);assert.equal(a.p_actor_session,f.actorSession);assert.equal(a.p_res,f.reservationId);assert.equal(a.p_session,f.sessionId);assert.equal(a.p_case_revision,f.caseRevision);assert.equal(a.p_revision,3);
+   scopeDenials.push({f,draft:a.p_draft});
+   return Response.json({code:'42501',message:'synthetic draft scope denied'},{status:403});
+  }
   f.events.push(kind==='work'?'work:'+a.p_kind:kind==='record'?'record:'+a.p_kind:kind);
   if(kind==='record'){
    assert.equal(Object.hasOwn(a,'p_actor'),false);assert.equal(a.p_session,f.sessionId);assert.equal(a.p_attempt,f.transferAttemptId);assert.equal(a.p_object,f.objectId);assert.equal(a.p_destination,destinationId);assert.equal(a.p_provider,f.providerId);assert.equal(a.p_fingerprint,fingerprint);assert.equal(a.p_mode,mode);
@@ -118,7 +136,7 @@ const outboundService=async req=>{
    }else{assert.equal(a.p_kind,'finish');assert.equal(f.provider,'upload');assert.equal(a.p_bytes,size);assert.equal(a.p_sha256,f.sha256);f.finished=true;}
    return Response.json(progress(f));
   }
-  assert.equal(a.p_actor,f.principal);assert.equal(a.p_actor_session,f.actorSession);assert.equal(a.p_submission,f.submissionId);assert.equal(a.p_draft,null);assert.equal(a.p_res,f.reservationId);assert.equal(a.p_case_revision,3);assert.equal(a.p_revision,3);
+  assert.equal(a.p_actor,f.principal);assert.equal(a.p_actor_session,f.actorSession);assert.equal(a.p_submission,f.submissionId);assert.equal(a.p_draft,f.draftId);assert.equal(a.p_res,f.reservationId);assert.equal(a.p_case_revision,f.caseRevision);assert.equal(a.p_revision,3);
   if(kind==='begin'){assert.equal(f.started,false);f.started=true;return Response.json(work(f,'start'));}
   assert.equal(a.p_session,f.sessionId);
   if(kind==='lookup')return Response.json(f.committed?f.receipt:null);
@@ -200,8 +218,8 @@ async function control(action){
  const r=await runtime.dispatchFetch('https://ci.invalid/fixture',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({action})});
  assert.equal(r.status,200,await r.clone().text());return r.json();
 }
-const route=f=>'https://talaworks-api.ceintelly.com/api/v1/data-submissions/'+f.submissionId+'/attachment-reservations/'+f.reservationId+'/multipart';
-const post=(f,suffix='',headers={},body,edge='a')=>runtime.dispatchFetch(route(f)+suffix,{method:'POST',headers:{...(distributed?{'x-fixture-edge':edge}:{}),authorization:'Bearer '+f.token,origin:'https://app.example.test','cf-connecting-ip':'192.0.2.1','x-talaworks-draft-revision':'3','x-talaworks-case-revision':'3',...headers},...(body===undefined?{}:{body})});
+const route=f=>'https://talaworks-api.ceintelly.com'+pathFor(f);
+const post=(f,suffix='',headers={},body,edge='a')=>runtime.dispatchFetch(route(f)+suffix,{method:'POST',headers:{...(distributed?{'x-fixture-edge':edge}:{}),authorization:'Bearer '+f.token,origin:'https://app.example.test','cf-connecting-ip':'192.0.2.1','x-talaworks-draft-revision':'3','x-talaworks-case-revision':String(f.caseRevision),...headers},...(body===undefined?{}:{body})});
 const upload=(f,n,edge='a')=>{const i=f.intents[n-1];return post(f,'/'+f.sessionId+'/part',{'content-type':'application/octet-stream','content-length':String(i.bytes),'x-talaworks-part-number':String(n),'x-talaworks-part-offset':String(i.offset)},f.bytes.subarray(i.offset,i.offset+i.bytes),edge);};
 const ok=async r=>{if(r.status!==200)assert.fail('multipart status '+r.status+': '+await r.text());return r.json();};
 // Consume each response before making another dispatch. Avoid retaining
@@ -222,6 +240,15 @@ try{
   release();hold=null;
   const empty=async()=>assert.deepEqual(await control('inspect'),{storage:0,cleanup:0,quarantined:0});
   const call=(f,action,edge='a')=>post(f,'/'+f.sessionId+'/'+action,{},undefined,edge);
+  if(staffDomain){
+   assert.ok(a.draftId&&b.draftId&&a.draftId!==b.draftId&&c.draftId===null);
+   assert.deepEqual(await ok(await call(a,'status','b')),progress(a));
+   assert.deepEqual(await ok(await call(c,'status','b')),progress(c));
+   const bad=await post(a,'/'+a.sessionId+'/part',{'content-type':'application/octet-stream','content-length':'1','x-talaworks-part-number':'1','x-talaworks-part-offset':'0'},Uint8Array.of(65));
+   await expectError(bad,400,'INVALID_REQUEST');
+   assert.deepEqual(classifications.map(x=>[fixtures.indexOf(x.f),x.verified]),[[0,true]]);
+   await empty();
+  }
   for(const f of [a,b]){
    assert.equal((await ok(await upload(f,1,'a'))).confirmedParts,1);
    assert.equal((await ok(await upload(f,2,'b'))).confirmedBytes,size);
@@ -240,7 +267,7 @@ try{
     assert.deepEqual(await control('inspect'),{storage:1,cleanup:0,quarantined:0});
     const before=events.length,proofs=settlements.length;
     for(const run of [()=>call(a,stage,'b'),()=>call(b,stage,'b'),()=>call(c,'status','b')])await expectError(await run(),429,'TRY_AGAIN_LATER');
-    assert.equal(events.slice(before).some(op=>op.startsWith(rpc)||op.startsWith('b2_')||op==='token'),false);
+    assert.equal(events.slice(before).some(op=>isRpc(op)||op.startsWith('b2_')||op==='token'),false);
     assert.equal(settlements.length,proofs);
    }catch(e){
     releaseCompletion();completionHold=null;
@@ -259,11 +286,32 @@ try{
   assert.ok(a.committed);
   const beforeReplay=events.length;
   assert.deepEqual(await ok(await call(a,'commit','b')),a.receipt);
-  assert.equal(events.slice(beforeReplay).some(op=>op.startsWith('b2_')||op===rpc+'commit'),false);
+  assert.equal(events.slice(beforeReplay).some(op=>op.startsWith('b2_')||op===rpcFor(a)+'commit'),false);
   assert.equal(a.events.filter(x=>x==='provider-finish').length,1);
   assert.equal(a.events.filter(x=>x==='readback').length,1);
   assert.equal(a.events.filter(x=>x==='commit').length,1);
   await empty();
+  if(completionFailure==='scope'){
+   // Exercise actual staff authorization with a different output draft,
+   // without altering the authorized actor/session or other identifiers.
+   const prior=snapshot(b),before=events.length,proofs=settlements.length;
+   const denied=await runtime.dispatchFetch('https://talaworks-api.ceintelly.com'+pathFor(b,wrongDraft)+'/'+b.sessionId+'/status',{method:'POST',headers:{'x-fixture-edge':'b',authorization:'Bearer '+b.token,origin:'https://app.example.test','cf-connecting-ip':'192.0.2.1','x-talaworks-draft-revision':'3','x-talaworks-case-revision':String(b.caseRevision)}});
+   await expectError(denied,503,'SERVICE_UNAVAILABLE');
+   assert.deepEqual(scopeDenials,[{f:b,draft:wrongDraft}]);
+   assert.deepEqual(snapshot(b),prior);
+   assert.equal(events.slice(before).filter(isRpc).join(','),staffRpc+'work');
+   assert.equal(events.slice(before).some(op=>op.startsWith('b2_')),false);
+   assert.equal(settlements.length,proofs);
+   assert.deepEqual(await control('inspect'),{storage:1,cleanup:0,quarantined:1});
+   assert.equal(correlations.size,settlements.length+1);
+   assert.equal((await control('journal')).pending,false);
+   const after=events.length;
+   await expectError(await call(b,'status','a'),429,'TRY_AGAIN_LATER');
+   await expectError(await call(c,'status','a'),429,'TRY_AGAIN_LATER');
+   assert.equal(events.slice(after).some(op=>isRpc(op)||op.startsWith('b2_')||op==='token'),false);
+   console.log('PREPARED STAFF MULTIPART SCOPE: distinct revisions, exact draft receipt, applicant isolation, wrong draft rejected without provider and quarantined');
+   return;
+  }
   if(completionFailure==='commit'){
    assert.equal((await ok(await call(b,'finish','b'))).uploadFinished,true);
    await empty();
@@ -271,7 +319,7 @@ try{
   const proofs=settlements.length,offset=b.events.length;
   await expectError(await call(b,completionFailure,'b'),503,'SERVICE_UNAVAILABLE');
   assert.deepEqual(await control('inspect'),{storage:1,cleanup:0,quarantined:1});
-  assert.equal(settlements.length,proofs);assert.equal(classifications.length,0);
+  assert.equal(settlements.length,proofs);assert.equal(classifications.length,staffDomain?1:0);
   if(completionFailure==='finish'){
    assert.deepEqual(b.events.slice(offset),['work:finish','provider-finish']);assert.equal(b.provider,'upload');assert.ok(!b.finished&&!b.committed);
   }else{
@@ -280,10 +328,10 @@ try{
   const before=events.length;
   await expectError(await call(b,completionFailure,'a'),429,'TRY_AGAIN_LATER');
   await expectError(await call(c,'status','a'),429,'TRY_AGAIN_LATER');
-  assert.equal(events.slice(before).some(op=>op.startsWith(rpc)||op.startsWith('b2_')||op==='token'),false);
+  assert.equal(events.slice(before).some(op=>isRpc(op)||op.startsWith('b2_')||op==='token'),false);
   assert.equal((await control('journal')).pending,false);
   assert.equal(correlations.size,settlements.length+1);
-  console.log('PREPARED MULTIPART COMPLETION: finish/commit acknowledged, replay without provider, lost '+completionFailure+' acknowledgment quarantined');
+  console.log('PREPARED '+(staffDomain?'STAFF ':'')+'MULTIPART COMPLETION: finish/commit acknowledged, replay without provider, lost '+completionFailure+' acknowledgment quarantined');
   return;
  }
  if(distributed){
@@ -306,7 +354,7 @@ try{
    for(const run of [()=>upload(a,1,'b'),()=>upload(b,1,'b'),()=>post(b,'/'+b.sessionId+'/status',{},undefined,'b')]){
     await expectError(await run(),429,'TRY_AGAIN_LATER');
    }
-   assert.equal(events.slice(before).some(op=>op.startsWith(rpc)||op.startsWith('b2_')||op==='token'),false);
+   assert.equal(events.slice(before).some(op=>isRpc(op)||op.startsWith('b2_')||op==='token'),false);
    assert.equal(b.pending,null);
   }catch(e){
    console.error('PREPARED MULTIPART contention failed',JSON.stringify({early:early??null,held,correlations:correlations.size,settlements:settlements.length,events:a.events}));
@@ -326,7 +374,7 @@ try{
   assert.equal(correlations.size,8);assert.equal(classifications.length,1);
   const before=events.length;const denied=await post(b,'/'+b.sessionId+'/status',{},undefined,'b');
   await expectError(denied,429,'TRY_AGAIN_LATER');
-  assert.equal(events.slice(before).some(op=>op.startsWith(rpc)||op.startsWith('b2_')||op==='token'),false);
+  assert.equal(events.slice(before).some(op=>isRpc(op)||op.startsWith('b2_')||op==='token'),false);
   assert.equal((await control('journal')).pending,false);
   console.log('PREPARED MULTIPART BRIDGE: exact begin/status, geometry 400 without effect, held-part contention, reuse and uncertain part quarantine passed');
   return;
@@ -363,4 +411,6 @@ await exerciseMultipart();
 await exerciseMultipart(true);
 await exerciseMultipart(true,'finish');
 await exerciseMultipart(true,'commit');
+await exerciseMultipart(true,'commit',true);
+await exerciseMultipart(true,'scope',true);
 
