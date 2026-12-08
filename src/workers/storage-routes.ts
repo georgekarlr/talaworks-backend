@@ -34,16 +34,9 @@ const definitions:readonly [string,Feature,readonly string[],Framing,Query,Stora
  [staff+'/'+uuid+'/multipart/'+uuid+'/(?:finish|commit)','staffMultipart',['POST'],'empty','none','write'],
  [staff+'/'+uuid+'/multipart/'+uuid+'/part','staffMultipart',['POST'],'binary','none','write']
 ];
-const routes=definitions.map(([path,feature,methods,framing,query,admission])=>({pattern:new RegExp('^'+path+');
+const routes=definitions.map(([path,feature,methods,framing,query,admission])=>({pattern:new RegExp('^'+path+'$'),feature,methods,framing,query,admission}));
 export function storageRoute(path:string):StorageRoute|undefined{
  const r=routes.find(r=>r.pattern.test(path));return r&&{feature:r.feature,methods:[...r.methods],framing:r.framing,query:r.query,admission:r.admission};
-}
-// Deliberately exclude legacy unbounded submitted/output lists and output
-// management. Their replacement page paths and capability predicates are
-// reviewed separately before registration. No generic storage or cleanup route.
-),feature,methods,framing,query,admission}));
-export function storageRoute(path:string):StorageRoute|undefined{
- const r=routes.find(r=>r.pattern.test(path));return r&&{feature:r.feature,methods:[...r.methods],framing:r.framing,query:r.query};
 }
 // Deliberately exclude legacy unbounded submitted/output lists and output
 // management. Their replacement page paths and capability predicates are
