@@ -164,3 +164,26 @@ test('C3 directory and intake paths depend on hierarchical review, exact methods
  assert.equal(f.calls.length,6);assert.deepEqual(f.keys,Array(6).fill('group:'+ip));
  for(const req of f.calls){assert.equal(req.headers.get('authorization'),headers.authorization);assert.equal(req.headers.get('origin'),frontend);}
 });
+
+test('D1 data-only endpoints require dependent review gates and exact methods',async()=>{
+ const f=fixture(),pub={TALAWORKS_WORKER_PUBLIC_API_REVIEWED:'true',TALAWORKS_AUTH_RATE_LIMITER:f.binding};
+ const c3={...pub,TALAWORKS_WORKER_ORGANIZATION_REVIEWED:'true',TALAWORKS_WORKER_GROUP_DIRECTORY_REVIEWED:'true',TALAWORKS_WORKER_GROUP_INTAKE_REVIEWED:'true'};
+ const data={...c3,TALAWORKS_WORKER_DATA_INTAKE_REVIEWED:'true'},full={...data,TALAWORKS_WORKER_DATA_PROCESSING_REVIEWED:'true'};
+ const id='10000000-0000-4000-8000-000000000001',org='/api/v1/organizations/'+id,group=org+'/group-directory/'+id,intake='/api/v1/data-intake/'+id+'/'+id,mine='/api/v1/data-submissions',sub=mine+'/'+id,staff=org+'/data-received/'+id+'/'+id;
+ const headers={origin:frontend,'cf-connecting-ip':ip,authorization:'Bearer fixture.token.value'};
+ const make=(path:string,method='GET')=>request(path,{method,headers:{...headers,...(method==='POST'?{'content-type':'application/json'}:{})},...(method==='POST'?{body:'{}'}:{})});
+ const intakeOps=[[group+'/publish-rules','POST'],[intake+'/form','GET'],[intake+'/drafts','POST'],[mine,'GET'],[sub,'GET'],[sub+'/commands','POST']];
+ const processingOps=[[group+'/intake-control','GET'],[group+'/intake-control','POST'],[org+'/data-received','GET'],[staff,'GET'],[staff+'/commands','POST'],[sub+'/history','GET']];
+ for(const [path,method] of intakeOps)assert.equal((await dispatchDirectApi(make(path,method),c3,frontend,f.dispatch)).status,503);
+ for(const [path,method] of processingOps)assert.equal((await dispatchDirectApi(make(path,method),data,frontend,f.dispatch)).status,503);
+ assert.equal((await dispatchDirectApi(make(mine),{...full,TALAWORKS_WORKER_GROUP_INTAKE_REVIEWED:'false'},frontend,f.dispatch)).status,503);
+ for(const p of [sub+'/attachments',group+'/publish-attachment-rules',staff+'/commands/extra',mine+'/bad','/api/v1/cases'])assert.equal((await dispatchDirectApi(make(p),full,frontend,f.dispatch)).status,503);
+ assert.equal((await dispatchDirectApi(make(staff,'POST'),full,frontend,f.dispatch)).status,405);
+ assert.equal((await dispatchDirectApi(make(sub+'?q=1'),full,frontend,f.dispatch)).status,400);
+ assert.equal((await dispatchDirectApi(request(staff+'/commands',{method:'OPTIONS',headers:{origin:frontend,'access-control-request-method':'POST','access-control-request-headers':'authorization,content-type,x-talaworks-contract'}}),full,frontend,f.dispatch)).status,204);
+ assert.equal(f.calls.length,0);
+ for(const [path,method] of intakeOps)assert.equal((await dispatchDirectApi(make(path,method),data,frontend,f.dispatch)).status,200);
+ for(const [path,method] of processingOps)assert.equal((await dispatchDirectApi(make(path,method),full,frontend,f.dispatch)).status,200);
+ assert.equal(f.calls.length,12);assert.deepEqual(f.keys,Array(12).fill('data:'+ip));
+ for(const req of f.calls){assert.equal(req.headers.get('authorization'),headers.authorization);assert.equal(req.headers.get('origin'),frontend);}
+});
