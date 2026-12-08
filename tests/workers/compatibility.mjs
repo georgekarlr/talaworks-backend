@@ -244,3 +244,50 @@ try{
   }finally{await capabilityRuntime.dispose();}
  }
  console.log('ORGANIZATION CAPABILITY DISCOVERY: 2 checks passed');
+
+ // Exercise all six C3 route mappings on the real HTTP adapter, with synthetic
+ // provider responses and no production traffic.
+ {
+ const oid='30000000-0000-4000-8000-000000000001',gid='30000000-0000-4000-8000-000000000002',target='30000000-0000-4000-8000-000000000003',key='30000000-0000-4000-8000-000000000004',foreign='30000000-0000-4000-8000-000000000005';
+ const root='/organizations/'+oid+'/group-directory',detail=root+'/'+gid,scope={p_org:oid,p_group:gid},projection={organizationId:oid,groupId:gid};
+ const command={command:'assign_role',expectedRevision:1,targetPrincipalId:target,preset:'Viewer'};
+ const settings={command:'update_intake',expectedRevision:2,instructions:' Test ',metadataFields:[]};
+ const ops=[
+ ['GET',root,undefined,'tw_c3_group_directory_list',{p_org:oid},200,{groups:[projection],canCreateGroups:true}],
+ ['POST',root,{displayName:'Fixture',idempotencyKey:key},'tw_c3_group_directory_create',{p_org:oid,p_name:'Fixture',p_key:key},201,projection],
+ ['GET',detail,undefined,'tw_c3_group_directory_detail',scope,200,{group:projection}],
+ ['POST',detail+'/commands',command,'tw_c3_group_directory_command',{...scope,p_revision:1,p_command:'assign_role',p_target:target,p_preset:'Viewer'},200,{group:projection}],
+ ['GET',detail+'/intake-settings',undefined,'tw_c3_group_intake_detail',scope,200,projection],
+ ['POST',detail+'/intake-settings',settings,'tw_c3_group_intake_command',{...scope,p_revision:2,p_command:'update_intake',p_payload:{instructions:'Test',metadataFields:[]}},200,projection],
+ ];
+ const calls=[];
+ const runtime=new Miniflare({
+  modules:true,modulesRoot:process.env.WORKERS_TEST_DIR,scriptPath:resolve(process.env.WORKERS_TEST_DIR,'worker.mjs'),compatibilityDate:'2026-07-30',compatibilityFlags:['nodejs_compat','enable_nodejs_http_server_modules'],cf:false,host:'127.0.0.1',
+  bindings:{...bindings,TALAWORKS_WORKER_PUBLIC_API_REVIEWED:'true',TALAWORKS_WORKER_ORGANIZATION_REVIEWED:'true',TALAWORKS_WORKER_GROUP_DIRECTORY_REVIEWED:'true',TALAWORKS_WORKER_GROUP_INTAKE_REVIEWED:'true'},
+  ratelimits:{TALAWORKS_AUTH_RATE_LIMITER:{namespace_id:'12349',simple:{limit:20,period:60}}},
+  outboundService:async req=>{
+   const url=new URL(req.url);assert.equal(url.origin,'https://example.supabase.co');assert.equal(req.headers.get('authorization'),'Bearer '+accessToken);assert.equal(req.headers.get('apikey'),'sb_publishable_test');
+   if(url.pathname==='/auth/v1/user')return Response.json({id:principalId,email,email_confirmed_at:'2026-01-01T00:00:00Z',is_anonymous:false});
+   assert.equal(req.method,'POST');const rpc=url.pathname.split('/').at(-1),args=await req.json();calls.push(rpc);
+   if(args.p_org===foreign)return Response.json({code:'42501'},{status:403});
+   if(args.p_revision===99)return Response.json({code:'40001'},{status:409});
+   const op=ops.find(x=>x[3]===rpc);assert.ok(op);assert.deepEqual(args,op[4]);return Response.json(op[6]);
+  }
+ });
+ try{
+  const base='https://talaworks-api.ceintelly.com/api/v1',origin='https://app.example.test',headers={origin,'cf-connecting-ip':'192.0.2.3',authorization:'Bearer '+accessToken};
+  const run=(method,path,body)=>runtime.dispatchFetch(base+path,{method,headers:{...headers,...(body===undefined?{}:{'content-type':'application/json'})},...(body===undefined?{}:{body:JSON.stringify(body)})});
+  const caps=await run('GET','/capabilities');assert.equal(caps.status,200);
+  const {capabilities}=await caps.json();assert.equal(capabilities.groupDirectory,true);assert.equal(capabilities.groupIntakeSettings,true);assert.equal(capabilities.dataIntake,false);
+  for(const [method,path,body,rpc,args,status,value] of ops){
+   const response=await run(method,path,body);assert.equal(response.status,status);assert.equal(response.headers.get('cache-control'),'no-store');assert.equal(response.headers.get('access-control-allow-origin'),origin);assert.deepEqual(await response.json(),value);
+  }
+  assert.equal((await run('GET','/organizations/'+foreign+'/group-directory/'+gid)).status,403);
+  assert.equal((await run('POST',detail+'/commands',{...command,expectedRevision:99})).status,409);
+  assert.equal((await run('POST',detail+'/commands',{...command,preset:'Owner'})).status,400);
+  assert.equal((await run('POST',detail+'/intake-settings',{...settings,ownerId:target})).status,400);
+  assert.equal((await run('GET',detail+'/publish-rules')).status,503);
+  assert.deepEqual(calls,[...ops.map(x=>x[3]),'tw_c3_group_directory_detail','tw_c3_group_directory_command']);
+  console.log('SYNTHETIC C3 DIRECTORY AND INTAKE: 12 checks passed');
+ }finally{await runtime.dispose();}
+ }
