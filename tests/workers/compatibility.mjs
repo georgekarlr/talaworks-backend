@@ -523,3 +523,135 @@ try{
   console.log('SYNTHETIC STORAGE EDGE ADMISSION: 12 checks passed');
  }finally{await runtime.dispose();}
 }
+// Actual workerd application bridge + real HTTP repositories and B2 adapters.
+// Synthetic provider state is maintained exclusively by the local outbound service.
+// This is not a live database/hosted Auth acceptance test.
+{
+ const {createHash}=await import('node:crypto');
+ const {generateKeyPair,exportJWK,SignJWT}=await import('jose');
+ const {privateKey,publicKey}=await generateKeyPair('ES256'),jwk={...await exportJWK(publicKey),kid:'fixture',alg:'ES256'};
+ const uid=n=>'10000000-0000-4000-8000-'+String(n).padStart(12,'0');
+ const subject=uid(1),machineSession=uid(2),principal=uid(3),actorSession=uid(4),submissionId=uid(5),destinationId=uid(6),reservationId=uid(7),slotId=uid(8),attachmentId=uid(9),objectId=uid(10),attemptId=uid(11),cleanupSubject=uid(12),cleanupKey=uid(13);
+ const origin='https://example.supabase.co',userToken='fixture-user-token-000000000000',generation='fixture-generation',mime='text/plain';
+ const store={destinationId,accountId:'fixture-account',bucketId:'fixture-bucket',prefix:'review/',keyId:'fixture-transfer-key',applicationKey:'synthetic-transfer-secret-123'};
+ const cleanupStore={...store,keyId:'fixture-cleanup-key',applicationKey:'synthetic-cleanup-secret-123'};
+ const name=store.prefix+destinationId+'/'+objectId;
+ const fingerprint=createHash('sha256').update(JSON.stringify(['b2-native-v4-managed',destinationId,store.accountId,store.bucketId,store.prefix+destinationId+'/'])).digest('hex');
+ const manifest=[{destinationId,mode:'talaworks_managed',fingerprint}];
+ const machine=(purpose,subject)=>({reviewed:true,issuanceReviewed:true,url:origin,publishableKey:'sb_publishable_fixture',purpose,subject,email:purpose+'@example.invalid',password:'x'.repeat(40)});
+ const storageCfg={review:{enabled:true,reviewed:true,fileLifecycle:true,multipart:true},machine:machine('transfer',subject),managed:[store]};
+ const cleanupCfg={review:{enabled:true,reviewed:true,applicant:true},machine:machine('cleanup',cleanupSubject),mode:'talaworks_managed',single:cleanupStore,transferInventory:{subject,keyIds:[store.keyId]}};
+ const flags=Object.fromEntries(['API','PUBLIC_API','STORAGE_ROUTES','ORGANIZATION','GROUP_DIRECTORY','GROUP_INTAKE','DATA_INTAKE','DATA_PROCESSING','ATTACHMENT_PLANNING'].map(x=>['TALAWORKS_WORKER_'+x+'_REVIEWED','true']));
+ const auth={authorization:'Bearer '+userToken,origin:'https://app.example.test','cf-connecting-ip':'192.0.2.1'};
+ const base='https://talaworks-api.ceintelly.com/api/v1/data-submissions/'+submissionId,route=base+'/attachment-reservations',download=base+'/submitted-attachments/'+attachmentId+'/download';
+ for(const size of [41,10*1024*1024]){
+  const bytes=Buffer.alloc(size,65),sha256=createHash('sha256').update(bytes).digest('hex'),sha1=createHash('sha1').update(bytes).digest('hex');
+  const reserve={expectedRevision:1,slotId,idempotencyKey:uid(14),bytes:size,mime,sha256};
+  const receipt={attachmentId,submissionId,slotId,revision:2,bytes:size,mime};
+  const events=[],tokens=new Map();let issuance=0,reserved=false,claimed=false,stored=false,recorded=false,committed=false,removalRequested=false,released=false,corrupt=false,denyCleanup=false;
+  const expiresAt=Date.now()+300000;
+  const outboundService=async req=>{
+   const u=new URL(req.url),op=u.pathname.split('/').at(-1),auth=req.headers.get('authorization');
+   events.push(op);
+   if(u.origin===origin){
+    if(op==='user'){
+     assert.equal(auth,'Bearer '+userToken);
+     return Response.json({id:principal,email:'fixture@example.invalid',email_confirmed_at:'2026-01-01',is_anonymous:false});
+    }
+    if(op==='tw_c2_session'){
+     assert.equal(auth,'Bearer '+userToken);
+     return Response.json({principal:{principalId:principal},session:{principalId:principal,sessionId:actorSession,authMethod:'native_tala'},identities:[{}]});
+    }
+    if(op==='token'){
+     assert.equal(u.search,'?grant_type=password');assert.equal(auth,null);
+     const a=await req.json(),purpose=a.email==='transfer@example.invalid'?'transfer':'cleanup';
+     assert.deepEqual(a,{email:purpose+'@example.invalid',password:'x'.repeat(40)});
+     const sub=purpose==='transfer'?subject:cleanupSubject,now=Math.floor(Date.now()/1000);
+     const token=await new SignJWT({iss:origin+'/auth/v1',aud:'authenticated',role:'tw_attachment_http_'+purpose,sub,session_id:machineSession,is_anonymous:false,iat:now,exp:now+240,jti:'fixture-'+(++issuance)}).setProtectedHeader({alg:'ES256',kid:'fixture'}).sign(privateKey);
+     tokens.set('Bearer '+token,purpose);
+     return Response.json({access_token:token,refresh_token:'fixture-refresh-'+issuance,token_type:'bearer',user:{id:sub}});
+    }
+    if(op==='jwks.json'){assert.equal(auth,null);return Response.json({keys:[jwk]});}
+    const a=await req.json();
+    if(op==='tw_d2_request_attachment_removal'){
+     assert.equal(auth,'Bearer '+userToken);assert.ok(committed);assert.deepEqual(a,{p_submission:submissionId,p_res:reservationId,p_revision:2,p_confirm:true});removalRequested=true;
+     return Response.json({summary:{submissionId},items:[]});
+    }
+    if(op==='tw_d2_submitted_attachment_page'){
+     assert.equal(auth,'Bearer '+userToken);assert.ok(committed);assert.deepEqual(a,{p_submission:submissionId,p_after:null,p_limit:1});
+     return Response.json({submissionId,items:[{attachmentId,slotId,label:'Document',bytes:size,mime}],nextCursor:null});
+    }
+    if(op.startsWith('tw_attachment_http_cleanup_')){
+     assert.equal(tokens.get(auth),'cleanup');assert.equal(a.p_destination,destinationId);assert.equal(a.p_fingerprint,fingerprint);assert.equal(a.p_mode,'talaworks_managed');assert.equal(a.p_res,reservationId);assert.equal(Object.hasOwn(a,'p_actor'),false);
+     if(denyCleanup||!removalRequested)return Response.json({code:'42501'},{status:403});
+     if(op==='tw_attachment_http_cleanup_applicant_target')return Response.json({reservationId,cleanupKey,destinationId,objectId,generation});
+     assert.equal(op,'tw_attachment_http_cleanup_applicant_finish');assert.equal(stored,false);assert.equal(a.p_generation,generation);assert.equal(a.p_key,cleanupKey);released=true;return Response.json(true);
+    }
+    assert.equal(tokens.get(auth),'transfer');assert.deepEqual(a.p_manifest,manifest);assert.equal(a.p_submission,submissionId);
+    if(op!=='tw_attachment_http_record_stored'){assert.equal(a.p_actor,principal);assert.equal(a.p_session,actorSession);}
+    if(op==='tw_attachment_http_reserve'){
+     assert.equal(a.p_bytes,size);assert.equal(a.p_sha256,sha256);reserved=true;return Response.json({reservationId,submissionId,slotId,expiresAt,bytes:size,mime});
+    }
+    if(op==='tw_attachment_http_claim'){
+     assert.ok(reserved&&!claimed);assert.equal(a.p_res,reservationId);claimed=true;
+     return Response.json({reservationId,destinationId,objectId,attemptId,draftRevision:1,expectedBytes:size,expectedSha256:sha256,expectedMime:mime,allowedMimeTypes:[mime],expiresAt});
+    }
+    if(op==='tw_attachment_http_record_stored'){
+     assert.ok(stored&&!recorded);assert.equal(Object.hasOwn(a,'p_actor'),false);assert.equal(a.p_generation,generation);recorded=true;return Response.json(true);
+    }
+    if(op==='tw_attachment_http_commit_verified'){
+     assert.ok(recorded&&stored);assert.equal(a.p_sha256,sha256);assert.equal(a.p_generation,generation);assert.equal(a.p_bytes,size);committed=true;return Response.json(receipt);
+    }
+    assert.equal(op,'tw_attachment_http_read_target');assert.ok(committed&&!removalRequested);assert.equal(a.p_attachment,attachmentId);
+    return Response.json({submissionId,attachmentId,destinationId,objectId,generation,bytes:size,sha256,mime});
+   }
+   if(op==='b2_authorize_account'){
+    const isCleanup=auth==='Basic '+Buffer.from(cleanupStore.keyId+':'+cleanupStore.applicationKey).toString('base64');
+    if(!isCleanup)assert.equal(auth,'Basic '+Buffer.from(store.keyId+':'+store.applicationKey).toString('base64'));
+    return Response.json({accountId:store.accountId,authorizationToken:isCleanup?'cleanup-provider-token':'transfer-provider-token',apiInfo:{storageApi:{apiUrl:'https://api001.backblazeb2.com',downloadUrl:'https://f001.backblazeb2.com',allowed:{buckets:[{id:store.bucketId}],namePrefix:store.prefix+destinationId+'/',capabilities:isCleanup?['listFiles','deleteFiles','listBuckets']:['listFiles','readFiles','writeFiles','listBuckets']}}}});
+   }
+   if(op==='b2_list_buckets')return Response.json({buckets:[{bucketId:store.bucketId,bucketType:'allPrivate'}]});
+   if(op==='b2_get_upload_url'){
+    assert.ok(claimed&&!stored);assert.equal(auth,'transfer-provider-token');
+    return Response.json({bucketId:store.bucketId,authorizationToken:'fixture-upload-token',uploadUrl:'https://pod-fixture.backblaze.com/b2api/v4/b2_upload_file/'+store.bucketId+'/fixture'});
+   }
+   if(u.hostname==='pod-fixture.backblaze.com'){
+    assert.equal(auth,'fixture-upload-token');assert.equal(decodeURIComponent(req.headers.get('x-bz-file-name')),name);assert.equal(req.headers.get('x-bz-content-sha1'),sha1);
+    const body=Buffer.from(await req.arrayBuffer());assert.equal(body.length,size);assert.equal(createHash('sha256').update(body).digest('hex'),sha256);stored=true;
+    return Response.json({bucketId:store.bucketId,fileName:name,contentLength:size,contentSha1:sha1,action:'upload',fileId:generation});
+   }
+   if(op==='b2_download_file_by_id'){
+    assert.equal(auth,'transfer-provider-token');assert.ok(stored&&recorded);assert.equal(u.searchParams.get('fileId'),generation);
+    return new Response(corrupt?Buffer.alloc(size,66):bytes,{headers:{'X-Bz-File-Id':generation,'X-Bz-File-Name':name,'Content-Length':String(size)}});
+   }
+   assert.equal(auth,'cleanup-provider-token');assert.ok(removalRequested);
+   const a=await req.json();
+   if(op==='b2_list_file_versions'){
+    assert.equal(a.prefix,name);return Response.json({files:stored?[{bucketId:store.bucketId,fileName:name,fileId:generation,action:'upload'}]:[],nextFileId:null,nextFileName:null});
+   }
+   if(op==='b2_list_unfinished_large_files')return Response.json({files:[],nextFileId:null});
+   assert.equal(op,'b2_delete_file_version');assert.deepEqual(a,{fileName:name,fileId:generation});stored=false;return Response.json({fileName:name,fileId:generation});
+  };
+  const common={modules:true,modulesRoot:process.env.WORKERS_TEST_DIR,compatibilityDate:'2026-07-30',compatibilityFlags:['nodejs_compat','enable_nodejs_http_server_modules'],cf:false,host:'127.0.0.1',outboundService};
+  const runtime=new Miniflare({...common,scriptPath:resolve(process.env.WORKERS_TEST_DIR,'integrated-storage-test.mjs'),bindings:{...flags,INTEGRATED_STORAGE_FIXTURE:JSON.stringify(storageCfg)},ratelimits:{TALAWORKS_STORAGE_RATE_LIMITER:{namespace_id:'12359',simple:{limit:50,period:60}}}});
+  const cleanup=new Miniflare({...common,scriptPath:resolve(process.env.WORKERS_TEST_DIR,'integrated-cleanup-test.mjs'),bindings:{INTEGRATED_CLEANUP_FIXTURE:JSON.stringify(cleanupCfg)}});
+  try{
+   const run=(url,method='GET',headers={},body)=>runtime.dispatchFetch(url,{method,headers:{...auth,...headers},...(body===undefined?{}:{body})});
+   const json={'content-type':'application/json'},binary={'content-type':'application/octet-stream','content-length':String(size),'x-talaworks-draft-revision':'1'};
+   let r=await run(route,'POST',json,JSON.stringify(reserve));assert.equal(r.status,201,await r.clone().text());assert.equal((await r.json()).reservationId,reservationId);
+   r=await run(route+'/'+reservationId+'/transfer','POST',binary,bytes);assert.equal(r.status,200,await r.clone().text());assert.deepEqual(await r.json(),receipt);
+   r=await run(base+'/submitted-attachment-pages?limit=1');assert.equal(r.status,200,await r.clone().text());assert.equal((await r.json()).items[0].attachmentId,attachmentId);
+   r=await run(download);assert.equal(r.status,200,await r.clone().text());assert.equal(r.headers.get('content-length'),String(size));assert.equal(r.headers.get('content-type'),'application/octet-stream');assert.equal(r.headers.get('content-disposition'),'attachment');assert.equal(r.headers.get('cache-control'),'private, no-store');
+   assert.equal(createHash('sha256').update(Buffer.from(await r.arrayBuffer())).digest('hex'),sha256);
+   corrupt=true;r=await run(download);assert.equal(r.status,403,await r.clone().text());assert.deepEqual(await r.json(),{error:'ATTACHMENT_READ_UNAVAILABLE'});corrupt=false;
+   r=await run(route+'/'+reservationId+'/remove','POST',json,JSON.stringify({expectedRevision:2,confirm:true}));assert.equal(r.status,200,await r.clone().text());await r.json();assert.equal(removalRequested,true);
+   denyCleanup=true;const n=events.length;r=await cleanup.dispatchFetch('https://ci.invalid/');assert.equal(r.status,503);assert.equal(events.slice(n).some(x=>x.startsWith('b2_')),false);denyCleanup=false;
+   r=await cleanup.dispatchFetch('https://ci.invalid/');assert.equal(r.status,200,await r.clone().text());assert.deepEqual(await r.json(),{status:'released'});assert.equal(released,true);
+   const ops=events.filter(x=>x.startsWith('tw_attachment_http_'));
+   assert.deepEqual(ops,['tw_attachment_http_reserve','tw_attachment_http_claim','tw_attachment_http_record_stored','tw_attachment_http_commit_verified','tw_attachment_http_read_target','tw_attachment_http_read_target','tw_attachment_http_read_target','tw_attachment_http_cleanup_applicant_target','tw_attachment_http_cleanup_applicant_target','tw_attachment_http_cleanup_applicant_finish']);
+   assert.equal(events.filter(x=>x==='b2_delete_file_version').length,1);assert.equal(issuance,6);
+   assert.ok(events.indexOf('tw_attachment_http_claim')<events.indexOf('b2_get_upload_url'));assert.ok(events.indexOf('tw_attachment_http_record_stored')<events.indexOf('b2_download_file_by_id'));assert.ok(events.indexOf('b2_download_file_by_id')<events.indexOf('tw_attachment_http_commit_verified'));
+  }finally{await runtime.dispose();await cleanup.dispose();}
+  console.log('INTEGRATED STORAGE + ISOLATED CLEANUP: '+size+' bytes passed');
+ }
+}

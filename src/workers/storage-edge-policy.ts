@@ -37,7 +37,7 @@ export function createStorageEdgeDispatcher(frontend:string,capabilities:Capabil
  if(new URL(frontend).origin!==frontend||!frontend.startsWith('https://'))throw Error('STORAGE_EDGE_UNAVAILABLE');
  const caps=Object.freeze({...capabilities});
  let active=0;const actors=new Set<string>();
- return async(request:Request,env:Env):Promise<Response>=>{
+ return async(request:Request,env:Env,dispatchRequest:Dispatch=dispatch):Promise<Response>=>{
   const h=headers(request,frontend),error=(status:number,code:string)=>Response.json({error:code},{status,headers:h});
   const unavailable=()=>error(503,'SERVICE_UNAVAILABLE');
   let actorId:string|undefined;
@@ -69,7 +69,7 @@ export function createStorageEdgeDispatcher(frontend:string,capabilities:Capabil
     actorId=actor.principalId;active++;actors.add(actorId);
    }
    const normalized=await normalizeStorageRequest(request,plan);
-   const response=await dispatch(normalized);
+   const response=await dispatchRequest(normalized);
    if(response.status>=300&&response.status<400){void response.body?.cancel().catch(()=>{});return unavailable();}
    // Dispatch is the trusted existing app, not a generic upstream proxy.
    const out=new Headers(h);
