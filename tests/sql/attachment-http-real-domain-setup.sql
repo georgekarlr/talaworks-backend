@@ -1,13 +1,6 @@
 -- Seed only a disposable copy of versioned domain SQL; no provider calls.
 \set ON_ERROR_STOP on
 do $$ begin if current_database()<>'talaworks_attachment_http_fixture' then raise exception 'Disposable fixture only';end if;end $$;
-create role authenticator login noinherit nosuperuser nocreatedb nocreaterole noreplication nobypassrls;
-create role service_role nologin noinherit;
-create role supabase_auth_admin nologin noinherit;
-grant anon,authenticated,service_role to authenticator;
-alter table auth.users add column deleted_at timestamptz;
-alter table auth.users enable row level security;
-alter table auth.sessions enable row level security;
 insert into auth.users(id,email,email_confirmed_at)
 select ('00000000-0000-4000-8000-'||lpad(i::text,12,'0'))::uuid,'data'||i||'@example.invalid',now() from generate_series(1,3) i;
 insert into auth.sessions(id,user_id)
@@ -50,9 +43,3 @@ values ('80000000-0000-4000-8000-000000000001','20000000-0000-4000-8000-00000000
 insert into tw_identity.group_attachment_plans(org_id,group_id,mode,destination_id,slots)
 select org_id,group_id,mode,destination_id,slots from tw_identity.attachment_rule_versions where rule_version=1;
 update tw_identity.groups set status='active' where id='30000000-0000-4000-8000-000000000001';
-insert into auth.users(id,email,email_confirmed_at) values
-('10000000-0000-4000-8000-000000000011','transfer@example.invalid',now()),
-('10000000-0000-4000-8000-000000000013','cleanup@example.invalid',now());
-insert into auth.sessions(id,user_id) values
-('10000000-0000-4000-8000-000000000012','10000000-0000-4000-8000-000000000011'),
-('10000000-0000-4000-8000-000000000014','10000000-0000-4000-8000-000000000013');
