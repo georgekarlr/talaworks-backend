@@ -45,5 +45,15 @@ test('D1 review dependencies match runtime configuration and default off',()=>{
  assert.equal(readWorkerApiConfig({...c3,...data})?.dataIntakeEnabled,true);
  assert.equal(readWorkerApiConfig({...c3,...data})?.dataProcessingEnabled,false);
  assert.equal(readWorkerApiConfig({...c3,...data,...processing})?.dataProcessingEnabled,true);
- assert.equal(readWorkerApiConfig({...c3,...data,...processing})?.attachmentPlanningEnabled,undefined);
+ assert.equal(readWorkerApiConfig({...c3,...data,...processing})?.attachmentPlanningEnabled,false);
+});
+
+test('D2 planning requires full data processing review and explicit planning review',()=>{
+ const review={TALAWORKS_WORKER_ORGANIZATION_REVIEWED:'true',TALAWORKS_WORKER_GROUP_DIRECTORY_REVIEWED:'true',TALAWORKS_WORKER_GROUP_INTAKE_REVIEWED:'true',TALAWORKS_WORKER_DATA_INTAKE_REVIEWED:'true',TALAWORKS_WORKER_DATA_PROCESSING_REVIEWED:'true'};
+ const planning={TALAWORKS_WORKER_ATTACHMENT_PLANNING_REVIEWED:'true'};
+ assert.equal(readWorkerApiConfig({...fixture,...review})?.attachmentPlanningEnabled,false);
+ assert.equal(readWorkerApiConfig({...fixture,...planning})?.attachmentPlanningEnabled,false);
+ assert.equal(readWorkerApiConfig({...fixture,...review,...planning})?.attachmentPlanningEnabled,true);
+ assert.equal(readWorkerApiConfig({...fixture,...review,...planning,TALAWORKS_WORKER_DATA_PROCESSING_REVIEWED:'false'})?.attachmentPlanningEnabled,false);
+ assert.equal(readWorkerApiConfig({...fixture,...review,...planning,TALAWORKS_ATTACHMENT_TRANSFER_ENABLED:'true'}),undefined);
 });
