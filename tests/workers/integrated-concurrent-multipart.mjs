@@ -10,7 +10,7 @@ import {tmpdir} from 'node:os';
 import {createRequire} from 'node:module';
 import {startWorkerdSample} from './workerd-process-sample.mjs';
 const require=createRequire(process.env.WORKERS_TEST_DIR+'/package.json'),{Miniflare}=require('miniflare');
-async function exerciseMultipart(distributed=false,completionFailure=null,staffDomain=false){
+async function exerciseMultipart(distributed=false,completionFailure=null,staffDomain=false,recovery=false){
 const uid=n=>'10000000-0000-4000-8000-'+String(n).padStart(12,'0');
 const origin='https://example.supabase.co',subject=uid(1),machineSession=uid(2),destinationId=uid(3),slotId=uid(4),size=10*1024*1024,partBytes=8*1024*1024,mime='text/plain';
 const store={destinationId,accountId:'fixture-account',bucketId:'fixture-bucket',prefix:'review/',keyId:'fixture-transfer-key',applicationKey:'synthetic-transfer-secret-123'};
@@ -44,6 +44,18 @@ const isRpc=op=>op.startsWith(rpc)||op.startsWith(staffRpc);
 const scopeDenials=[];
 const wrongDraft=uid(999);
 const correlations=new Map(),classifications=[],settlements=[];
+let recoveryTarget=null,recoveryMarker=null;
+const recoveryChecks=[];
+const recoveryRef=l=>({type:'reconciled',leaseId:l.leaseId,fence:l.fence,principalId:l.principalId,sessionId:l.sessionId,kind:l.kind});
+const outcomeFor=c=>c.action==='commit'&&c.f.committed&&c.f.finished&&c.f.provider==='upload'&&c.f.readbackHash===c.f.sha256&&c.f.readbackBytes===size&&JSON.stringify(delta(c))===JSON.stringify(['lookup','work:status','readback','work:status','commit'])?'committed':c.action==='finish'&&c.f.provider==='upload'&&!c.f.finished&&!c.f.committed?'unrecorded-finish':'unknown';
+// Local synthetic execution barrier. The test only stages the marker once
+// its failed HTTP invocation has returned and its mock work is closed.
+// It cannot establish cessation of an external provider or hosted process.
+function stageRecovery(c){
+ assert.ok(recovery&&c===recoveryTarget&&!c.settled&&!c.f.providerActive&&!recoveryMarker);
+ assert.equal(outcomeFor(c),'committed');
+ recoveryMarker=Object.freeze({lease:Object.freeze({...c.lease}),scope:Object.freeze({...c.scope}),outcome:'committed',canonical:Object.freeze({...snapshot(c.f)}),receipt:Object.freeze({...c.f.receipt}),sha256:c.f.readbackHash,bytes:c.f.readbackBytes});
+}
 const pathFor=(f,draft=f.draftId)=>'/api/v1/data-submissions/'+f.submissionId+(draft===null?'/attachment-reservations/':'/output-drafts/'+draft+'/output-reservations/')+f.reservationId+'/multipart';
 const snapshot=f=>({started:f.started,state:f.state,provider:f.provider,confirmed:f.confirmed,pending:f.pending,parts:[...f.parts.keys()],finished:f.finished,committed:f.committed});
 const noProvider=c=>!events.slice(c.eventOffset).some(op=>op.startsWith('b2_')||op==='fixture');
@@ -52,11 +64,30 @@ const noEffect=c=>c.action==='part'&&!c.f.providerActive&&JSON.stringify(snapsho
 const proofService=async req=>{
  try{
   const u=new URL(req.url);assert.equal(u.origin,'https://settlement.fixture.invalid');assert.equal(req.method,'POST');assert.equal(req.headers.get('authorization'),null);
-  const a=await req.json(),l=a.lease;
+  const a=await req.json();
+  if(u.pathname==='/recovery-command'){
+   assert.ok(recovery&&recoveryTarget);assert.ok(['exact','fence','session','kind'].includes(a.variant));
+   const c=recoveryRef(recoveryTarget.lease);
+   if(a.variant==='fence')c.fence++;
+   if(a.variant==='session')c.sessionId=uid(998);
+   if(a.variant==='kind')c.kind='read';
+   return Response.json(c);
+  }
+  const l=a.lease;
+  if(u.pathname==='/verify'&&a.command?.type==='reconciled'){
+   assert.ok(recovery&&recoveryTarget);
+   const c=recoveryTarget,f=c.f;
+   assert.deepEqual(l,{...c.lease,phase:'quarantined'});assert.deepEqual(a.command,recoveryRef(c.lease));
+   const m=recoveryMarker;
+   const verified=!!m&&!c.settled&&!f.providerActive&&outcomeFor(c)==='committed'&&JSON.stringify(m.lease)===JSON.stringify(c.lease)&&JSON.stringify(m.scope)===JSON.stringify(c.scope)&&JSON.stringify(m.canonical)===JSON.stringify(snapshot(f))&&JSON.stringify(m.receipt)===JSON.stringify(f.receipt)&&m.sha256===f.sha256&&m.bytes===size;
+   recoveryChecks.push(verified);
+   return Response.json({verified});
+  }
   assert.ok(l);assert.equal(Object.keys(l).sort().join(','),'expiresAt,fence,kind,leaseId,phase,principalId,sessionId');assert.equal(l.phase,'active');assert.ok(Number.isSafeInteger(l.fence)&&l.fence>0);assert.equal(l.expiresAt,300100);
   const f=find('principal',l.principalId);assert.equal(l.sessionId,f.actorSession);
   if(u.pathname==='/start'){
    assert.equal(a.method,'POST');assert.ok(!correlations.has(l.leaseId));
+   if(recoveryMarker&&f===recoveryTarget.f)assert.ok(l.fence>recoveryMarker.lease.fence,'old execution fence must not reenter the synthetic ledger');
    const action=a.path===pathFor(f)?'begin':a.path===pathFor(f)+'/'+f.sessionId+'/status'?'status':a.path===pathFor(f)+'/'+f.sessionId+'/part'?'part':a.path===pathFor(f)+'/'+f.sessionId+'/finish'?'finish':a.path===pathFor(f)+'/'+f.sessionId+'/commit'?'commit':null;
    // For the explicit negative case only, allow the actual application to
    // see a syntactically valid but unauthorized output draft. Do not
@@ -210,13 +241,14 @@ const common={modules:true,modulesRoot:process.env.WORKERS_TEST_DIR,compatibilit
 const app={...common,scriptPath:resolve(process.env.WORKERS_TEST_DIR,'integrated-storage-test.mjs'),bindings:{...flags,INTEGRATED_STORAGE_FIXTURE:JSON.stringify(cfg)},ratelimits:{TALAWORKS_STORAGE_RATE_LIMITER:{namespace_id:'12363',simple:{limit:50,period:60}}}};
 const dir=distributed?mkdtempSync(resolve(tmpdir(),'tw-multipart-admission-')):undefined;
 const classes={ADMISSION:{className:'EdgeAdmissionFixture',useSQLite:true},JOURNAL:{className:'EdgeJournalFixture',useSQLite:true},EVIDENCE:{className:'EdgeEvidenceFixture',useSQLite:true}};
-const runtime=distributed?new Miniflare({cf:false,host:'127.0.0.1',durableObjectsPersist:dir,workers:[
- {...common,name:'authority',scriptPath:resolve(process.env.WORKERS_TEST_DIR,'storage-admission-do-test.mjs'),bindings:{FIXTURE_ROLE:'authority',FIXTURE_PROVIDER_SETTLEMENT:'true'},durableObjects:classes,serviceBindings:{EDGE_A:'bridge-a',EDGE_B:'bridge-b',SETTLEMENT:proofService}},
+const make=()=>distributed?new Miniflare({cf:false,host:'127.0.0.1',durableObjectsPersist:dir,workers:[
+ {...common,name:'authority',scriptPath:resolve(process.env.WORKERS_TEST_DIR,'storage-admission-do-test.mjs'),bindings:{FIXTURE_ROLE:'authority',FIXTURE_PROVIDER_SETTLEMENT:'true',...(recovery?{FIXTURE_PROVIDER_RECOVERY:'true'}:{})},durableObjects:classes,serviceBindings:{EDGE_A:'bridge-a',EDGE_B:'bridge-b',SETTLEMENT:proofService}},
  ...['bridge-a','bridge-b'].map((name,i)=>({...app,name,bindings:{...app.bindings,FIXTURE_PROVIDER_SETTLEMENT:'true',FIXTURE_ERROR_PARITY:'true'},durableObjects:{ADMISSION:{...classes.ADMISSION,scriptName:'authority'}},serviceBindings:{SETTLEMENT:proofService},ratelimits:{TALAWORKS_STORAGE_RATE_LIMITER:{namespace_id:String(12390+i),simple:{limit:50,period:60}}}}))
 ]}):new Miniflare({...app,cf:false,host:'127.0.0.1'});
-async function control(action){
- const r=await runtime.dispatchFetch('https://ci.invalid/fixture',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({action})});
- assert.equal(r.status,200,await r.clone().text());return r.json();
+let runtime=make();
+async function control(action,extra={},status=200){
+ const r=await runtime.dispatchFetch('https://ci.invalid/fixture',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({action,...extra})});
+ const body=await r.json();assert.equal(r.status,status,JSON.stringify(body));return body;
 }
 const route=f=>'https://talaworks-api.ceintelly.com'+pathFor(f);
 const post=(f,suffix='',headers={},body,edge='a')=>runtime.dispatchFetch(route(f)+suffix,{method:'POST',headers:{...(distributed?{'x-fixture-edge':edge}:{}),authorization:'Bearer '+f.token,origin:'https://app.example.test','cf-connecting-ip':'192.0.2.1','x-talaworks-draft-revision':'3','x-talaworks-case-revision':String(f.caseRevision),...headers},...(body===undefined?{}:{body})});
@@ -332,6 +364,48 @@ try{
   assert.equal((await control('journal')).pending,false);
   assert.equal(correlations.size,settlements.length+1);
   console.log('PREPARED '+(staffDomain?'STAFF ':'')+'MULTIPART COMPLETION: finish/commit acknowledged, replay without provider, lost '+completionFailure+' acknowledgment quarantined');
+  if(recovery){
+   const unmatched=[...correlations.values()].filter(x=>!x.settled);
+   assert.equal(unmatched.length,1);recoveryTarget=unmatched[0];assert.equal(recoveryTarget.f,b);assert.equal(recoveryTarget.action,completionFailure);
+   // The same canonical outcome is insufficient without independent evidence.
+   await control('reconcileProvider',{},503);
+   assert.deepEqual(recoveryChecks,[false]);assert.deepEqual(await control('inspect'),{storage:1,cleanup:0,quarantined:1});
+   if(completionFailure==='finish'){
+    assert.equal(outcomeFor(recoveryTarget),'unrecorded-finish');
+    assert.equal(recoveryMarker,null);
+    await control('reconcileProvider',{},503);
+    assert.deepEqual(recoveryChecks,[false,false]);assert.deepEqual(await control('inspect'),{storage:1,cleanup:0,quarantined:1});
+    console.log('PREPARED MULTIPART RECOVERY: unrecorded provider finish remains quarantined');
+    return;
+   }
+   stageRecovery(recoveryTarget);
+   const checkpoint=await control('journal');assert.equal(checkpoint.pending,false);
+   // Restart local Workers and SQLite authority; synthetic provider ledger
+   // remains in the host test process, not an independent hosted store.
+   await runtime.dispose();runtime=make();
+   assert.deepEqual(await control('journal'),checkpoint);
+   for(const variant of ['fence','session','kind'])assert.deepEqual(await control('reconcileProvider',{variant}),{code:'conflict'});
+   assert.deepEqual(recoveryChecks,[false]);
+   assert.deepEqual(await control('inspect'),{storage:1,cleanup:0,quarantined:1});
+   // Lost response from the operator action after durable release.
+   await control('reconcileProviderLostAck',{},503);
+   assert.deepEqual(recoveryChecks,[false,true]);
+   await empty();
+   const released=await control('journal');assert.equal(released.pending,false);
+   await runtime.dispose();runtime=make();
+   assert.deepEqual(await control('journal'),released);await empty();
+   assert.deepEqual(await control('reconcileProvider'),{code:'absent'});
+   assert.deepEqual(recoveryChecks,[false,true]);
+   const replayOffset=b.events.length,providerOffset=events.length;
+   assert.deepEqual(await ok(await call(b,'commit','a')),b.receipt);
+   assert.deepEqual(b.events.slice(replayOffset),['lookup']);
+   assert.equal(events.slice(providerOffset).some(op=>op.startsWith('b2_')||op===rpcFor(b)+'commit'),false);
+   await empty();
+   assert.deepEqual(await ok(await call(c,'status','b')),progress(c));
+   await empty();
+   assert.equal((await control('journal')).pending,false);
+   console.log('PREPARED MULTIPART RECOVERY: committed receipt, exact synthetic barrier, lost recovery acknowledgment, restart and read-only replay passed');
+  }
   return;
  }
  if(distributed){
@@ -413,4 +487,6 @@ await exerciseMultipart(true,'finish');
 await exerciseMultipart(true,'commit');
 await exerciseMultipart(true,'commit',true);
 await exerciseMultipart(true,'scope',true);
+await exerciseMultipart(true,'finish',false,true);
+await exerciseMultipart(true,'commit',true,true);
 

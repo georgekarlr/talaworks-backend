@@ -217,6 +217,23 @@ export default{
      case 'replayExecution':
       if(env.FIXTURE_RECOVERY!=='true'||env.FIXTURE_PROVIDER_SETTLEMENT==='true')return unavailable();
       await e.replayExecution();return Response.json({ok:true});
+     case 'reconcileProvider':
+     case 'reconcileProviderLostAck': {
+      // Only the private synthetic provider fixture constructs this command.
+      // Do not expose lease references or an operator API in production.
+      if(env.FIXTURE_PROVIDER_RECOVERY!=='true'||env.FIXTURE_PROVIDER_SETTLEMENT!=='true')return unavailable();
+      const binding=env.SETTLEMENT as {fetch:(r:Request)=>Promise<Response>}|undefined;
+      if(!binding||typeof binding.fetch!=='function')return unavailable();
+      const r=await binding.fetch(new Request('https://settlement.fixture.invalid/recovery-command',{method:'POST',redirect:'manual',headers:{'content-type':'application/json'},body:JSON.stringify({variant:input.variant??'exact'})}));
+      if(r.status!==200)return unavailable();
+      const c=await r.json() as Settlement;
+      if(c?.type!=='reconciled')return unavailable();
+      const result=await a.settleCommand(c);
+      // Simulate a lost acknowledgement only after the prepared release
+      // has returned; never undo or retry the committed release.
+      if(input.action==='reconcileProviderLostAck'&&result.code==='released')return unavailable();
+      return Response.json(result);
+     }
      case 'inspect':return Response.json(await a.inspect());
      case 'journal':return Response.json(await j.status());
      default:return unavailable();
