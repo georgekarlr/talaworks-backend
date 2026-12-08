@@ -1,0 +1,75 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createStorageEdgeDispatcher} from '../src/workers/storage-edge-policy.ts';
+import {storageRoute} from '../src/workers/storage-routes.ts';
+import {planStorageBody,normalizeStorageRequest} from '../src/workers/storage-request.ts';
+const uid=(n:number)=>'10000000-0000-4000-8000-'+String(n).padStart(12,'0');
+const base='https://talaworks-api.ceintelly.com/api/v1/data-submissions/'+uid(1),transfer=base+'/attachment-reservations/'+uid(2)+'/transfer',mp=base+'/attachment-reservations/'+uid(2)+'/multipart/'+uid(3),staff=base+'/output-drafts/'+uid(4)+'/output-reservations/'+uid(2)+'/multipart';
+const frontend='https://app.example.test',actor={principalId:uid(5),sessionId:uid(6)};
+const caps={fileLifecycle:true,attachmentTransfer:true,attachmentDownload:true,staffOutputPages:true,staffOutputTransfers:true,releasedOutputPages:true,approvalOutputDownloads:true,attachmentMultipart:true,staffMultipart:false};
+const flags=Object.fromEntries(['API','PUBLIC_API','STORAGE_ROUTES','ORGANIZATION','GROUP_DIRECTORY','GROUP_INTAKE','DATA_INTAKE','DATA_PROCESSING','ATTACHMENT_PLANNING'].map(x=>['TALAWORKS_WORKER_'+x+'_REVIEWED','true']));
+const auth={authorization:'Bearer fixture-user-token-000000000000',origin:frontend,'cf-connecting-ip':'192.0.2.1'};
+function fixture(patch:Record<string,unknown>={},c=caps){
+ let verified=0,limited=0,dispatched=0,hold:Promise<void>|undefined;
+ const env={...flags,TALAWORKS_STORAGE_RATE_LIMITER:{async limit(a:unknown){assert.deepEqual(a,{key:'storage:192.0.2.1'});limited++;return {success:true};}},...patch};
+ const run=createStorageEdgeDispatcher(frontend,c,async()=>{verified++;return actor;},async r=>{
+  dispatched++;if(hold)await hold;
+  return Response.json({method:r.method,search:new URL(r.url).search,length:r.headers.get('content-length'),bytes:Array.from(new Uint8Array(await r.arrayBuffer())),revision:r.headers.get('x-talaworks-draft-revision'),foreign:r.headers.get('x-private')},{headers:{'set-cookie':'private=1'}});
+ });
+ return {run:(r:Request)=>run(r,env),counts:()=>[limited,verified,dispatched],hold:(p:Promise<void>)=>{hold=p;}};
+}
+const req=(url:string,method='GET',headers:Record<string,string>={},body?:Uint8Array|string)=>new Request(url,{method,headers:{...auth,...headers},...(body===undefined?{}:{body})});
+test('exact route gates, methods, pagination and CORS reject before limiter or actor calls',async()=>{
+ const f=fixture();
+ for(const [r,status] of [
+  [req(base+'/draft-attachment-pages?revision=7&limit=101'),400],
+  [req(base+'/submitted-attachment-pages?limit=1&limit=2'),400],
+  [req(base+'/staff-output-pages?caseRevision=1&after='+uid(2)+'&limit=1'),400],
+  [req(base+'/attachments?unexpected=1'),400],
+  [req(base+'/approval-outputs'),503],
+  [req(staff,'POST'),503],
+  [req(transfer,'GET'),405],
+  [req(base+'/attachments','GET',{origin:'https://foreign.invalid'}),403],
+  [req(transfer,'OPTIONS',{'access-control-request-method':'POST','access-control-request-headers':'authorization,x-talaworks-part-offset'}),403]
+ ] as const)assert.equal((await f.run(r)).status,status,r.url);
+ const pre=await f.run(req(mp+'/part','OPTIONS',{'access-control-request-method':'POST','access-control-request-headers':'authorization,content-type,x-talaworks-draft-revision,x-talaworks-case-revision,x-talaworks-part-number,x-talaworks-part-offset'}));
+ assert.equal(pre.status,204);assert.equal(pre.headers.get('access-control-allow-origin'),frontend);assert.deepEqual(f.counts(),[0,0,0]);
+ for(const patch of [{TALAWORKS_WORKER_STORAGE_ROUTES_REVIEWED:'false'},{TALAWORKS_WORKER_ATTACHMENT_PLANNING_REVIEWED:'false'},{TALAWORKS_WORKER_PROBE_REVIEWED:'true'},{TALAWORKS_WORKER_ACCEPTANCE_REVIEWED:'true'}]){
+  const g=fixture(patch);assert.equal((await g.run(req(base+'/attachments'))).status,503);assert.deepEqual(g.counts(),[0,0,0]);
+ }
+});
+test('strict binary and multipart headers reject malformed lengths, revisions and encodings',async()=>{
+ const f=fixture(),body=new Uint8Array([1,2,3]),good={'content-type':'application/octet-stream','content-length':'3','x-talaworks-draft-revision':'1'};
+ for(const patch of [{'content-length':'10485761'},{'content-length':'03'},{'x-talaworks-draft-revision':'0'},{'content-type':'text/plain'},{'content-encoding':'gzip'},{'transfer-encoding':'chunked'},{'x-talaworks-part-number':'1'}]){
+  const r=await f.run(req(transfer,'POST',{...good,...patch},body));assert.ok([400,413,415].includes(r.status));
+ }
+ assert.deepEqual(f.counts(),[0,0,0]);
+ const wrong=await f.run(req(mp+'/part','POST',{...good,'x-talaworks-case-revision':'2','x-talaworks-part-number':'1','x-talaworks-part-offset':'0'},body));assert.equal(wrong.status,400);
+ const over=await f.run(req(mp+'/part','POST',{...good,'x-talaworks-case-revision':'1','x-talaworks-part-number':'1','x-talaworks-part-offset':'10485759'},body));assert.equal(over.status,400);
+ const mismatch=await f.run(req(transfer,'POST',{...good,'content-length':'4'},body));assert.equal(mismatch.status,400);assert.deepEqual(f.counts(),[1,1,0]);
+});
+test('normalization retains exact bytes and pagination, discards unrelated headers and cookies',async()=>{
+ const f=fixture(),headers={'content-type':'application/octet-stream','content-length':'3','x-talaworks-draft-revision':'7','x-private':'secret'};
+ const b=await f.run(req(transfer,'POST',headers,new Uint8Array([1,2,3])));assert.equal(b.status,200);assert.equal(b.headers.get('cache-control'),'no-store');assert.equal(b.headers.get('set-cookie'),null);
+ assert.deepEqual(await b.json(),{method:'POST',search:'',length:'3',bytes:[1,2,3],revision:'7',foreign:null});
+ const p=await f.run(req(base+'/draft-attachment-pages?revision=7&limit=1'));assert.equal((await p.json()).search,'?revision=7&limit=1');
+ const e=await f.run(req(mp+'/commit','POST',{'x-talaworks-draft-revision':'7','x-talaworks-case-revision':'7'}));assert.equal(e.status,200);assert.equal((await e.json()).length,'0');
+ const j=await f.run(req(base+'/file-commands','POST',{'content-type':'application/json'},'{}'));assert.equal(j.status,200);assert.equal((await j.json()).length,'2');
+});
+test('rate limit and actor admission happen before body buffering; shared local guard prevents concurrent binary work',async()=>{
+ const blocked=fixture({TALAWORKS_STORAGE_RATE_LIMITER:undefined}),limited=fixture({TALAWORKS_STORAGE_RATE_LIMITER:{async limit(){return {success:false};}}});
+ assert.equal((await blocked.run(req(base+'/attachments'))).status,503);assert.equal((await limited.run(req(base+'/attachments'))).status,429);
+ assert.deepEqual(blocked.counts(),[0,0,0]);assert.deepEqual(limited.counts(),[0,0,0]);
+ const f=fixture(),h={'content-type':'application/octet-stream','content-length':'1','x-talaworks-draft-revision':'1'};
+ let release!:()=>void;f.hold(new Promise<void>(r=>{release=r;}));
+ const first=f.run(req(transfer,'POST',h,new Uint8Array([1])));
+ while(f.counts()[2]===0)await new Promise(r=>setImmediate(r));
+ assert.equal((await f.run(req(mp+'/commit','POST',{'x-talaworks-case-revision':'1','x-talaworks-draft-revision':'1'}))).status,429);
+ release();assert.equal((await first).status,200);
+});
+test('bounded read aborts stalled body and never forwards a partial request',async()=>{
+ const stream=new ReadableStream<Uint8Array>({pull(){return new Promise(()=>{});}});
+ const r=new Request(transfer,{method:'POST',headers:{...auth,'content-type':'application/octet-stream','content-length':'1','x-talaworks-draft-revision':'1'},body:stream,duplex:'half'} as RequestInit);
+ const plan=planStorageBody(r,storageRoute(new URL(transfer).pathname)!);
+ const c=new AbortController();const result=normalizeStorageRequest(r,plan,c.signal);c.abort();await assert.rejects(result);
+});

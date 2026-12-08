@@ -488,3 +488,38 @@ try{
  }
  console.log('SYNTHETIC HOSTED MACHINE IDENTITY: 16 cases passed');
 }
+
+// Actual workerd storage edge normalization. No production app or provider
+// registration: a separate synthetic dispatcher observes only normalized data.
+{
+ const sub='10000000-0000-4000-8000-000000000001',res='10000000-0000-4000-8000-000000000002',sid='10000000-0000-4000-8000-000000000003';
+ const base='https://talaworks-api.ceintelly.com/api/v1/data-submissions/'+sub,transfer=base+'/attachment-reservations/'+res+'/transfer',mp=base+'/attachment-reservations/'+res+'/multipart/'+sid;
+ const caps={fileLifecycle:true,attachmentTransfer:true,attachmentDownload:true,staffOutputPages:true,staffOutputTransfers:true,releasedOutputPages:true,approvalOutputDownloads:true,attachmentMultipart:true,staffMultipart:false};
+ const flags=Object.fromEntries(['API','PUBLIC_API','STORAGE_ROUTES','ORGANIZATION','GROUP_DIRECTORY','GROUP_INTAKE','DATA_INTAKE','DATA_PROCESSING','ATTACHMENT_PLANNING'].map(x=>['TALAWORKS_WORKER_'+x+'_REVIEWED','true']));
+ const auth={authorization:'Bearer fixture-user-token-000000000000',origin:'https://app.example.test','cf-connecting-ip':'192.0.2.1'};
+ const runtime=new Miniflare({
+  modules:true,modulesRoot:process.env.WORKERS_TEST_DIR,scriptPath:resolve(process.env.WORKERS_TEST_DIR,'storage-edge-test.mjs'),compatibilityDate:'2026-07-30',compatibilityFlags:['nodejs_compat','enable_nodejs_http_server_modules'],cf:false,host:'127.0.0.1',
+  bindings:{...flags,STORAGE_FIXTURE_CAPS:JSON.stringify(caps)},ratelimits:{TALAWORKS_STORAGE_RATE_LIMITER:{namespace_id:'12358',simple:{limit:50,period:60}}}
+ });
+ try{
+  const run=(url,method='GET',headers={},body)=>runtime.dispatchFetch(url,{method,headers:{...auth,...headers},...(body===undefined?{}:{body})});
+  const binary={'content-type':'application/octet-stream','content-length':'3','x-talaworks-draft-revision':'7','x-private-fixture':'discard'};
+  const upload=await run(transfer,'POST',binary,new Uint8Array([1,2,3]));
+  assert.equal(upload.status,200,await upload.clone().text());assert.equal(upload.headers.get('set-cookie'),null);assert.equal(upload.headers.get('x-private-fixture'),null);
+  assert.deepEqual(await upload.json(),{method:'POST',query:'',length:'3',bytes:3,revision:'7',caseRevision:null,part:null,forwarded:null});
+  const part=await run(mp+'/part','POST',{...binary,'x-talaworks-case-revision':'7','x-talaworks-part-number':'1','x-talaworks-part-offset':'0'},new Uint8Array([1,2,3]));
+  assert.equal(part.status,200,await part.clone().text());assert.equal((await part.json()).part,'1');
+  const empty=await run(mp+'/commit','POST',{'x-talaworks-case-revision':'7','x-talaworks-draft-revision':'7'});
+  assert.equal(empty.status,200,await empty.clone().text());assert.equal((await empty.json()).length,'0');
+  const page=await run(base+'/draft-attachment-pages?revision=7&limit=2');assert.equal(page.status,200);assert.equal((await page.json()).query,'?revision=7&limit=2');
+  const json=await run(base+'/file-commands','POST',{'content-type':'application/json'},'{}');assert.equal(json.status,200);assert.equal((await json.json()).length,'2');
+  const pre=await run(mp+'/part','OPTIONS',{'access-control-request-method':'POST','access-control-request-headers':'authorization,x-talaworks-case-revision,x-talaworks-part-offset'});assert.equal(pre.status,204);
+  assert.equal((await run(base+'/draft-attachment-pages?revision=7&limit=101')).status,400);
+  assert.equal((await run(base+'/approval-outputs')).status,503);
+  assert.equal((await run(transfer,'POST',{...binary,'content-type':'text/plain'},new Uint8Array([1,2,3]))).status,415);
+  assert.equal((await run(mp+'/part','POST',{...binary,'x-talaworks-case-revision':'8','x-talaworks-part-number':'1','x-talaworks-part-offset':'0'},new Uint8Array([1,2,3]))).status,400);
+  assert.equal((await run(base+'/attachments','GET',{authorization:''})).status,401);
+  assert.equal((await run(base+'/attachments','GET',{origin:'https://foreign.invalid'})).status,403);
+  console.log('SYNTHETIC STORAGE EDGE ADMISSION: 12 checks passed');
+ }finally{await runtime.dispose();}
+}
