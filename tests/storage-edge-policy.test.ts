@@ -96,6 +96,9 @@ test('edge binds verified actor, strips injected internal admission, bounds JSON
 test('bridge admission tickets are single-use, method/path/token bound, expiring and bounded',async()=>{
  const {createStorageBridgeAdmission,STORAGE_ADMISSION_HEADER}=await import('../src/workers/storage-bridge-admission.ts');
  let now=100;const a=createStorageBridgeAdmission(()=>now);
+ // Explicit regression: a UUID missing its fourth group must not be accepted.
+ assert.throws(()=>a.issue(req(base+'/attachments'),{...actor,principalId:'10000000-0000-4000-000000000005'}));
+ assert.throws(()=>a.issue(req(base+'/attachments'),{...actor,sessionId:'10000000-0000-4000-000000000006'}));
  const token=auth.authorization.slice(7),r=req(base+'/attachments'),revoke=a.issue(r,actor);
  const node={headers:{[STORAGE_ADMISSION_HEADER]:r.headers.get(STORAGE_ADMISSION_HEADER)!},url:new URL(r.url).pathname,method:'GET'};
  assert.deepEqual(a.consume(node,token),actor);assert.throws(()=>a.consume(node,token));revoke();

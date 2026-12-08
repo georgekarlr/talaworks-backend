@@ -6,7 +6,7 @@ import {ApiError} from '../http/gateway.ts';
 import type {VerifiedActor} from '../storage/transfer-repository.ts';
 export const STORAGE_ADMISSION_HEADER='x-talaworks-internal-admission';
 const deny=():never=>{throw new ApiError(403,'ACCESS_DENIED');};
-const uuid=(x:unknown):x is string=>typeof x==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(x);
+const uuid=(x:unknown):x is string=>typeof x==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(x);
 const hash=(x:string)=>createHash('sha256').update(x).digest('hex');
 type Entry={actor:VerifiedActor;tokenHash:string;target:string;origin:string;method:string;expires:number};
 export function createStorageBridgeAdmission(now=Date.now){
