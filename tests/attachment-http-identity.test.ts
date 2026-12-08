@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {machineClaimsAccepted,createAttachmentIdentityProbe} from '../src/storage/attachment-http-identity.ts';
+import {generateKeyPair,exportJWK,SignJWT} from 'jose';
+import {machineClaimsAccepted,createAttachmentIdentityProbe,createAttachmentMachineClient} from '../src/storage/attachment-http-identity.ts';
 const subject='11111111-1111-4111-8111-111111111111',session='22222222-2222-4222-8222-222222222222',issuer='https://example.supabase.co/auth/v1';
 const claims={sub:subject,session_id:session,iss:issuer,aud:'authenticated',role:'tw_attachment_http_transfer',is_anonymous:false,iat:1000,exp:1300};
 test('accepts exact transfer identity only within five minute claim window',()=>{
@@ -21,4 +22,41 @@ test('requires explicit review and no provider calls for malformed token',async(
  assert.throws(()=>createAttachmentIdentityProbe({...config,publishableKey:'sb_secret_test'},async()=>'',http));
  const probe=createAttachmentIdentityProbe(config,async()=>'bad token',http);
  assert.equal(await probe(),false);assert.equal(calls,0);
+});
+
+test('signed machine claims allow only exact purpose RPCs and never send credentials to JWKS',async()=>{
+ const {privateKey,publicKey}=await generateKeyPair('ES256');
+ const jwk={...await exportJWK(publicKey),kid:'fixture',alg:'ES256'};
+ const now=Math.floor(Date.now()/1000);
+ const config={reviewed:true,url:'https://example.supabase.co',publishableKey:'sb_publishable_test',purpose:'transfer' as const,subject};
+ const mint=(patch:Record<string,unknown>={})=>new SignJWT({...claims,iat:now,exp:now+240,...patch}).setProtectedHeader({alg:'ES256',kid:'fixture'}).sign(privateKey);
+ let token=await mint(),mode='normal';const calls:string[]=[];
+ const http:typeof fetch=async(input,init)=>{
+  const url=new URL(String(input));calls.push(url.pathname);assert.equal(url.origin,config.url);assert.equal(init?.redirect,'manual');assert.equal(init?.cache,'no-store');
+  const headers=new Headers(init?.headers);
+  if(url.pathname==='/auth/v1/.well-known/jwks.json'){
+   assert.equal(headers.has('authorization'),false);assert.equal(headers.has('apikey'),false);
+   if(mode==='redirect')return new Response(null,{status:302,headers:{location:'https://foreign.invalid/keys'}});
+   return Response.json({keys:[jwk]});
+  }
+  assert.equal(headers.get('authorization'),'Bearer '+token);assert.equal(headers.get('apikey'),config.publishableKey);
+  assert.equal(init?.method,'POST');
+  if(mode==='rpc-redirect')return new Response(null,{status:307,headers:{location:'https://foreign.invalid/rpc'}});
+  if(mode==='oversize')return Response.json('x'.repeat(65536));
+  assert.ok(['/rest/v1/rpc/tw_attachment_http_transfer_probe','/rest/v1/rpc/tw_attachment_http_reserve'].includes(url.pathname));
+  return Response.json(true);
+ };
+ const client=createAttachmentMachineClient(config,async()=>token,http);
+ assert.equal(await client.probe(),true);
+ assert.equal(await client.transfer('reserve',{p_submission:subject}),true);
+ for(const operation of ['__proto__','../other','tw_c2_session'])await assert.rejects(client.transfer(operation as never,{}),/ATTACHMENT_HTTP_IDENTITY_UNAVAILABLE/);
+ assert.equal(calls.length,4);
+ for(const patch of [{role:'authenticated'},{role:'tw_attachment_http_cleanup'},{sub:session},{exp:now+301}]){
+  token=await mint(patch);calls.length=0;assert.equal(await client.probe(),false);assert.deepEqual(calls,['/auth/v1/.well-known/jwks.json']);
+ }
+ token=await mint();for(const fault of ['redirect','rpc-redirect','oversize']){
+  mode=fault;calls.length=0;assert.equal(await client.probe(),false);assert.equal(calls.length,fault==='redirect'?1:2);
+ }
+ const cleanup=createAttachmentMachineClient({...config,purpose:'cleanup'},async()=>token,http);calls.length=0;
+ await assert.rejects(cleanup.transfer('recordStored',{}),/ATTACHMENT_HTTP_IDENTITY_UNAVAILABLE/);assert.equal(calls.length,0);
 });
