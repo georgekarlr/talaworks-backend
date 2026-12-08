@@ -1,8 +1,9 @@
+import {attachmentPlanningReviewed} from './attachment-planning-routes.ts';
 import {dataReview} from './data-routes.ts';
 import {groupReview} from './group-routes.ts';
 import type {OnlineConfig} from '../http/gateway.ts';
 
-// Reviewed identity, organization and C3 routes only. Other feature flags stay off.
+// Reviewed identity through D2 planning only. File transfer and other feature flags stay off.
 export function readWorkerApiConfig(env:Record<string,unknown>):OnlineConfig|undefined {
  if(env.TALAWORKS_WORKER_API_REVIEWED!=='true') return undefined;
  for(const [name,value] of Object.entries(env)) {
@@ -16,6 +17,6 @@ export function readWorkerApiConfig(env:Record<string,unknown>):OnlineConfig|und
   if(u.protocol!=='https:'||!(/^[a-z0-9]+\.supabase\.co$/.test(u.hostname))||u.origin!==url||o.protocol!=='https:'||o.origin!==origin)return undefined;
   if(!/^sb_publishable_[A-Za-z0-9_-]+$/.test(key)||!privateKeyPem.trim()||privateKeyPem.length>16384||!(/^[A-Za-z0-9_-]{1,80}$/.test(keyId))||!(/^[0-9a-f]{64}$/.test(challengeSecret)))return undefined;
   const groups=groupReview(env),data=dataReview(env);
-  return {url,publishableKey:key,allowedOrigin:origin,groupDirectoryEnabled:groups.directory,groupIntakeSettingsEnabled:groups.intake,dataIntakeEnabled:data.data,dataProcessingEnabled:data.processing,organizationRoutesReviewed:env.TALAWORKS_WORKER_ORGANIZATION_REVIEWED==='true',credentialConfig:{privateKeyPem,keyId,challengeSecret}};
+  return {url,publishableKey:key,allowedOrigin:origin,groupDirectoryEnabled:groups.directory,groupIntakeSettingsEnabled:groups.intake,dataIntakeEnabled:data.data,dataProcessingEnabled:data.processing,attachmentPlanningEnabled:attachmentPlanningReviewed(env),organizationRoutesReviewed:env.TALAWORKS_WORKER_ORGANIZATION_REVIEWED==='true',credentialConfig:{privateKeyPem,keyId,challengeSecret}};
  }catch{return undefined;}
 }
