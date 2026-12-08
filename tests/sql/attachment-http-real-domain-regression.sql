@@ -49,13 +49,8 @@ reset session authorization;
 do $$begin
  if (select count(*) from tw_identity.committed_attachments)<>1 or (select revision from tw_identity.data_submissions where id='80000000-0000-4000-8000-000000000001')<>2 or tw_identity.destination_charged_bytes('60000000-0000-4000-8000-000000000001')<>700 or (select count(*) from tw_identity.audit where event='attachment_committed')<>1 then raise exception 'Real commit invariant failed';end if;
 end $$;
--- Fixture submits the already verified draft using existing file command logic.
-select set_config('request.jwt.claims','{"sub":"00000000-0000-4000-8000-000000000002","session_id":"10000000-0000-4000-8000-000000000002","is_anonymous":false}',true);
-select set_config('tw.runtime_destinations','[{"destinationId":"60000000-0000-4000-8000-000000000001","mode":"talaworks_managed","fingerprint":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]',true);
-select tw_identity.file_draft_command('80000000-0000-4000-8000-000000000001',2,'submit',null);
--- Store only the opaque fixture attachment identifier in a local GUC.
+-- Submit through the candidate HTTP lifecycle wrapper, not a direct SQL shortcut.
 select set_config('tw.fixture_attachment',(select id::text from tw_identity.committed_attachments),true);
-select set_config('tw.runtime_destinations','',true);
 set session authorization authenticator;
 set local role tw_attachment_http_transfer;
 select set_config('request.jwt.claims',jsonb_build_object('iss','https://aqrhqluszkaljzcfogdo.supabase.co/auth/v1','aud','authenticated','role','tw_attachment_http_transfer','sub','10000000-0000-4000-8000-000000000011','session_id','10000000-0000-4000-8000-000000000012','is_anonymous',false,'iat',floor(extract(epoch from statement_timestamp()))::bigint,'exp',floor(extract(epoch from statement_timestamp()))::bigint+240)::text,true);
@@ -63,6 +58,8 @@ do $t$
 declare a uuid:='00000000-0000-4000-8000-000000000002';s uuid:='10000000-0000-4000-8000-000000000002';sub uuid:='80000000-0000-4000-8000-000000000001';att uuid:=current_setting('tw.fixture_attachment')::uuid;
  m jsonb:='[{"destinationId":"60000000-0000-4000-8000-000000000001","mode":"talaworks_managed","fingerprint":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]';v jsonb;
 begin
+ v:=public.tw_attachment_http_file_command(a,s,m,sub,2,'submit',null);
+ if v->>'status'<>'submitted' or v->>'revision'<>'3' then raise exception 'HTTP submission failed';end if;
  v:=public.tw_attachment_http_read_target(a,s,sub,m,att);
  if v->>'generation'<>'fixture-generation' or v->>'bytes'<>'700' or v->>'sha256'<>repeat('b',64) then raise exception 'Download projection mismatch';end if;
  -- A staff manager is allowed by the existing domain authorization.
