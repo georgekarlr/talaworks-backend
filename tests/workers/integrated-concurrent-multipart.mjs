@@ -10,7 +10,7 @@ import {tmpdir} from 'node:os';
 import {createRequire} from 'node:module';
 import {startWorkerdSample} from './workerd-process-sample.mjs';
 const require=createRequire(process.env.WORKERS_TEST_DIR+'/package.json'),{Miniflare}=require('miniflare');
-async function exerciseMultipart(distributed=false){
+async function exerciseMultipart(distributed=false,completionFailure=null){
 const uid=n=>'10000000-0000-4000-8000-'+String(n).padStart(12,'0');
 const origin='https://example.supabase.co',subject=uid(1),machineSession=uid(2),destinationId=uid(3),slotId=uid(4),size=10*1024*1024,partBytes=8*1024*1024,mime='text/plain';
 const store={destinationId,accountId:'fixture-account',bucketId:'fixture-bucket',prefix:'review/',keyId:'fixture-transfer-key',applicationKey:'synthetic-transfer-secret-123'};
@@ -33,6 +33,8 @@ const work=(f,action,partAttemptId=null)=>({action,progress:progress(f),target:f
 const file=(f,action)=>({accountId:store.accountId,bucketId:store.bucketId,fileName:f.name,action,contentLength:action==='start'?0:size,contentType:'application/octet-stream',contentSha1:'none',fileId:f.providerId,fileInfo:{tw_session_id:f.sessionId,tw_sha256:f.sha256}});
 const find=(key,value)=>{const f=fixtures.find(x=>x[key]===value);assert.ok(f,'synthetic scope');return f;};
 let issuance=0,release,held=0,hold=new Promise(r=>{release=r;});
+let completionHold=null,releaseCompletion=()=>{},heldCompletion=null;
+const holdCompletion=stage=>{heldCompletion=null;completionHold={stage,wait:new Promise(r=>{releaseCompletion=r;})};};
 const tokens=new Set(),events=[],rpc='tw_attachment_http_multipart_';
 const correlations=new Map(),classifications=[],settlements=[];
 const pathFor=f=>'/api/v1/data-submissions/'+f.submissionId+'/attachment-reservations/'+f.reservationId+'/multipart';
@@ -48,7 +50,7 @@ const proofService=async req=>{
   const f=find('principal',l.principalId);assert.equal(l.sessionId,f.actorSession);
   if(u.pathname==='/start'){
    assert.equal(a.method,'POST');assert.ok(!correlations.has(l.leaseId));
-   const action=a.path===pathFor(f)?'begin':a.path===pathFor(f)+'/'+f.sessionId+'/status'?'status':a.path===pathFor(f)+'/'+f.sessionId+'/part'?'part':null;
+   const action=a.path===pathFor(f)?'begin':a.path===pathFor(f)+'/'+f.sessionId+'/status'?'status':a.path===pathFor(f)+'/'+f.sessionId+'/part'?'part':a.path===pathFor(f)+'/'+f.sessionId+'/finish'?'finish':a.path===pathFor(f)+'/'+f.sessionId+'/commit'?'commit':null;
    assert.ok(action);assert.equal(l.kind,action==='status'?'read':'write');
    correlations.set(l.leaseId,{f,lease:l,action,scope:{path:a.path,method:a.method},before:snapshot(f),offset:f.events.length,eventOffset:events.length,classified:false,settled:false});
    return new Response(null,{status:204});
@@ -66,11 +68,27 @@ const proofService=async req=>{
    assert.deepEqual(delta(c),['begin','record:start']);assert.ok(!c.before.started&&f.started&&f.provider==='start'&&f.state==='uploading'&&f.confirmed===0&&f.pending===null&&f.parts.size===0);
   }else if(c.action==='status'){
    assert.deepEqual(delta(c),['work:status']);assert.deepEqual(snapshot(f),c.before);assert.ok(noProvider(c));
+  }else if(c.action==='finish'){
+   if(c.before.finished){
+    assert.deepEqual(delta(c),['work:finish']);assert.deepEqual(snapshot(f),c.before);assert.ok(noProvider(c));
+   }else{
+    assert.deepEqual(delta(c),['work:finish','provider-finish','record:finish']);
+    assert.equal(c.before.provider,'start');assert.equal(c.before.confirmed,2);assert.equal(f.provider,'upload');assert.ok(f.finished&&!f.committed);assert.equal(f.state,'finalize_pending');
+   }
+  }else if(c.action==='commit'){
+   if(c.before.committed){
+    assert.deepEqual(delta(c),['lookup']);assert.deepEqual(snapshot(f),c.before);assert.ok(noProvider(c));
+   }else{
+    assert.deepEqual(delta(c),['lookup','work:status','readback','work:status','commit']);
+    assert.ok(c.before.finished&&!c.before.committed&&f.committed&&f.finished);assert.equal(f.provider,'upload');
+    assert.equal(f.readbackHash,f.sha256);assert.equal(f.readbackBytes,size);
+   }
   }else if(c.classified){
    assert.ok(noEffect(c));
   }else{
-   assert.deepEqual(delta(c),['work:status','work:status','work:part','provider-part:1','record:part']);
-   assert.equal(c.before.confirmed,0);assert.equal(f.confirmed,1);assert.equal(f.pending,null);assert.ok(f.parts.has(1));
+   const n=c.before.confirmed+1;
+   assert.deepEqual(delta(c),['work:status','work:status','work:part','provider-part:'+n,'record:part']);
+   assert.equal(f.confirmed,n);assert.equal(f.pending,null);assert.ok(f.parts.has(n));
   }
   c.settled=true;settlements.push({f,action:c.action,classified:c.classified});return Response.json({verified:true});
  }catch(e){console.error('MULTIPART PROOF fixture assertion failed',e);return Response.json({verified:false},{status:503});}
@@ -105,7 +123,13 @@ const outboundService=async req=>{
   assert.equal(a.p_session,f.sessionId);
   if(kind==='lookup')return Response.json(f.committed?f.receipt:null);
   if(kind==='commit'){
-   assert.ok(f.finished&&f.provider==='upload'&&!f.committed);assert.equal(a.p_generation,f.providerId);assert.equal(a.p_bytes,size);assert.equal(a.p_sha256,f.sha256);assert.equal(a.p_expires_ms,f.expiresAt);f.committed=true;return Response.json(f.receipt);
+   assert.ok(f.finished&&f.provider==='upload'&&!f.committed);assert.equal(a.p_generation,f.providerId);assert.equal(a.p_bytes,size);assert.equal(a.p_sha256,f.sha256);assert.equal(a.p_expires_ms,f.expiresAt);f.committed=true;
+   if(completionFailure){
+    assert.equal(f.readbackHash,f.sha256);assert.equal(f.readbackBytes,size);
+    if(completionHold?.stage==='commit'&&f===fixtures[0]){f.providerActive=true;heldCompletion='commit';try{await completionHold.wait;}finally{f.providerActive=false;}}
+    if(completionFailure==='commit'&&f===fixtures[1])return Response.json({error:'synthetic lost canonical commit acknowledgment'},{status:503});
+   }
+   return Response.json(f.receipt);
   }
   assert.equal(kind,'work');
   if(a.p_kind==='status')return Response.json(work(f,'status'));
@@ -114,7 +138,9 @@ const outboundService=async req=>{
    if(f.confirmed>=i.partNumber)return Response.json(work(f,'confirmed',f.attempts[i.partNumber-1]));
    assert.equal(i.partNumber,f.confirmed+1);assert.equal(f.pending,null);f.pending=i.partNumber;return Response.json(work(f,'write',f.attempts[i.partNumber-1]));
   }
-  assert.equal(a.p_kind,'finish');assert.equal(f.confirmed,2);assert.equal(f.state,'uploading');f.state='finalize_pending';return Response.json(work(f,'finish'));
+  assert.equal(a.p_kind,'finish');assert.equal(f.confirmed,2);
+  if(completionFailure&&f.finished){assert.equal(f.state,'finalize_pending');return Response.json(work(f,'finished'));}
+  assert.equal(f.state,'uploading');f.state='finalize_pending';return Response.json(work(f,'finish'));
  }
  if(op==='b2_authorize_account'){
   assert.equal(auth,'Basic '+Buffer.from(store.keyId+':'+store.applicationKey).toString('base64'));
@@ -122,7 +148,9 @@ const outboundService=async req=>{
  }
  if(op==='b2_download_file_by_id'){
   assert.equal(auth,'transfer-provider-token');const f=find('providerId',u.searchParams.get('fileId'));assert.ok(f.finished&&f.provider==='upload');f.events.push('readback');
-  return new Response(f.bytes,{headers:{'X-Bz-File-Id':f.providerId,'X-Bz-File-Name':f.name,'Content-Length':String(size)}});
+  const bytes=completionFailure?Buffer.concat([f.partBodies.get(1),f.partBodies.get(2)]):f.bytes;
+  if(completionFailure){f.readbackHash=createHash('sha256').update(bytes).digest('hex');f.readbackBytes=bytes.length;assert.equal(f.readbackHash,f.sha256);assert.equal(f.readbackBytes,size);}
+  return new Response(bytes,{headers:{'X-Bz-File-Id':f.providerId,'X-Bz-File-Name':f.name,'Content-Length':String(size)}});
  }
  if(u.hostname==='pod-fixture.backblaze.com'){
   const f=find('providerId',u.pathname.split('/')[4]);assert.equal(auth,'fixture-part-token');assert.equal(u.pathname,'/b2api/v4/b2_upload_part/'+f.providerId+'/fixture');
@@ -131,7 +159,8 @@ const outboundService=async req=>{
   f.events.push('provider-part:'+i.partNumber);
   f.providerActive=true;
   try{if(hold&&i.partNumber===1){held++;await hold;}}finally{f.providerActive=false;}
-  if(distributed&&f===fixtures[2])return Response.json({error:'synthetic uncertain part outcome'},{status:503});
+  if(distributed&&!completionFailure&&f===fixtures[2])return Response.json({error:'synthetic uncertain part outcome'},{status:503});
+  if(completionFailure){f.partBodies??=new Map();assert.ok(!f.partBodies.has(i.partNumber));f.partBodies.set(i.partNumber,body);}
   const row={fileId:f.providerId,partNumber:i.partNumber,contentLength:i.bytes,contentSha1:i.sha1};f.parts.set(i.partNumber,row);return Response.json(row);
  }
  assert.equal(auth,'transfer-provider-token');
@@ -148,7 +177,14 @@ const outboundService=async req=>{
  }
  if(op==='b2_get_upload_part_url')return Response.json({fileId:f.providerId,authorizationToken:'fixture-part-token',uploadUrl:'https://pod-fixture.backblaze.com/b2api/v4/b2_upload_part/'+f.providerId+'/fixture'});
  if(op==='b2_finish_large_file'){
-  assert.equal(f.provider,'start');assert.equal(f.state,'finalize_pending');assert.deepEqual(a,{fileId:f.providerId,partSha1Array:f.intents.map(i=>i.sha1)});f.provider='upload';return Response.json(file(f,'upload'));
+  assert.equal(f.provider,'start');assert.equal(f.state,'finalize_pending');assert.deepEqual(a,{fileId:f.providerId,partSha1Array:f.intents.map(i=>i.sha1)});
+  f.events.push('provider-finish');f.provider='upload';
+  if(completionFailure){
+   assert.equal(f.parts.size,2);assert.equal(f.partBodies.size,2);
+   if(completionHold?.stage==='finish'&&f===fixtures[0]){f.providerActive=true;heldCompletion='finish';try{await completionHold.wait;}finally{f.providerActive=false;}}
+   if(completionFailure==='finish'&&f===fixtures[1])return Response.json({error:'synthetic lost provider finish acknowledgment'},{status:503});
+  }
+  return Response.json(file(f,'upload'));
  }
  assert.equal(op,'b2_get_file_info');assert.equal(f.provider,'upload');return Response.json(file(f,'upload'));
 };
@@ -181,6 +217,75 @@ try{
  // These sessions represent pre-authorized synthetic reservations, not
  // proof of live reservation SQL acceptance.
  for(const f of fixtures)assert.equal((await ok(await post(f))).state,'uploading');
+ if(distributed&&completionFailure){
+  const [a,b,c]=fixtures;
+  release();hold=null;
+  const empty=async()=>assert.deepEqual(await control('inspect'),{storage:0,cleanup:0,quarantined:0});
+  const call=(f,action,edge='a')=>post(f,'/'+f.sessionId+'/'+action,{},undefined,edge);
+  for(const f of [a,b]){
+   assert.equal((await ok(await upload(f,1,'a'))).confirmedParts,1);
+   assert.equal((await ok(await upload(f,2,'b'))).confirmedBytes,size);
+   await empty();
+  }
+  // Hold an actual acknowledgement after synthetic provider/canonical
+  // mutation. Cross-edge duplicate and distinct actor requests must fail
+  // before any new canonical or provider call.
+  const heldOperation=async(stage,expected)=>{
+   holdCompletion(stage);let early;
+   const pending=call(a,stage).then(r=>{early=r.status;return r;});void pending.catch(()=>{});
+   try{
+    const until=Date.now()+8000;while(heldCompletion!==stage&&early===undefined&&Date.now()<until)await new Promise(r=>setTimeout(r,10));
+    assert.equal(heldCompletion,stage,'held '+stage+' acknowledgement, early '+early);
+    assert.ok(a.providerActive);
+    assert.deepEqual(await control('inspect'),{storage:1,cleanup:0,quarantined:0});
+    const before=events.length,proofs=settlements.length;
+    for(const run of [()=>call(a,stage,'b'),()=>call(b,stage,'b'),()=>call(c,'status','b')])await expectError(await run(),429,'TRY_AGAIN_LATER');
+    assert.equal(events.slice(before).some(op=>op.startsWith(rpc)||op.startsWith('b2_')||op==='token'),false);
+    assert.equal(settlements.length,proofs);
+   }catch(e){
+    releaseCompletion();completionHold=null;
+    try{const r=await pending;console.error('MULTIPART COMPLETION held failure',stage,r.status,await r.text());}catch{}
+    throw e;
+   }finally{releaseCompletion();completionHold=null;}
+   assert.deepEqual(await ok(await pending),expected());
+   await empty();
+  };
+  await heldOperation('finish',()=>({progress:progress(a),uploadFinished:true}));
+  assert.ok(a.finished&&!a.committed);
+  const beforeFinish=events.length;
+  assert.deepEqual(await ok(await call(a,'finish','b')),{progress:progress(a),uploadFinished:true});
+  assert.equal(events.slice(beforeFinish).some(op=>op.startsWith('b2_')),false);
+  await heldOperation('commit',()=>a.receipt);
+  assert.ok(a.committed);
+  const beforeReplay=events.length;
+  assert.deepEqual(await ok(await call(a,'commit','b')),a.receipt);
+  assert.equal(events.slice(beforeReplay).some(op=>op.startsWith('b2_')||op===rpc+'commit'),false);
+  assert.equal(a.events.filter(x=>x==='provider-finish').length,1);
+  assert.equal(a.events.filter(x=>x==='readback').length,1);
+  assert.equal(a.events.filter(x=>x==='commit').length,1);
+  await empty();
+  if(completionFailure==='commit'){
+   assert.equal((await ok(await call(b,'finish','b'))).uploadFinished,true);
+   await empty();
+  }
+  const proofs=settlements.length,offset=b.events.length;
+  await expectError(await call(b,completionFailure,'b'),503,'SERVICE_UNAVAILABLE');
+  assert.deepEqual(await control('inspect'),{storage:1,cleanup:0,quarantined:1});
+  assert.equal(settlements.length,proofs);assert.equal(classifications.length,0);
+  if(completionFailure==='finish'){
+   assert.deepEqual(b.events.slice(offset),['work:finish','provider-finish']);assert.equal(b.provider,'upload');assert.ok(!b.finished&&!b.committed);
+  }else{
+   assert.deepEqual(b.events.slice(offset),['lookup','work:status','readback','work:status','commit']);assert.ok(b.finished&&b.committed);
+  }
+  const before=events.length;
+  await expectError(await call(b,completionFailure,'a'),429,'TRY_AGAIN_LATER');
+  await expectError(await call(c,'status','a'),429,'TRY_AGAIN_LATER');
+  assert.equal(events.slice(before).some(op=>op.startsWith(rpc)||op.startsWith('b2_')||op==='token'),false);
+  assert.equal((await control('journal')).pending,false);
+  assert.equal(correlations.size,settlements.length+1);
+  console.log('PREPARED MULTIPART COMPLETION: finish/commit acknowledged, replay without provider, lost '+completionFailure+' acknowledgment quarantined');
+  return;
+ }
  if(distributed){
   assert.deepEqual(await control('inspect'),{storage:0,cleanup:0,quarantined:0});
   const [a,b,c]=fixtures;
@@ -252,8 +357,10 @@ try{
   assert.equal(f.events.filter(x=>x==='commit').length,1);
  }
  console.log('CONCURRENT MULTIPART COMPLETION: three 10 MiB objects committed after exact two-part transfer and readback');
-}finally{stopSample();release();await runtime.dispose();if(dir)rmSync(dir,{recursive:true,force:true});}
+}finally{stopSample();release();releaseCompletion();await runtime.dispose();if(dir)rmSync(dir,{recursive:true,force:true});}
 }
 await exerciseMultipart();
 await exerciseMultipart(true);
+await exerciseMultipart(true,'finish');
+await exerciseMultipart(true,'commit');
 
