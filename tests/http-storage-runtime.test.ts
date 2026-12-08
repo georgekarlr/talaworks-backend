@@ -1,0 +1,85 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import {generateKeyPair,exportJWK,SignJWT} from 'jose';
+import {createHttpStorageRuntime,type HttpStorageRuntimeConfig} from '../src/storage/http-storage-runtime.ts';
+import {buildDestinationManifest} from '../src/storage/destination-manifest.ts';
+const uid=(n:number)=>'10000000-0000-4000-8000-'+String(n).padStart(12,'0');
+const subject=uid(1),session=uid(2),actor={principalId:uid(3),sessionId:uid(4)},submissionId=uid(5),destinationId=uid(6),reservationId=uid(7),slotId=uid(8),attachmentId=uid(9),objectId=uid(10),generation='fixture-generation';
+const data=Buffer.from('verified attachment'),sha256=createHash('sha256').update(data).digest('hex'),mime='text/plain' as const;
+const origin='https://example.supabase.co';
+const store={destinationId,accountId:'fixture-account',bucketId:'fixture-bucket',prefix:'review/',keyId:'fixture-key',applicationKey:'synthetic-key-not-real-123'};
+const config:HttpStorageRuntimeConfig={review:{enabled:true,reviewed:true,fileLifecycle:true},machine:{reviewed:true,issuanceReviewed:true,url:origin,publishableKey:'sb_publishable_fixture',purpose:'transfer',subject,email:'machine@example.invalid',password:'x'.repeat(40)},managed:[store]};
+const input={expectedRevision:1,slotId,idempotencyKey:uid(11),bytes:data.length,mime,sha256};
+const signal=()=>new AbortController().signal;
+async function fixture(){
+ const {privateKey,publicKey}=await generateKeyPair('ES256'),key={...await exportJWK(publicKey),kid:'fixture',alg:'ES256'};
+ const calls:string[]=[],args:Record<string,unknown>[]=[];let issuance=0,reads=0,badHash=false,publicBucket=false,changed=false;
+ const http:typeof fetch=async(url,init)=>{
+  const u=new URL(String(url));calls.push(u.pathname);
+  if(u.origin===origin){
+   if(u.pathname==='/auth/v1/token'){
+    issuance++;const now=Math.floor(Date.now()/1000);
+    const token=await new SignJWT({sub:subject,session_id:session,iss:origin+'/auth/v1',aud:'authenticated',role:'tw_attachment_http_transfer',is_anonymous:false,iat:now,exp:now+240}).setProtectedHeader({alg:'ES256',kid:'fixture'}).sign(privateKey);
+    return Response.json({access_token:token,refresh_token:'fixture-refresh-'+issuance,token_type:'bearer',user:{id:subject}});
+   }
+   if(u.pathname.endsWith('/jwks.json'))return Response.json({keys:[key]});
+   const a=JSON.parse(String(init?.body));args.push(a);
+   if(u.pathname.endsWith('_reserve'))return Response.json({reservationId,submissionId,slotId,expiresAt:Date.now()+60000,bytes:data.length,mime});
+   if(u.pathname.endsWith('_read_target')||u.pathname.endsWith('_released_output_target'))return Response.json({submissionId,attachmentId,destinationId,objectId,generation:changed&&reads?'other-generation':generation,bytes:data.length,sha256,mime});
+   throw Error('unexpected RPC');
+  }
+  if(u.pathname.endsWith('b2_authorize_account'))return Response.json({accountId:store.accountId,authorizationToken:'synthetic-provider-token',apiInfo:{storageApi:{apiUrl:'https://api001.backblazeb2.com',downloadUrl:'https://f001.backblazeb2.com',allowed:{buckets:[{id:store.bucketId}],namePrefix:store.prefix+destinationId+'/',capabilities:['listBuckets','readFiles','writeFiles']}}}});
+  if(u.pathname.endsWith('b2_list_buckets'))return Response.json({buckets:[{bucketId:store.bucketId,bucketType:publicBucket?'allPublic':'allPrivate'}]});
+  if(u.pathname.endsWith('b2_download_file_by_id')){
+   reads++;assert.equal(u.searchParams.get('fileId'),generation);
+   return new Response(badHash?Buffer.alloc(data.length):data,{headers:{'X-Bz-File-Id':generation,'X-Bz-File-Name':store.prefix+destinationId+'/'+objectId,'Content-Length':String(data.length)}});
+  }
+  throw Error('unexpected provider');
+ };
+ return {http,calls,args,issuance:()=>issuance,reads:()=>reads,corrupt:()=>{badHash=true;},publicBucket:()=>{publicBucket=true;},change:()=>{changed=true;}};
+}
+test('default disabled and invalid feature dependencies fail before network or credential use',()=>{
+ const http:typeof fetch=async()=>{throw Error('unexpected network');};
+ assert.equal(createHttpStorageRuntime({review:{}},http),null);
+ for(const review of [{enabled:false,multipart:true},{enabled:true,reviewed:false,fileLifecycle:true},{enabled:true,reviewed:true},{...config.review,staffTransfers:true},{...config.review,releasedDownloads:true},{...config.review,staffMultipart:true}]){
+  assert.throws(()=>createHttpStorageRuntime({...config,review},http));
+ }
+ assert.throws(()=>createHttpStorageRuntime({...config,machine:{...config.machine!,purpose:'cleanup'}},http));
+ assert.throws(()=>createHttpStorageRuntime({...config,byos:[store]},http));
+});
+test('composition gates methods, pins configuration, separates request token and actor state',async()=>{
+ const f=await fixture(),c=structuredClone(config),r=createHttpStorageRuntime(c,f.http)!;
+ const a=r.forRequest(async()=>actor),b=r.forRequest(async()=>({...actor,sessionId:uid(99)}));
+ assert.equal(a.staffOutputPage,undefined);assert.equal(a.multipart,undefined);assert.equal(a.outputDownload,undefined);
+ assert.equal(r.capabilities.attachmentTransfer,true);assert.equal(r.capabilities.staffOutputTransfers,false);
+ c.managed![0].prefix='foreign/';
+ assert.equal((await a.reserve(submissionId,input)).reservationId,reservationId);
+ assert.equal((await b.reserve(submissionId,input)).reservationId,reservationId);
+ assert.equal(f.issuance(),2);assert.equal(f.reads(),0);
+ assert.deepEqual(f.args[0].p_manifest,buildDestinationManifest([store],[]));assert.equal(f.args[1].p_session,uid(99));
+});
+test('verified download performs exact read and second authorization with no private metadata',async()=>{
+ for(const released of [false,true]){
+  const f=await fixture(),r=createHttpStorageRuntime({...config,review:{...config.review,releasedPages:released,releasedDownloads:released}},f.http)!;
+  const a=r.forRequest(async()=>actor),result=await (released?a.outputDownload!:a.download)(submissionId,attachmentId,signal());
+  assert.deepEqual(result,{bytes:data,mime});assert.equal(f.reads(),1);assert.equal(f.issuance(),1);assert.equal(f.args.length,2);
+  assert.equal(f.args[0].p_actor,actor.principalId);assert.equal(f.args[1].p_session,actor.sessionId);
+  assert.equal(f.calls.filter(x=>x.endsWith(released?'_released_output_target':'_read_target')).length,2);
+ }
+});
+test('corrupt bytes, public bucket, changed target or changed actor never deliver',async()=>{
+ for(const fault of ['corrupt','publicBucket','change','actor'] as const){
+  const f=await fixture();if(fault!=='actor')f[fault]();
+  let n=0;const r=createHttpStorageRuntime(config,f.http)!,a=r.forRequest(async()=>{n++;return fault==='actor'&&n>1?{...actor,sessionId:uid(99)}:actor;});
+  await assert.rejects(a.download(submissionId,attachmentId,signal()));
+  if(fault==='publicBucket')assert.equal(f.reads(),0);
+  if(fault==='actor')assert.equal(f.args.length,1);
+ }
+});
+test('all reviewed optional methods compose without executing a provider call',()=>{
+ const r=createHttpStorageRuntime({...config,review:{...config.review,staffPages:true,staffTransfers:true,releasedPages:true,releasedDownloads:true,multipart:true,staffMultipart:true}},async()=>{throw Error('unexpected network');})!;
+ const a=r.forRequest(async()=>actor);
+ for(const method of [a.staffOutputPage,a.staffOutputCommand,a.reserveOutput,a.transferOutput,a.outputPage,a.outputDownload,a.multipart?.begin,a.multipart?.commit,a.staffMultipart?.finish,a.staffMultipart?.commit])assert.equal(typeof method,'function');
+ assert.equal(Object.hasOwn(a,'cleanup'),false);
+});
