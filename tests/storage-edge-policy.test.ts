@@ -75,3 +75,12 @@ test('bounded read aborts stalled body and never forwards a partial request',asy
  const plan=planStorageBody(r,storageRoute(new URL(transfer).pathname)!);
  const c=new AbortController();const result=normalizeStorageRequest(r,plan,c.signal);c.abort();await assert.rejects(result);
 });
+test('download bridge reconstructs fixed length and hides internal verified length; refuses mismatched bodies',async()=>{
+ const url=base+'/submitted-attachments/'+uid(7)+'/download';
+ for(const [declared,body,status] of [['3',new Uint8Array([1,2,3]),200],['4',new Uint8Array([1,2,3]),503],['2',new Uint8Array([1,2,3]),503],[null,new Uint8Array([1,2,3]),503],['10485761',new Uint8Array([1]),503]] as const){
+  const run=createStorageEdgeDispatcher(frontend,caps,async()=>actor,async()=>new Response(body,{headers:{'content-type':'application/octet-stream','content-disposition':'attachment',...(declared===null?{}:{'x-talaworks-verified-length':declared})}}));
+  const r=await run(req(url),{...flags,TALAWORKS_STORAGE_RATE_LIMITER:{async limit(){return {success:true};}}});
+  assert.equal(r.status,status);assert.equal(r.headers.get('x-talaworks-verified-length'),null);
+  if(status===200){assert.equal(r.headers.get('content-length'),'3');assert.equal(r.headers.get('cache-control'),'private, no-store');assert.deepEqual(new Uint8Array(await r.arrayBuffer()),body);}
+ }
+});

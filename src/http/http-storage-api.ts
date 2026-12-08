@@ -60,7 +60,7 @@ export function composeHttpStorageApi(config:OnlineConfig,runtime:Runtime){
    try{
     const result=output?await scope.outputDownload!(submissionId,attachmentId,controller.signal):await scope.download(submissionId,attachmentId,controller.signal);
     if(controller.signal.aborted||res.destroyed)throw Error();
-    res.writeHead(200,{'Content-Type':'application/octet-stream','Content-Length':String(result.bytes.length),'Content-Disposition':'attachment','Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'; sandbox"});
+    res.writeHead(200,{'Content-Type':'application/octet-stream','Content-Length':String(result.bytes.length),'X-TalaWorks-Verified-Length':String(result.bytes.length),'Content-Disposition':'attachment','Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'; sandbox"});
     // Hold admission until the buffered bytes are handed to the response.
     await new Promise<void>((resolve,reject)=>{
      const close=()=>{res.off('finish',finish);reject(Error());};

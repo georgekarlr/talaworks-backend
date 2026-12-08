@@ -5,6 +5,7 @@ import {attachmentPlanningReviewed} from './attachment-planning-routes.ts';
 import {normalizeStorageRequest,planStorageBody,storageAllowedHeaders,validateStorageQuery} from './storage-request.ts';
 import {API_ORIGIN} from './direct-api-policy.ts';
 import {ApiError} from '../http/gateway.ts';
+import {MAX_STAGED_BYTES} from '../storage/staged-object-verifier.ts';
 import type {createHttpStorageRuntime} from '../storage/http-storage-runtime.ts';
 import type {VerifiedActor} from '../storage/transfer-repository.ts';
 type Capabilities=NonNullable<ReturnType<typeof createHttpStorageRuntime>>['capabilities'];
@@ -32,6 +33,24 @@ async function limit(request:Request,env:Env){
  let result;try{result=await binding.limit({key:'storage:'+ip});}catch{throw new ApiError(503,'SERVICE_UNAVAILABLE');}
  if(result?.success===false)throw new ApiError(429,'RATE_LIMITED');
  if(result?.success!==true)throw new ApiError(503,'SERVICE_UNAVAILABLE');
+}
+// workerd's Node bridge can drop Content-Length on a streamed response.
+ // The internal app supplies its already verified length. Rebuild a bounded
+ // fixed-size response; never forward the internal header to the caller.
+async function fixedDownload(response:Response,out:Headers){
+ const raw=response.headers.get('x-talaworks-verified-length');
+ if(!raw||! /^[1-9][0-9]{0,7}$/.test(raw)||Number(raw)>MAX_STAGED_BYTES||!response.body||response.headers.get('content-type')!=='application/octet-stream'||response.headers.get('content-disposition')!=='attachment'||response.headers.has('content-encoding')){
+  void response.body?.cancel().catch(()=>{});throw new ApiError(503,'SERVICE_UNAVAILABLE');
+ }
+ const n=Number(raw),declared=response.headers.get('content-length');
+ if(declared!==null&&declared!==raw){void response.body.cancel().catch(()=>{});throw new ApiError(503,'SERVICE_UNAVAILABLE');}
+ const reader=response.body.getReader(),bytes=new Uint8Array(n);let used=0,complete=false;
+ try{
+  while(true){const chunk=await reader.read();if(chunk.done){complete=true;break;}if(chunk.value.byteLength>n-used)throw new ApiError(503,'SERVICE_UNAVAILABLE');bytes.set(chunk.value,used);used+=chunk.value.byteLength;}
+  if(used!==n)throw new ApiError(503,'SERVICE_UNAVAILABLE');
+ }finally{if(!complete)void reader.cancel().catch(()=>{});reader.releaseLock();}
+ out.set('content-length',raw);out.set('cache-control','private, no-store');
+ return new Response(bytes,{status:200,headers:out});
 }
 export function createStorageEdgeDispatcher(frontend:string,capabilities:Capabilities,verify:Verify,dispatch:Dispatch){
  if(new URL(frontend).origin!==frontend||!frontend.startsWith('https://'))throw Error('STORAGE_EDGE_UNAVAILABLE');
@@ -76,7 +95,7 @@ export function createStorageEdgeDispatcher(frontend:string,capabilities:Capabil
    for(const name of ['content-type','content-length','content-disposition','content-security-policy']){
     const v=response.headers.get(name);if(v!==null)out.set(name,v);
    }
-   if(u.pathname.endsWith('/download')&&response.status===200)out.set('cache-control','private, no-store');
+   if(u.pathname.endsWith('/download')&&response.status===200)return await fixedDownload(response,out);
    return new Response(response.body,{status:response.status,headers:out});
   }catch(e){
    if(e instanceof ApiError&&[400,401,403,405,409,413,415,429,503].includes(e.status))return error(e.status,e.code);
