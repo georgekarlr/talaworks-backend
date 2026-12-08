@@ -1,0 +1,39 @@
+name: Storage SQL boundary review
+on:
+  pull_request:
+    branches: [stage-1]
+    paths:
+      - 'docs/sql/attachment-http-*.sql'
+      - 'tests/sql/attachment-http-*.sql'
+      - 'tests/sql/auth-fixture.sql'
+      - '.github/workflows/storage-sql-review.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  isolated-postgres:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Run disposable Unix-socket-only SQL fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin="$(pg_config --bindir)"
+          test -x "$bin/initdb"
+          dir="$(mktemp -d)"
+          chmod 700 "$dir"
+          trap '"$bin/pg_ctl" -D "$dir/data" -m immediate stop >/dev/null 2>&1 || true; rm -rf "$dir"' EXIT
+          "$bin/initdb" -D "$dir/data" --auth=trust --no-locale >/dev/null
+          "$bin/pg_ctl" -D "$dir/data" -l "$dir/server.log" -o "-c listen_addresses= -c unix_socket_directories=$dir -c statement_timeout=15000" -w start
+          export PGHOST="$dir" PGPORT=5432 PGUSER="$(id -un)"
+          "$bin/createdb" talaworks_attachment_http_fixture
+          export PGDATABASE=talaworks_attachment_http_fixture
+          "$bin/psql" -X -v ON_ERROR_STOP=1 -f tests/sql/auth-fixture.sql
+          "$bin/psql" -X -v ON_ERROR_STOP=1 -f tests/sql/attachment-http-domain-fixture.sql
+          "$bin/psql" -X -v ON_ERROR_STOP=1 -f docs/sql/attachment-http-claims-candidate.sql
+          "$bin/psql" -X -v ON_ERROR_STOP=1 -f docs/sql/attachment-http-transfer-fixture-candidate.sql
+          "$bin/psql" -X -v ON_ERROR_STOP=1 -f tests/sql/attachment-http-transfer-boundary-regression.sql
