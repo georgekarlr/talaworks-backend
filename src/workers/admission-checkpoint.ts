@@ -4,8 +4,8 @@
 // pending tickets automatically. No concrete hosted journal is supplied.
 import {createHash} from 'node:crypto';
 import type {AdmissionPersistence,AdmissionTransaction} from './distributed-admission-authority.ts';
-type Head=Readonly<{authorityId:string;revision:number;digest:string}>;
-type Ticket=Readonly<{ticketId:string;head:Head}>;
+export type Head=Readonly<{authorityId:string;revision:number;digest:string}>;
+export type Ticket=Readonly<{ticketId:string;head:Head}>;
 export type AdmissionCheckpointJournal={
  claim:(authorityId:string)=>Promise<Ticket>;
  advance:(ticket:Ticket,next:Head)=>Promise<boolean>;
