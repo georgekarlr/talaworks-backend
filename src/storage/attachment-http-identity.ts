@@ -86,11 +86,8 @@ const outputTransferOperations={
  "commitVerified": "tw_attachment_http_output_commit_verified"
 } as const;
 export type OutputTransferHttpOperation=keyof typeof outputTransferOperations;
-/** Candidate only: no credential issuance, no production bindings or routes.
- * The named RPCs are a proposed contract, not existing live functions.
- * The caller must supply a server-owned token provider, never browser input.
- */
-export function createAttachmentMachineClient(config:MachineConfig,tokenProvider:MachineTokenProvider,http:typeof fetch=fetch){
+// Internal shared transport: the token endpoint and RPC client use identical validation.
+export function createMachineTransport(config:MachineConfig,http:typeof fetch=fetch){
  if(config.reviewed!==true||!Object.hasOwn(roles,config.purpose)||!uuid.test(config.subject)||!/^sb_publishable_[A-Za-z0-9_-]+$/.test(config.publishableKey))return fail();
  const origin=new URL(config.url);
  if(origin.protocol!=='https:'||!(/^[a-z0-9]+\.supabase\.co$/.test(origin.hostname))||origin.username||origin.password||origin.port||origin.pathname!=='/'||origin.search||origin.hash)return fail();
@@ -99,8 +96,7 @@ export function createAttachmentMachineClient(config:MachineConfig,tokenProvider
   const response=await http(origin.origin+path,{...init,redirect:'manual',cache:'no-store',signal:AbortSignal.timeout(10000)});
   return readJson(response,limit);
  };
- async function authenticatedToken(){
-  const token=await tokenProvider();
+ async function verifyToken(token:string){
   if(typeof token!=='string'||token.length>8192||!(/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(token)))return fail();
   // No API key, bearer token, or user data on the JWKS request. Fixed origin,
   // bounded response and no redirects; no cross-request authorization cache.
@@ -108,6 +104,20 @@ export function createAttachmentMachineClient(config:MachineConfig,tokenProvider
   if(!keys||typeof keys!=='object'||!Array.isArray((keys as JSONWebKeySet).keys)||(keys as JSONWebKeySet).keys.length<1||(keys as JSONWebKeySet).keys.length>16)return fail();
   const {payload}=await jwtVerify(token,createLocalJWKSet(keys as JSONWebKeySet),{issuer,audience:'authenticated',algorithms:['ES256','RS256'],requiredClaims:['sub','iat','exp','session_id']});
   if(!machineClaimsAccepted(payload,purpose,subject,issuer,Math.floor(Date.now()/1000)))return fail();
+  return payload as JWTPayload & {exp:number;session_id:string};
+ }
+ return {request,verifyToken,purpose,subject,publishableKey};
+}
+
+/** Candidate only: no credential issuance, no production bindings or routes.
+ * The named RPCs are a proposed contract, not existing live functions.
+ * The caller must supply a server-owned token provider, never browser input.
+ */
+export function createAttachmentMachineClient(config:MachineConfig,tokenProvider:MachineTokenProvider,http:typeof fetch=fetch){
+ const {request,verifyToken,purpose,publishableKey}=createMachineTransport(config,http);
+ async function authenticatedToken(){
+  const token=await tokenProvider();
+  await verifyToken(token);
   return token;
  }
  async function rpc(name:string,args:Record<string,unknown>){
