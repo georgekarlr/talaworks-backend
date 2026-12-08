@@ -21,3 +21,8 @@ test('all optional feature flags remain off for first API-only release',()=>{
 test('credential metadata matches the existing credential service contract',()=>{
  for(const patch of [{TALAWORKS_AUTH_KEY_ID:'bad key'},{TALAWORKS_AUTH_KEY_ID:'a'.repeat(81)},{TALAWORKS_AUTH_CHALLENGE_SECRET:'a'.repeat(32)},{TALAWORKS_AUTH_CHALLENGE_SECRET:'z'.repeat(64)}])assert.equal(readWorkerApiConfig({...fixture,...patch}),undefined);
 });
+
+test('organization discovery matches the independent Worker review gate',()=>{
+ for(const value of [undefined,false,'false','TRUE',''])assert.equal(readWorkerApiConfig({...fixture,TALAWORKS_WORKER_ORGANIZATION_REVIEWED:value})?.organizationRoutesReviewed,false);
+ assert.equal(readWorkerApiConfig({...fixture,TALAWORKS_WORKER_ORGANIZATION_REVIEWED:'true'})?.organizationRoutesReviewed,true);
+});
