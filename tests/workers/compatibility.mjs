@@ -851,3 +851,5 @@ await import('./integrated-concurrent-uploads.mjs');
 await import('./integrated-admission-do.mjs');
 
 await import('./integrated-checkpoint-do.mjs');
+
+await import('./integrated-prepared-do.mjs');
