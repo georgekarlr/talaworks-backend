@@ -21,10 +21,10 @@ const caps={fileLifecycle:true,attachmentTransfer:true,attachmentDownload:true,s
 type Mode='normal'|'hold'|'deny';
 type Evidence={mode:Mode;released:boolean;calls:number;checks:number;active:boolean;lease?:AdmissionLease;complete:boolean};
 type JournalStub={provision:()=>Promise<void>;claim:(id:string)=>Promise<PreparedTicket>;prepare:(t:PreparedTicket,h:Head)=>Promise<boolean>;advance:(t:PreparedTicket,h:Head)=>Promise<boolean>;status:()=>Promise<unknown>};
-type AdmissionStub=Pick<Authority,'apply'|'settle'|'inspect'>&{provision:()=>Promise<void>};
+type AdmissionStub={applyCommand:Authority['apply'];settleCommand:Authority['settle'];inspect:Authority['inspect'];provision:()=>Promise<void>};
 type EvidenceStub={provision:()=>Promise<void>;configure:(mode:Mode)=>Promise<void>;release:()=>Promise<void>;perform:(lease:AdmissionLease)=>Promise<void>;verify:(command:Settlement,lease:AdmissionLease)=>Promise<boolean>;stats:()=>Promise<{calls:number;checks:number;active:boolean;complete:boolean}>};
 type Namespace<T>={getByName:(name:string)=>T};
-type Env=Record<string,unknown>&{ADMISSION:Namespace<AdmissionStub>;JOURNAL:Namespace<JournalStub>;EVIDENCE:Namespace<EvidenceStub>};
+type Env=Record<string,unknown>&{ADMISSION:Namespace<AdmissionStub>;JOURNAL:Namespace<JournalStub>;EVIDENCE:Namespace<EvidenceStub>;EDGE_A?:{fetch:(r:Request)=>Promise<Response>};EDGE_B?:{fetch:(r:Request)=>Promise<Response>}};
 const unavailable=()=>Response.json({error:'FIXTURE_UNAVAILABLE'},{status:503});
 const port=(ctx:{storage:unknown})=>durableAdmissionPersistence(ctx.storage as AdmissionObjectStorage);
 async function provision(ctx:{storage:unknown},raw:string){
@@ -56,8 +56,14 @@ export class EdgeAdmissionFixture extends DurableObject<Env>{
    claim:id=>stub.claim(id),prepare:(t,h)=>stub.prepare(t,h),advance:(t,h)=>stub.advance(t,h)
   }),clock,(c,l)=>this.env.EVIDENCE.getByName(name).verify(c,l));
  }
- apply(c:Ordinary){return this.authority().apply(c);}
- settle(c:Settlement){return this.authority().settle(c);}
+ async applyCommand(c:Ordinary){
+  try{const r=await this.authority().apply(c);console.log('EDGE ADMISSION AUTHORITY',c.type,r.code);return r;}
+  catch{console.log('EDGE ADMISSION AUTHORITY',c.type,'unavailable');throw Error('fixture authority unavailable');}
+ }
+ async settleCommand(c:Settlement){
+  try{const r=await this.authority().settle(c);console.log('EDGE ADMISSION SETTLEMENT',r.code);return r;}
+  catch{console.log('EDGE ADMISSION SETTLEMENT unavailable');throw Error('fixture settlement unavailable');}
+ }
  inspect(){return this.authority().inspect();}
 }
 // This is a separate synthetic execution ledger, not a production cessation
@@ -112,8 +118,13 @@ let dispatch:ReturnType<typeof createStorageEdgeDispatcher>|undefined;
 function edge(env:Env){
  if(dispatch)return dispatch;
  // Only private fixture bindings select the authority. No caller lease fields.
- const authority=env.ADMISSION.getByName(name);
- dispatch=createStorageEdgeDispatcher(frontend,caps,verify,async(req,actor,lease)=>{
+ // Resolve a new stub in each RPC call; never retain a request-scoped
+ // stub inside the isolate-local dispatcher.
+ const authority={
+  async apply(c:Ordinary){try{return await env.ADMISSION.getByName(name).applyCommand(c);}catch{console.log('EDGE RPC apply unavailable',c.type);throw Error('fixture apply unavailable');}},
+  async settle(c:Settlement){try{return await env.ADMISSION.getByName(name).settleCommand(c);}catch{console.log('EDGE RPC settle unavailable');throw Error('fixture settle unavailable');}}
+ };
+ dispatch=createStorageEdgeDispatcher(frontend,caps,async token=>{const actor=await verify(token);console.log('EDGE ACTOR verified');return actor;},async(req,actor,lease)=>{
   const path=new URL(req.url).pathname;
   if(path.endsWith('/attachments')){
    if(lease)throw Error('unexpected local lease');return Response.json({items:[]});
@@ -127,7 +138,7 @@ function edge(env:Env){
   await env.EVIDENCE.getByName(name).perform(lease);
   if(path.endsWith('/download'))return new Response(Uint8Array.of(42),{headers:{'content-type':'application/octet-stream','content-disposition':'attachment','x-talaworks-verified-length':'1'}});
   return Response.json({ok:true});
- },createStorageEdgeAdmission({apply:c=>authority.apply(c),settle:c=>authority.settle(c)},clock));
+ },createStorageEdgeAdmission(authority,clock));
  return dispatch;
 }
 export default{
@@ -136,6 +147,15 @@ export default{
    const u=new URL(request.url);
    // Operator fixture only, accessible solely through the local authority worker.
    if(env.FIXTURE_ROLE==='authority'){
+    // CI-only ingress selects a named edge using fixed private service
+    // bindings. Strip fixture routing metadata before the exact edge policy.
+    if(u.origin==='https://talaworks-api.ceintelly.com'){
+     const target=request.headers.get('x-fixture-edge');
+     const binding=target==='a'?env.EDGE_A:target==='b'?env.EDGE_B:undefined;
+     if(!binding)return unavailable();
+     const headers=new Headers(request.headers);headers.delete('x-fixture-edge');
+     return binding.fetch(new Request(request,{headers}));
+    }
     if(u.origin!=='https://ci.invalid'||u.pathname!=='/fixture'||request.method!=='POST')return unavailable();
     const input=await request.json() as {action:string;mode?:Mode};
     const a=env.ADMISSION.getByName(name),j=env.JOURNAL.getByName(name),e=env.EVIDENCE.getByName(name);
@@ -150,7 +170,9 @@ export default{
     }
    }
    if(env.FIXTURE_ROLE!=='edge')return unavailable();
-   return edge(env)(request,env);
-  }catch{return unavailable();}
+   const result=await edge(env)(request,env);
+   console.log('EDGE RESULT',result.status,'canonicalOrigin',u.origin==='https://talaworks-api.ceintelly.com','ipPresent',request.headers.has('cf-connecting-ip'));
+   return result;
+  }catch{console.log('EDGE FIXTURE unavailable');return unavailable();}
  }
 };

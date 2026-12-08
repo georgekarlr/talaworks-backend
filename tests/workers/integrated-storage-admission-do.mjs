@@ -12,7 +12,7 @@ const classes={ADMISSION:{className:'EdgeAdmissionFixture',useSQLite:true},JOURN
 const remote=Object.fromEntries(Object.entries(classes).map(([key,value])=>[key,{...value,scriptName:'authority'}]));
 const common={modules:true,modulesRoot:process.env.WORKERS_TEST_DIR,scriptPath:resolve(process.env.WORKERS_TEST_DIR,'storage-admission-do-test.mjs'),compatibilityDate:'2026-07-30',compatibilityFlags:['nodejs_compat']};
 const make=()=>new Miniflare({host:'127.0.0.1',cf:false,durableObjectsPersist:dir,workers:[
- {...common,name:'authority',bindings:{FIXTURE_ROLE:'authority'},durableObjects:classes},
+ {...common,name:'authority',bindings:{FIXTURE_ROLE:'authority'},durableObjects:classes,serviceBindings:{EDGE_A:'edge-a',EDGE_B:'edge-b'}},
  ...['edge-a','edge-b'].map((name,i)=>({...common,name,bindings:{...flags,FIXTURE_ROLE:'edge'},durableObjects:remote,ratelimits:{TALAWORKS_STORAGE_RATE_LIMITER:{namespace_id:String(12370+i),simple:{limit:50,period:60}}}}))
 ]});
 const uid=n=>'10000000-0000-4000-8000-'+String(n).padStart(12,'0');
@@ -20,15 +20,15 @@ const base='https://talaworks-api.ceintelly.com/api/v1/data-submissions/'+uid(50
 const transfer=base+'/attachment-reservations/'+uid(51)+'/transfer';
 const download=base+'/submitted-attachments/'+uid(52)+'/download';
 const status=base+'/attachment-reservations/'+uid(51)+'/multipart/'+uid(53)+'/status';
-let runtime=make(),a,b;
-const connect=async()=>{a=await runtime.getWorker('edge-a');b=await runtime.getWorker('edge-b');};
+let runtime=make();
+const a='a',b='b';
 async function control(action,extra={},expected=200){
  const r=await runtime.dispatchFetch('https://ci.invalid/fixture',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({action,...extra})});
  const body=await r.json();assert.equal(r.status,expected,JSON.stringify(body));return body;
 }
 function run(edge,n,path=download){
  const upload=path===transfer,post=upload||path===status;
- return edge.fetch(path,{method:post?'POST':'GET',headers:{authorization:'Bearer fixture-edge-actor-'+n+'-000000000000',origin:'https://app.example.test','cf-connecting-ip':'192.0.2.1',...(upload?{'content-type':'application/octet-stream','content-length':'1','x-talaworks-draft-revision':'1'}:path===status?{'x-talaworks-draft-revision':'1','x-talaworks-case-revision':'1'}:{})},...(upload?{body:Uint8Array.of(42)}:{})});
+ return runtime.dispatchFetch(path,{method:post?'POST':'GET',headers:{'x-fixture-edge':edge,authorization:'Bearer fixture-edge-actor-'+n+'-000000000000',origin:'https://app.example.test','cf-connecting-ip':'192.0.2.1',...(upload?{'content-type':'application/octet-stream','content-length':'1','x-talaworks-draft-revision':'1'}:path===status?{'x-talaworks-draft-revision':'1','x-talaworks-case-revision':'1'}:{})},...(upload?{body:Uint8Array.of(42)}:{})});
 }
 async function json(r,expected,body){assert.equal(r.status,expected,await r.clone().text());assert.deepEqual(await r.json(),body);}
 async function binary(r){
@@ -38,14 +38,19 @@ async function binary(r){
 }
 let held;
 try{
- await connect();
  await control('inspect',{},503);
  await control('provision');
+ for(const edge of [a,b])await json(await run(edge,1,base+'/attachments'),200,{items:[]});
  await control('configure',{mode:'hold'});
- held=run(a,1);
+ let early;
+ held=run(a,1).then(r=>{early={status:r.status};return r;},e=>{early={transportFailure:true};throw e;});
+ // Attach rejection observation immediately; the original promise remains
+ // mandatory below, and an early response fails the contention assertion.
+ void held.catch(()=>{});
  const until=Date.now()+10000;
  let observed=await control('stats');
- while(!observed.active&&Date.now()<until){await new Promise(r=>setTimeout(r,20));observed=await control('stats');}
+ while(!observed.active&&!early&&Date.now()<until){await new Promise(r=>setTimeout(r,20));observed=await control('stats');}
+ if(!observed.active)assert.fail('held execution never entered: '+JSON.stringify({early:early??null,observed,journal:await control('journal')}));
  assert.deepEqual(observed,{calls:1,checks:0,active:true,complete:false});
  assert.deepEqual(await control('inspect'),{storage:1,cleanup:0,quarantined:0});
  await json(await run(b,1,transfer),429,{error:'TRY_AGAIN_LATER'});
@@ -66,7 +71,7 @@ try{
  assert.deepEqual(await control('inspect'),{storage:1,cleanup:0,quarantined:1});
  assert.deepEqual(await control('stats'),{calls:4,checks:4,active:false,complete:true});
  const checkpoint=await control('journal');assert.equal(checkpoint.pending,false);
- await runtime.dispose();runtime=make();await connect();
+ await runtime.dispose();runtime=make();
  assert.deepEqual(await control('journal'),checkpoint);
  assert.deepEqual(await control('inspect'),{storage:1,cleanup:0,quarantined:1});
  await json(await run(b,2,transfer),429,{error:'TRY_AGAIN_LATER'});
