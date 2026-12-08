@@ -28,7 +28,7 @@ test('default-off runtime does not connect or read provider configuration',async
 function provider(capabilities:string[],privateBucket=true){
  const calls:string[]=[];
  const http:typeof fetch=async(input,init)=>{
-  assert.equal(init?.redirect,'error');
+  assert.equal(init?.redirect,'manual');
   const method=new URL(String(input)).pathname.split('/')[3];calls.push(method);
   if(method==='b2_authorize_account')return Response.json({accountId:managed.accountId,authorizationToken:'fixture-token',apiInfo:{storageApi:{apiUrl:'https://api001.backblazeb2.com',downloadUrl:'https://f001.backblazeb2.com',allowed:{buckets:[{id:managed.bucketId}],namePrefix:managed.prefix+managed.destinationId+'/',capabilities}}}});
   if(method==='b2_list_buckets')return Response.json({buckets:[{bucketId:managed.bucketId,bucketType:privateBucket?'allPrivate':'allPublic'}]});
