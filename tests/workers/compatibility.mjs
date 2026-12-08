@@ -845,3 +845,5 @@ try{
 }
 
 await import('./integrated-output.mjs');
+
+await import('./integrated-concurrent-uploads.mjs');

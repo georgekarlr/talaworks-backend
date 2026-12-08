@@ -1,0 +1,88 @@
+// CI-only concurrency fixture: actual application, distinct actor/submission/
+// reservation/object scopes, fixed synthetic Auth and B2 provider responses.
+import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import {generateKeyPair,exportJWK,SignJWT} from 'jose';
+import {resolve} from 'node:path';
+import {createRequire} from 'node:module';
+const require=createRequire(process.env.WORKERS_TEST_DIR+'/package.json');
+const {Miniflare}=require('miniflare');
+const uid=n=>'10000000-0000-4000-8000-'+String(n).padStart(12,'0');
+const origin='https://example.supabase.co',subject=uid(1),machineSession=uid(2),destinationId=uid(3),slotId=uid(4),size=10*1024*1024,mime='text/plain';
+const store={destinationId,accountId:'fixture-account',bucketId:'fixture-bucket',prefix:'review/',keyId:'fixture-transfer-key',applicationKey:'synthetic-transfer-secret-123'};
+const fingerprint=createHash('sha256').update(JSON.stringify(['b2-native-v4-managed',destinationId,store.accountId,store.bucketId,store.prefix+destinationId+'/'])).digest('hex');
+const manifest=[{destinationId,mode:'talaworks_managed',fingerprint}];
+const cfg={review:{enabled:true,reviewed:true,fileLifecycle:true},machine:{reviewed:true,issuanceReviewed:true,url:origin,publishableKey:'sb_publishable_fixture',purpose:'transfer',subject,email:'transfer@example.invalid',password:'x'.repeat(40)},managed:[store]};
+const flags=Object.fromEntries(['API','PUBLIC_API','STORAGE_ROUTES','ORGANIZATION','GROUP_DIRECTORY','GROUP_INTAKE','DATA_INTAKE','DATA_PROCESSING','ATTACHMENT_PLANNING'].map(x=>['TALAWORKS_WORKER_'+x+'_REVIEWED','true']));
+const {privateKey,publicKey}=await generateKeyPair('ES256'),jwk={...await exportJWK(publicKey),kid:'fixture',alg:'ES256'};
+const fixtures=Array.from({length:3},(_,n)=>{
+ const i=100+n*20,bytes=Buffer.alloc(size,65+n),sha256=createHash('sha256').update(bytes).digest('hex'),sha1=createHash('sha1').update(bytes).digest('hex');
+ return {token:'fixture-upload-actor-'+n+'-000000000000',principal:uid(i),session:uid(i+1),submissionId:uid(i+2),reservationId:uid(i+3),attachmentId:uid(i+4),objectId:uid(i+5),attemptId:uid(i+6),key:uid(i+7),generation:'fixture-generation-'+n,bytes,sha256,sha1,expiresAt:Date.now()+300000,events:[],reserved:false,claimed:false,stored:false,recorded:false,committed:false};
+});
+for(const f of fixtures){f.name=store.prefix+destinationId+'/'+f.objectId;f.receipt={attachmentId:f.attachmentId,submissionId:f.submissionId,slotId,revision:2,bytes:size,mime};}
+const tokens=new Set();let issued=0,held=0,release,hold=new Promise(r=>{release=r;});
+const events=[];
+const outboundService=async req=>{
+ const u=new URL(req.url),op=u.pathname.split('/').at(-1),auth=req.headers.get('authorization');events.push(op);
+ if(u.origin===origin){
+  if(op==='user'||op==='tw_c2_session'){
+   const f=fixtures.find(f=>auth==='Bearer '+f.token);assert.ok(f);
+   return Response.json(op==='user'?{id:f.principal,email:'fixture@example.invalid',email_confirmed_at:'2026-01-01',is_anonymous:false}:{principal:{principalId:f.principal},session:{principalId:f.principal,sessionId:f.session,authMethod:'native_tala'},identities:[{}]});
+  }
+  if(op==='token'){
+   assert.equal(auth,null);assert.equal(u.search,'?grant_type=password');assert.deepEqual(await req.json(),{email:'transfer@example.invalid',password:'x'.repeat(40)});
+   const now=Math.floor(Date.now()/1000),token=await new SignJWT({iss:origin+'/auth/v1',aud:'authenticated',role:'tw_attachment_http_transfer',sub:subject,session_id:machineSession,is_anonymous:false,iat:now,exp:now+240,jti:'fixture-'+(++issued)}).setProtectedHeader({alg:'ES256',kid:'fixture'}).sign(privateKey);
+   tokens.add('Bearer '+token);return Response.json({access_token:token,refresh_token:'fixture-refresh-'+issued,token_type:'bearer',user:{id:subject}});
+  }
+  if(op==='jwks.json'){assert.equal(auth,null);return Response.json({keys:[jwk]});}
+  assert.ok(tokens.has(auth));const a=await req.json(),f=fixtures.find(f=>f.submissionId===a.p_submission);assert.ok(f);assert.deepEqual(a.p_manifest,manifest);
+  f.events.push(op);
+  if(op!=='tw_attachment_http_record_stored'){assert.equal(a.p_actor,f.principal);assert.equal(a.p_session,f.session);}
+  if(op==='tw_attachment_http_reserve'){
+   assert.ok(!f.reserved);assert.equal(a.p_bytes,size);assert.equal(a.p_sha256,f.sha256);assert.equal(a.p_key,f.key);f.reserved=true;
+   return Response.json({reservationId:f.reservationId,submissionId:f.submissionId,slotId,expiresAt:f.expiresAt,bytes:size,mime});
+  }
+  if(op==='tw_attachment_http_claim'){
+   assert.ok(f.reserved&&!f.claimed);assert.equal(a.p_res,f.reservationId);f.claimed=true;
+   return Response.json({reservationId:f.reservationId,destinationId,objectId:f.objectId,attemptId:f.attemptId,draftRevision:1,expectedBytes:size,expectedSha256:f.sha256,expectedMime:mime,allowedMimeTypes:[mime],expiresAt:f.expiresAt});
+  }
+  if(op==='tw_attachment_http_record_stored'){
+   assert.ok(f.stored&&!f.recorded);assert.equal(Object.hasOwn(a,'p_actor'),false);assert.equal(a.p_generation,f.generation);f.recorded=true;return Response.json(true);
+  }
+  assert.equal(op,'tw_attachment_http_commit_verified');assert.ok(f.recorded&&f.stored&&!f.committed);assert.equal(a.p_generation,f.generation);assert.equal(a.p_sha256,f.sha256);assert.equal(a.p_bytes,size);f.committed=true;return Response.json(f.receipt);
+ }
+ if(op==='b2_authorize_account'){
+  assert.equal(auth,'Basic '+Buffer.from(store.keyId+':'+store.applicationKey).toString('base64'));
+  return Response.json({accountId:store.accountId,authorizationToken:'transfer-provider-token',apiInfo:{storageApi:{apiUrl:'https://api001.backblazeb2.com',downloadUrl:'https://f001.backblazeb2.com',allowed:{buckets:[{id:store.bucketId}],namePrefix:store.prefix+destinationId+'/',capabilities:['listFiles','readFiles','writeFiles','listBuckets']}}}});
+ }
+ if(op==='b2_list_buckets')return Response.json({buckets:[{bucketId:store.bucketId,bucketType:'allPrivate'}]});
+ if(op==='b2_get_upload_url'){assert.equal(auth,'transfer-provider-token');return Response.json({bucketId:store.bucketId,authorizationToken:'fixture-upload-token',uploadUrl:'https://pod-fixture.backblaze.com/b2api/v4/b2_upload_file/'+store.bucketId+'/fixture'});}
+ if(u.hostname==='pod-fixture.backblaze.com'){
+  const f=fixtures.find(f=>f.name===decodeURIComponent(req.headers.get('x-bz-file-name')));assert.ok(f&&f.claimed&&!f.stored);assert.equal(auth,'fixture-upload-token');assert.equal(req.headers.get('x-bz-content-sha1'),f.sha1);
+  const body=Buffer.from(await req.arrayBuffer());assert.equal(body.length,size);assert.equal(createHash('sha256').update(body).digest('hex'),f.sha256);
+  f.events.push('provider_upload');if(hold){held++;await hold;}
+  f.stored=true;return Response.json({bucketId:store.bucketId,fileName:f.name,contentLength:size,contentSha1:f.sha1,action:'upload',fileId:f.generation});
+ }
+ assert.equal(op,'b2_download_file_by_id');const f=fixtures.find(f=>f.generation===u.searchParams.get('fileId'));assert.ok(f&&f.stored&&f.recorded);assert.equal(auth,'transfer-provider-token');f.events.push('provider_readback');
+ return new Response(f.bytes,{headers:{'X-Bz-File-Id':f.generation,'X-Bz-File-Name':f.name,'Content-Length':String(size)}});
+};
+const runtime=new Miniflare({modules:true,modulesRoot:process.env.WORKERS_TEST_DIR,scriptPath:resolve(process.env.WORKERS_TEST_DIR,'integrated-storage-test.mjs'),compatibilityDate:'2026-07-30',compatibilityFlags:['nodejs_compat','enable_nodejs_http_server_modules'],cf:false,host:'127.0.0.1',outboundService,bindings:{...flags,INTEGRATED_STORAGE_FIXTURE:JSON.stringify(cfg)},ratelimits:{TALAWORKS_STORAGE_RATE_LIMITER:{namespace_id:'12362',simple:{limit:50,period:60}}}});
+const route=f=>'https://talaworks-api.ceintelly.com/api/v1/data-submissions/'+f.submissionId+'/attachment-reservations';
+const post=(f,url,headers,body)=>runtime.dispatchFetch(url,{method:'POST',headers:{authorization:'Bearer '+f.token,origin:'https://app.example.test','cf-connecting-ip':'192.0.2.1',...headers},body});
+const upload=f=>post(f,route(f)+'/'+f.reservationId+'/transfer',{'content-type':'application/octet-stream','content-length':String(size),'x-talaworks-draft-revision':'1'},f.bytes);
+const receipt=async(f,r)=>{if(r.status!==200)assert.fail('upload status '+r.status+': '+await r.text());assert.deepEqual(await r.json(),f.receipt);};
+try{
+ for(const f of fixtures){const r=await post(f,route(f),{'content-type':'application/json'},JSON.stringify({expectedRevision:1,slotId,idempotencyKey:f.key,bytes:size,mime,sha256:f.sha256}));assert.equal(r.status,201,await r.clone().text());assert.equal((await r.json()).reservationId,f.reservationId);}
+ const start=performance.now(),pending=[upload(fixtures[0]),upload(fixtures[1])];
+ try{
+  const until=Date.now()+8000;while(held<2&&Date.now()<until)await new Promise(r=>setTimeout(r,10));
+  assert.equal(held,2,'two distinct maximum uploads must overlap at provider');
+  const before=events.length;
+  for(const f of [fixtures[0],fixtures[2]]){const r=await upload(f);assert.equal(r.status,429,await r.clone().text());assert.deepEqual(await r.json(),{error:'TRY_AGAIN_LATER'});}
+  assert.equal(events.slice(before).some(op=>op.startsWith('tw_attachment_http_')||op.startsWith('b2_')||op==='token'),false);
+  assert.equal(fixtures[2].claimed,false);
+ }finally{release();hold=null;const results=await Promise.all(pending);for(let i=0;i<results.length;i++)await receipt(fixtures[i],results[i]);}
+ await receipt(fixtures[2],await upload(fixtures[2]));
+ for(const f of fixtures){assert.ok(f.committed);assert.deepEqual(f.events,['tw_attachment_http_reserve','tw_attachment_http_claim','provider_upload','tw_attachment_http_record_stored','provider_readback','tw_attachment_http_commit_verified']);}
+ console.log('CONCURRENT MAXIMUM UPLOADS: 2 admitted, duplicate and third denied before claim/provider, third committed after reuse; '+Math.round(performance.now()-start)+' ms synthetic elapsed');
+}finally{release();await runtime.dispose();}
