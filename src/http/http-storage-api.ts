@@ -6,6 +6,7 @@ import type {VerifiedActor} from '../storage/transfer-repository.ts';
 import type {OnlineConfig} from './gateway.ts';
 import {ApiError} from './gateway.ts';
 import {createTransferBodyCollector} from '../storage/attachment-transfer.ts';
+import {handoffVerifiedDownload} from './download-response-handoff.ts';
 import {transferHeaders,type AttachmentService} from './attachment-service.ts';
 import type {MultipartServiceFactory} from './multipart.ts';
 type Runtime=NonNullable<ReturnType<typeof createHttpStorageRuntime>>;
@@ -62,12 +63,10 @@ export function composeHttpStorageApi(config:OnlineConfig,runtime:Runtime){
     const result=output?await scope.outputDownload!(submissionId,attachmentId,controller.signal):await scope.download(submissionId,attachmentId,controller.signal);
     if(controller.signal.aborted||res.destroyed)throw Error();
     res.writeHead(200,{'Content-Type':'application/octet-stream','Content-Length':String(result.bytes.length),'X-TalaWorks-Verified-Length':String(result.bytes.length),'Content-Disposition':'attachment','Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'; sandbox"});
-    // Hold admission until the buffered bytes are handed to the response.
-    await new Promise<void>((resolve,reject)=>{
-     const close=()=>{res.off('finish',finish);reject(Error());};
-     const finish=()=>{res.off('close',close);resolve();};
-     res.once('close',close);res.once('finish',finish);res.end(result.bytes);
-    });
+    // Provider read and second authorization have completed. A bridge close
+    // during end() is not a provider cancellation or delivery verdict.
+    res.off('close',closed);
+    await handoffVerifiedDownload(res,result.bytes,controller.signal);
    }catch{if(res.headersSent){res.destroy();return;}throw new ApiError(403,'ATTACHMENT_READ_UNAVAILABLE');}
    finally{clearTimeout(timer);res.off('close',closed);}
   });

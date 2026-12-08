@@ -3,6 +3,8 @@
 // verified response handoff with the previously reverted listener sequence.
 import {createServer,type ServerResponse} from 'node:http';
 import {httpServerHandler} from 'cloudflare:node';
+import {handoffVerifiedDownload} from '../../src/http/download-response-handoff.ts';
+import {collectStorageResponse} from '../../src/workers/storage-response.ts';
 const bytes=Buffer.from('verified synthetic download fixture bytes');
 type State={at:string;headersSent:boolean;destroyed:boolean;writableFinished:boolean;writableEnded:boolean};
 type Trace={states:State[];events:string[];outcome:string};
@@ -25,6 +27,11 @@ const server=createServer(async(req,res)=>{
   if(controller.signal.aborted||res.destroyed)throw Error();
   res.writeHead(200,{'Content-Type':'application/octet-stream','Content-Length':String(bytes.length),'X-TalaWorks-Verified-Length':String(bytes.length),'Content-Disposition':'attachment','Cache-Control':'private, no-store'});
   state(t,'after-head',res);
+  if(mode==='corrected'){
+   res.off('close',closed);
+   await handoffVerifiedDownload(res,bytes,controller.signal);
+   t.outcome='finish-acknowledged';return;
+  }
   if(mode==='cancel'){
    // Partial body is a synthetic diagnostic only, never a real download.
    res.write(bytes.subarray(0,1));state(t,'partial-write',res);
@@ -57,7 +64,7 @@ const handler=httpServerHandler(server);
 export default{
  async fetch(request:Request,env:unknown,ctx:unknown){
   const mode=new URL(request.url).pathname.slice(1);
-  if(!['baseline','prior','cancel'].includes(mode)||traces.has(mode))return new Response(null,{status:400});
+  if(!['baseline','prior','corrected','cancel'].includes(mode)||traces.has(mode))return new Response(null,{status:400});
   const trace:Trace={states:[],events:[],outcome:'pending'};traces.set(mode,trace);
   let result:{status:number|null;length:number|null;exact:boolean;cancelled:boolean}={status:null,length:null,exact:false,cancelled:false};
   // Keep diagnostic I/O invocation-local. Use an independent bounded
@@ -70,7 +77,7 @@ export default{
    if(mode==='cancel'){
     if(response.body){const reader=response.body.getReader();try{const chunk=await Promise.race([reader.read(),deadline]);result.length=chunk.value?.byteLength??0;await Promise.race([reader.cancel(),deadline]);result.cancelled=true;}finally{reader.releaseLock();}}
    }else{
-    const received=Buffer.from(await Promise.race([response.arrayBuffer(),deadline]));result.length=received.length;result.exact=received.equals(bytes);
+    const received=await Promise.race([collectStorageResponse(response,bytes.length,bytes.length,AbortSignal.timeout(2500)),deadline]);result.length=received.length;result.exact=received.length===bytes.length&&received.every((v,i)=>v===bytes[i]);
    }
   }catch{trace.events.push('consumer-rejected');}
   finally{if(timeout!==undefined)clearTimeout(timeout);}
