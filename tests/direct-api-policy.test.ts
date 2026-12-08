@@ -187,3 +187,19 @@ test('D1 data-only endpoints require dependent review gates and exact methods',a
  assert.equal(f.calls.length,12);assert.deepEqual(f.keys,Array(12).fill('data:'+ip));
  for(const req of f.calls){assert.equal(req.headers.get('authorization'),headers.authorization);assert.equal(req.headers.get('origin'),frontend);}
 });
+
+test('D2 planning is independently gated and excludes file transfer',async()=>{
+ const f=fixture(),pub={TALAWORKS_WORKER_PUBLIC_API_REVIEWED:'true',TALAWORKS_AUTH_RATE_LIMITER:f.binding},data={...pub,TALAWORKS_WORKER_ORGANIZATION_REVIEWED:'true',TALAWORKS_WORKER_GROUP_DIRECTORY_REVIEWED:'true',TALAWORKS_WORKER_GROUP_INTAKE_REVIEWED:'true',TALAWORKS_WORKER_DATA_INTAKE_REVIEWED:'true',TALAWORKS_WORKER_DATA_PROCESSING_REVIEWED:'true'},full={...data,TALAWORKS_WORKER_ATTACHMENT_PLANNING_REVIEWED:'true'};
+ const id='10000000-0000-4000-8000-000000000001',root='/api/v1/organizations/'+id+'/group-directory/'+id,plan=root+'/attachment-plan',publish=root+'/publish-attachment-rules',sub='/api/v1/data-submissions/'+id;
+ const headers={origin:frontend,'cf-connecting-ip':ip,authorization:'Bearer fixture.token.value'};
+ const make=(path:string,method='GET')=>request(path,{method,headers:{...headers,...(method==='POST'?{'content-type':'application/json'}:{})},...(method==='POST'?{body:'{}'}:{})});
+ for(const env of [data,pub,{...full,TALAWORKS_WORKER_DATA_PROCESSING_REVIEWED:'false'}])assert.equal((await dispatchDirectApi(make(plan),env,frontend,f.dispatch)).status,503);
+ for(const path of [sub+'/attachments',sub+'/attachment-reservations',sub+'/attachment-reservations/'+id+'/transfer',sub+'/approval-outputs',root+'/file-intake-control'])assert.equal((await dispatchDirectApi(make(path,'POST'),full,frontend,f.dispatch)).status,503);
+ assert.equal((await dispatchDirectApi(make(publish),full,frontend,f.dispatch)).status,405);
+ assert.equal((await dispatchDirectApi(make(plan+'?q=1'),full,frontend,f.dispatch)).status,400);
+ assert.equal((await dispatchDirectApi(request(plan,{method:'OPTIONS',headers:{origin:frontend,'access-control-request-method':'POST','access-control-request-headers':'authorization,content-type'}}),full,frontend,f.dispatch)).status,204);
+ assert.equal(f.calls.length,0);
+ for(const [path,method] of [[plan,'GET'],[plan,'POST'],[publish,'POST']])assert.equal((await dispatchDirectApi(make(path,method),full,frontend,f.dispatch)).status,200);
+ assert.deepEqual(f.keys,Array(3).fill('attachment-plan:'+ip));
+ assert.equal(f.calls.length,3);
+});
