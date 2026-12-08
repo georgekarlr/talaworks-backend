@@ -18,7 +18,7 @@ end $$;
 do $t$
 declare sub uuid:='80000000-0000-4000-8000-000000000001';d uuid:='a0000000-0000-4000-8000-000000000001';r jsonb;c jsonb;rid uuid;
 begin
- r:=tw_identity.reserve_attachment(sub,1,'70000000-0000-4000-8000-000000000001',gen_random_uuid(),100,'application/pdf',repeat('b',64));rid:=(r->>'reservationId')::uuid;
+ r:=tw_identity.service_reserve_attachment(sub,1,'70000000-0000-4000-8000-000000000001',gen_random_uuid(),100,'application/pdf',repeat('b',64));rid:=(r->>'reservationId')::uuid;
  c:=tw_identity.claim_attachment_transfer(rid,1);
  perform tw_identity.record_attachment_stored(rid,(c->>'attemptId')::uuid,(c->>'objectId')::uuid,'fixture-applicant-generation');
  perform tw_identity.commit_verified_attachment(rid,(c->>'attemptId')::uuid,1,(c->>'objectId')::uuid,'fixture-applicant-generation',100,repeat('b',64),'application/pdf');

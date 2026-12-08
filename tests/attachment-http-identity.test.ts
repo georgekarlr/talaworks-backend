@@ -81,3 +81,18 @@ test('signed machine claims allow only exact purpose RPCs and never send credent
  await assert.rejects(cleanup.releasedOutput('target',{}));
  assert.equal(calls.length,0);
 });
+
+test('signed cleanup machine token only permits exact cleanup RPCs',async()=>{
+ const {privateKey,publicKey}=await generateKeyPair('ES256');
+ const jwk={...await exportJWK(publicKey),kid:'fixture',alg:'ES256'},now=Math.floor(Date.now()/1000);
+ const token=await new SignJWT({...claims,role:'tw_attachment_http_cleanup',iat:now,exp:now+240}).setProtectedHeader({alg:'ES256',kid:'fixture'}).sign(privateKey);
+ const calls:string[]=[];
+ const client=createAttachmentMachineClient({reviewed:true,url:'https://example.supabase.co',publishableKey:'sb_publishable_test',purpose:'cleanup',subject},async()=>token,async(input)=>{
+  const path=new URL(String(input)).pathname;
+  if(path==='/auth/v1/.well-known/jwks.json')return Response.json({keys:[jwk]});
+  calls.push(path);return Response.json(true);
+ });
+ for(const op of ['applicantTarget','applicantFinish','outputTarget','outputFinish'] as const)assert.equal(await client.cleanup(op,{}),true);
+ await assert.rejects(client.cleanup('arbitrary' as never,{}));await assert.rejects(client.transfer('reserve',{}));
+ assert.deepEqual(calls,['/rest/v1/rpc/tw_attachment_http_cleanup_applicant_target','/rest/v1/rpc/tw_attachment_http_cleanup_applicant_finish','/rest/v1/rpc/tw_attachment_http_cleanup_output_target','/rest/v1/rpc/tw_attachment_http_cleanup_output_finish']);
+});
