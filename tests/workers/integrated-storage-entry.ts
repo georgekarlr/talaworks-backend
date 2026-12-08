@@ -42,8 +42,9 @@ export default {
     console.log('BRIDGE PROOF start entered','binding',typeof binding?.fetch==='function','aborted',normalized.signal.aborted);
     if(!binding||typeof binding.fetch!=='function'||normalized.signal.aborted)throw Error('fixture correlation unavailable');
     let r:Response;
-    try{r=await binding.fetch(new Request('https://settlement.fixture.invalid/start',{method:'POST',redirect:'error',headers:{'content-type':'application/json'},body:JSON.stringify({lease,path:new URL(normalized.url).pathname,method:normalized.method})}));}
-    catch{console.log('BRIDGE PROOF start transport failed');throw Error('fixture correlation unavailable');}
+    // Keep redirects disabled on the pinned runtime; only 204 is accepted.
+    try{r=await binding.fetch(new Request('https://settlement.fixture.invalid/start',{method:'POST',redirect:'manual',headers:{'content-type':'application/json'},body:JSON.stringify({lease,path:new URL(normalized.url).pathname,method:normalized.method})}));}
+    catch(e){console.log('BRIDGE PROOF start transport failed',e instanceof TypeError?'TypeError':'other');throw Error('fixture correlation unavailable');}
     console.log('BRIDGE PROOF start status',r.status);
     if(r.status!==204||normalized.signal.aborted)throw Error('fixture correlation unavailable');
    }

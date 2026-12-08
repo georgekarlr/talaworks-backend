@@ -60,7 +60,9 @@ export class EdgeAdmissionFixture extends DurableObject<Env>{
    // infer settlement from bridge success or from this Worker clock.
    const binding=this.env.SETTLEMENT as {fetch:(r:Request)=>Promise<Response>}|undefined;
    if(!binding||typeof binding.fetch!=='function')throw Error('fixture settlement binding unavailable');
-   const r=await binding.fetch(new Request('https://settlement.fixture.invalid/verify',{method:'POST',redirect:'error',headers:{'content-type':'application/json'},body:JSON.stringify({command:c,lease:l})}));
+   // The pinned July 2026 runtime supports manual, not redirect:error.
+   // The exact status check below rejects every redirect without following it.
+   const r=await binding.fetch(new Request('https://settlement.fixture.invalid/verify',{method:'POST',redirect:'manual',headers:{'content-type':'application/json'},body:JSON.stringify({command:c,lease:l})}));
    console.log('BRIDGE PROOF verifier status',r.status);
    return r.status===200&&(await r.json() as {verified?:boolean}).verified===true;
   });
