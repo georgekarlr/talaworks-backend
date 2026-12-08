@@ -418,3 +418,73 @@ try{
  }
  console.log('SYNTHETIC B2 PROVIDER COMPATIBILITY: 7 checks passed');
  }
+
+// Hosted machine identity: actual workerd fetch + WebCrypto verification,
+// synthetic signing keys and provider replies. No real Auth requests.
+{
+ const {generateKeyPair,exportJWK,SignJWT}=await import('jose');
+ const {privateKey,publicKey}=await generateKeyPair('ES256');
+ const key={...await exportJWK(publicKey),kid:'fixture',alg:'ES256'};
+ const other=await generateKeyPair('ES256');
+ const url='https://example.supabase.co',issuer=url+'/auth/v1';
+ const session='22222222-2222-4222-8222-222222222222';
+ const cases=[
+  {mode:'valid',purpose:'transfer',ready:true,dispatches:2},
+  {mode:'valid',purpose:'cleanup',ready:true,dispatches:2},
+  ...['disabled','redirect','rate-limit','oversize','wrong-user','wrong-role','wrong-subject','wrong-issuer','long-expiry','anonymous','bad-signature','jwks-redirect','rpc-denied','rpc-redirect'].map(mode=>({mode,purpose:'transfer',ready:false,dispatches:1}))
+ ];
+ for(const {mode,purpose,ready,dispatches} of cases){
+  const subject=purpose==='transfer'?'11111111-1111-4111-8111-111111111111':'33333333-3333-4333-8333-333333333333';
+  const config={reviewed:true,issuanceReviewed:mode!=='disabled',url,publishableKey:'sb_publishable_fixture',purpose,subject,email:purpose+'@example.invalid',password:'x'.repeat(40)};
+  const expectedRole='tw_attachment_http_'+purpose;
+  const calls=[];let tokenCount=0;const tokens=new Set();
+  const runtime=new Miniflare({
+   modules:true,modulesRoot:process.env.WORKERS_TEST_DIR,scriptPath:resolve(process.env.WORKERS_TEST_DIR,'machine-identity-test.mjs'),compatibilityDate:'2026-07-30',compatibilityFlags:['nodejs_compat','enable_nodejs_http_server_modules'],cf:false,host:'127.0.0.1',
+   bindings:{MACHINE_FIXTURE_CONFIG:JSON.stringify(config)},
+   outboundService:async req=>{
+    const u=new URL(req.url);assert.equal(u.origin,url,mode);calls.push(u.pathname+u.search);
+    if(u.pathname==='/auth/v1/token'){
+     assert.equal(u.search,'?grant_type=password');assert.equal(req.method,'POST');
+     assert.equal(req.headers.get('apikey'),config.publishableKey);assert.equal(req.headers.get('authorization'),null);
+     assert.deepEqual(await req.json(),{email:config.email,password:config.password});
+     tokenCount++;
+     if(mode==='redirect')return new Response(null,{status:307,headers:{location:'https://foreign.invalid/'}});
+     if(mode==='rate-limit')return Response.json({error:'synthetic private detail'},{status:429});
+     if(mode==='oversize')return Response.json('x'.repeat(33000));
+     const now=Math.floor(Date.now()/1000);
+     const token=await new SignJWT({iss:mode==='wrong-issuer'?'https://other.supabase.co/auth/v1':issuer,aud:'authenticated',sub:mode==='wrong-subject'?session:subject,role:mode==='wrong-role'?'authenticated':expectedRole,session_id:session,is_anonymous:mode==='anonymous',iat:now,exp:now+(mode==='long-expiry'?301:240),jti:'fixture-'+tokenCount}).setProtectedHeader({alg:'ES256',kid:'fixture'}).sign(mode==='bad-signature'?other.privateKey:privateKey);
+     tokens.add(token);
+     return Response.json({access_token:token,refresh_token:'fixture-refresh-'+tokenCount,token_type:'bearer',user:{id:mode==='wrong-user'?session:subject}});
+    }
+    if(u.pathname==='/auth/v1/.well-known/jwks.json'){
+     assert.equal(req.method,'GET');assert.equal(req.headers.get('authorization'),null);assert.equal(req.headers.get('apikey'),null);
+     if(mode==='jwks-redirect')return new Response(null,{status:307,headers:{location:'https://foreign.invalid/'}});
+     return Response.json({keys:[key]});
+    }
+    assert.equal(u.pathname,'/rest/v1/rpc/'+expectedRole+'_probe');assert.equal(req.method,'POST');
+    assert.equal(req.headers.get('apikey'),config.publishableKey);
+    assert.ok(tokens.has((req.headers.get('authorization')??'').replace(/^Bearer /,'')));
+    assert.deepEqual(await req.json(),{});
+    if(mode==='rpc-denied')return Response.json({code:'42501'},{status:403});
+    if(mode==='rpc-redirect')return new Response(null,{status:307,headers:{location:'https://foreign.invalid/'}});
+    return Response.json(true);
+   }
+  });
+  try{
+   for(let i=0;i<dispatches;i++){
+    const response=await runtime.dispatchFetch('https://ci.invalid/');
+    assert.equal(response.status,200,mode);assert.equal(response.headers.get('cache-control'),'no-store');
+    assert.deepEqual(await response.json(),{ready},mode);
+   }
+   const tokenPath='/auth/v1/token?grant_type=password',jwksPath='/auth/v1/.well-known/jwks.json',rpcPath='/rest/v1/rpc/'+expectedRole+'_probe';
+   const count=path=>calls.filter(x=>x===path).length;
+   assert.equal(count(tokenPath),mode==='disabled'?0:dispatches,mode);
+   const beforeVerify=['disabled','redirect','rate-limit','oversize','wrong-user'].includes(mode);
+   const reachesRpc=mode==='valid'||mode==='rpc-denied'||mode==='rpc-redirect';
+   assert.equal(count(jwksPath),beforeVerify?0:reachesRpc?3*dispatches:dispatches,mode);
+   assert.equal(count(rpcPath),reachesRpc?2*dispatches:0,mode);
+   assert.equal(calls.length,count(tokenPath)+count(jwksPath)+count(rpcPath),mode);
+  }finally{await runtime.dispose();}
+ }
+ console.log('SYNTHETIC HOSTED MACHINE IDENTITY: 16 cases passed');
+}

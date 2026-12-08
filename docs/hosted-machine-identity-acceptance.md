@@ -1,0 +1,43 @@
+# Hosted machine identity acceptance record — review candidate
+
+Status: **NOT ACCEPTED / activation prohibited**. This is an operator/developer acceptance document, not a user manual or provisioning script. The disposable SQL fixtures cannot be applied to the hosted database.
+
+## Goals and decision
+
+Retain the existing project and ordinary user Auth. Use independent transfer and cleanup machine subjects, narrow fixed RPC roles, short provider-signed JWTs, live registry/session authorization, and server-only credentials. Do not use a service-role/secret API key or shared JWT signing secret as a substitute. The existing restricted TLS implementation remains unchanged. No new environment or new user-facing design.
+
+## Architecture
+
+```mermaid
+flowchart TD
+  A[Existing application API] --> B[Request-scoped machine client]
+  B --> C[Supabase Auth token issuance]
+  C --> D[Verify pinned claims and JWKS]
+  D --> E[Fixed RPC for selected purpose]
+  E --> F[Live machine registry and session guard]
+  F --> G[Canonical D2 domain]
+  B --> H[Existing private B2 coordinator]
+```
+
+## Acceptance sequence
+
+| Stage | Required evidence | State |
+| --- | --- | --- |
+| 1. Read-only inventory | Existing hook configuration, JWT signing algorithm and public JWKS, Auth rate limits, session policy, project API exposed schemas, existing role/ACL inventory. Record only non-secret metadata. | Open |
+| 2. Review production-specific migration | Review actual role/owner/RLS compatibility; preserve existing hook and ordinary token behavior, default deny all new roles, independent cleanup gates, no private schema exposed. Produce rollback and exact privileges review; security advisors before activation. | Open |
+| 3. Issuance capability | Operator-approved isolated machine subjects, no application principal, verify actual hosted password and refresh responses issue exact custom role and <=300s JWT without changing global expiry; confirm ES256/RS256 JWKS and current session. No browser exposure or privileged fallback. | Open |
+| 4. HTTP role and denial proof | Verify PostgREST role switching with actual tokens, both purpose probes, wrong-purpose and ordinary-user denial, disabled registry and revoked session denial, unknown RPC denial; prove no direct table access. | Open |
+| 5. Ordinary Auth parity | Compare normal sign-in/refresh/sign-out/registration behavior and claims before/after any reviewed hook change. Existing hook composition must be reviewed rather than overwritten. | Open |
+| 6. Token lifecycle and load | Measure bootstrap rate, session accumulation, concurrent refresh, token/JWKS errors, provider rate limiting, cold starts, revocation and session cleanup. Select a bounded issuance strategy before live traffic. Request-scoped password bootstrap is a testable baseline, not a production-scale decision. No global rate limit relaxation to make tests pass. | Open |
+| 7. Deployment and secrets | Explicit operator approval, secure secret bindings for distinct machine credentials, no token/password logs or build artifacts, review gates false, no public routes. | Open |
+| 8. Consolidated acceptance | Actual hosted machine evidence, restricted routes, private B2 end-to-end integrity, cleanup/recovery and rollback, ordinary application parity; enable only after approval. | Open |
+
+## General and specific logic
+
+Before: injected token provider and disposable hook tests, with Node verification. After 12B: a CI-only workerd harness exercises real fetch and WebCrypto using signed synthetic tokens, both roles and request-scoped single flight. Production entrypoint and artifact remain unchanged. Actual hosted issuance is still unknown. Worker I/O must not be shared across request invocations; refresh credentials rotate and uncertain responses cannot be retried with the old credential. No provider API mutation or user data used in CI.
+
+## Failure and rollback controls
+
+If signing profile, custom roles, expiry, ordinary user behavior or rate/session controls cannot meet the contract, stop activation and retain the restricted SQL path or keep attachment functionality disabled pending an explicit architecture decision. Do not weaken the registry checks or grant broader privileges. For any approved hosted trial, disable machine registry and feature gates first when rolling back; revoke dedicated sessions and credentials, restore the reviewed prior Auth hook/settings, confirm ordinary Auth parity and preserve pending cleanup/accounting evidence. No real credentials or session identifiers in this record.
+
+References: [Custom access-token hooks](https://supabase.com/docs/guides/auth/auth-hooks/custom-access-token-hook), [User sessions](https://supabase.com/docs/guides/auth/sessions), [JWT signing keys](https://supabase.com/docs/guides/auth/signing-keys), [Worker request context errors](https://developers.cloudflare.com/workers/observability/errors/).
