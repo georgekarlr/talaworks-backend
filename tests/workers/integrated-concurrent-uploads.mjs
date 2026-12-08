@@ -4,13 +4,14 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {generateKeyPair,exportJWK,SignJWT} from 'jose';
 import {resolve} from 'node:path';
+import {request as httpRequest} from 'node:http';
 import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {createRequire} from 'node:module';
 import {startWorkerdSample} from './workerd-process-sample.mjs';
 const require=createRequire(process.env.WORKERS_TEST_DIR+'/package.json');
 const {Miniflare}=require('miniflare');
-async function exerciseUploads(distributed=false){
+async function exerciseUploads(distributed=false,cancellation=false){
 const uid=n=>'10000000-0000-4000-8000-'+String(n).padStart(12,'0');
 const origin='https://example.supabase.co',subject=uid(1),machineSession=uid(2),destinationId=uid(3),slotId=uid(4),size=distributed?41:10*1024*1024,mime='text/plain';
 const store={destinationId,accountId:'fixture-account',bucketId:'fixture-bucket',prefix:'review/',keyId:'fixture-transfer-key',applicationKey:'synthetic-transfer-secret-123'};
@@ -26,6 +27,7 @@ const fixtures=Array.from({length:3},(_,n)=>{
 for(const f of fixtures){f.name=store.prefix+destinationId+'/'+f.objectId;f.receipt={attachmentId:f.attachmentId,submissionId:f.submissionId,slotId,revision:2,bytes:size,mime};}
 const tokens=new Set();let issued=0,held=0,release,hold=new Promise(r=>{release=r;});
 const events=[],correlations=new Map(),proofChecks=[];
+let disconnected=false;
 const expectedEvents=['tw_attachment_http_reserve','tw_attachment_http_claim','provider_upload','tw_attachment_http_record_stored','provider_readback','tw_attachment_http_commit_verified'];
 const transferPath=f=>'/api/v1/data-submissions/'+f.submissionId+'/attachment-reservations/'+f.reservationId+'/transfer';
 const validLease=l=>l&&Object.keys(l).sort().join(',')==='expiresAt,fence,kind,leaseId,phase,principalId,sessionId'&&l.kind==='write'&&l.phase==='active'&&Number.isSafeInteger(l.fence)&&l.fence>0&&l.expiresAt===300100&&/^[0-9a-f-]{36}$/.test(l.leaseId);
@@ -47,7 +49,9 @@ const proofService=async req=>{
   const {phase,expiresAt,...ref}=l;assert.deepEqual(a.command,{type:'settled',...ref});
   // Independent mock provider and RPC records, NOT the HTTP app response.
   assert.deepEqual(f.events,expectedEvents);assert.ok(f.stored&&f.recorded&&f.committed&&!f.providerActive);
-  const verified=f!==fixtures[2];c.verified=verified;proofChecks.push({f,verified});
+  // A disconnected fixture client provides no trusted termination proof.
+  // Even a complete synthetic commit must not be mistaken for such proof.
+  const verified=f!==fixtures[2]&&!(cancellation&&disconnected&&f===fixtures[0]);c.verified=verified;proofChecks.push({f,verified});
   return Response.json({verified});
  }catch(e){console.error('BRIDGE PROOF mock assertion failed',e);return Response.json({verified:false},{status:503});}
 };
@@ -104,8 +108,8 @@ const app={...common,scriptPath:resolve(process.env.WORKERS_TEST_DIR,'integrated
 const dir=distributed?mkdtempSync(resolve(tmpdir(),'tw-bridge-admission-')):undefined;
 const classes={ADMISSION:{className:'EdgeAdmissionFixture',useSQLite:true},JOURNAL:{className:'EdgeJournalFixture',useSQLite:true},EVIDENCE:{className:'EdgeEvidenceFixture',useSQLite:true}};
 const runtime=distributed?new Miniflare({cf:false,host:'127.0.0.1',durableObjectsPersist:dir,workers:[
- {...common,name:'authority',scriptPath:resolve(process.env.WORKERS_TEST_DIR,'storage-admission-do-test.mjs'),bindings:{FIXTURE_ROLE:'authority',FIXTURE_PROVIDER_SETTLEMENT:'true'},durableObjects:classes,serviceBindings:{EDGE_A:'bridge-a',EDGE_B:'bridge-b',SETTLEMENT:proofService}},
- ...['bridge-a','bridge-b'].map((name,i)=>({...app,name,bindings:{...app.bindings,FIXTURE_PROVIDER_SETTLEMENT:'true'},durableObjects:{ADMISSION:{...classes.ADMISSION,scriptName:'authority'}},serviceBindings:{SETTLEMENT:proofService},ratelimits:{TALAWORKS_STORAGE_RATE_LIMITER:{namespace_id:String(12380+i),simple:{limit:50,period:60}}}}))
+ {...common,name:'authority',scriptPath:resolve(process.env.WORKERS_TEST_DIR,'storage-admission-do-test.mjs'),bindings:{FIXTURE_ROLE:'authority',FIXTURE_PROVIDER_SETTLEMENT:'true',...(cancellation?{FIXTURE_LOOPBACK_CANCEL:'true'}:{})},durableObjects:classes,serviceBindings:{EDGE_A:'bridge-a',EDGE_B:'bridge-b',SETTLEMENT:proofService}},
+ ...['bridge-a','bridge-b'].map((name,i)=>({...app,name,bindings:{...app.bindings,FIXTURE_PROVIDER_SETTLEMENT:'true',...(cancellation?{FIXTURE_LOOPBACK_CANCEL:'true'}:{})},durableObjects:{ADMISSION:{...classes.ADMISSION,scriptName:'authority'}},serviceBindings:{SETTLEMENT:proofService},ratelimits:{TALAWORKS_STORAGE_RATE_LIMITER:{namespace_id:String(12380+i),simple:{limit:50,period:60}}}}))
 ]}):new Miniflare({...app,cf:false,host:'127.0.0.1'});
 const route=f=>'https://talaworks-api.ceintelly.com/api/v1/data-submissions/'+f.submissionId+'/attachment-reservations';
 const post=(f,url,headers,body,edge='a')=>runtime.dispatchFetch(url,{method:'POST',headers:{authorization:'Bearer '+f.token,origin:'https://app.example.test','cf-connecting-ip':'192.0.2.1',...(distributed?{'x-fixture-edge':edge}:{}),...headers},body});
@@ -119,6 +123,59 @@ let stopSample=()=>{};
 try{
  if(distributed)assert.deepEqual(await control('provision'),{ok:true});
  for(const f of fixtures){const r=await post(f,route(f),{'content-type':'application/json'},JSON.stringify({expectedRevision:1,slotId,idempotencyKey:f.key,bytes:size,mime,sha256:f.sha256}));assert.equal(r.status,201,await r.clone().text());assert.equal((await r.json()).reservationId,f.reservationId);}
+ if(cancellation){
+  const f=fixtures[0],url=await runtime.ready;
+  assert.equal(url.protocol,'http:');assert.equal(url.hostname,'127.0.0.1');
+  // Use a real loopback socket, not merely a fabricated AbortSignal.
+  let clientError,receivedResponse=false;
+  const client=httpRequest(new URL('/__fixture_cancel'+transferPath(f),url),{method:'POST',agent:false,headers:{'x-fixture-edge':'a',authorization:'Bearer '+f.token,origin:'https://app.example.test','cf-connecting-ip':'192.0.2.1','content-type':'application/octet-stream','content-length':String(size),'x-talaworks-draft-revision':'1'}},r=>{receivedResponse=true;r.resume();});
+  client.on('error',e=>{clientError=e;});
+  const closed=new Promise(r=>client.once('close',r));
+  client.setTimeout(12000,()=>client.destroy(Error('fixture socket timeout')));
+  client.end(f.bytes);
+  try{
+   const until=Date.now()+8000;
+   while(held<1&&!clientError&&!receivedResponse&&Date.now()<until)await new Promise(r=>setTimeout(r,10));
+   assert.equal(held,1,'socket upload must reach held provider before disconnect');
+   assert.ok(f.providerActive&&!f.stored);assert.equal(correlations.size,1);
+   assert.deepEqual(await control('inspect'),{storage:1,cleanup:0,quarantined:0});
+   assert.equal(receivedResponse,false);assert.equal(clientError,undefined);
+   disconnected=true;
+   client.destroy(Error('fixture client disconnected'));
+   await closed;
+   assert.equal(clientError?.message,'fixture client disconnected');assert.equal(receivedResponse,false);
+   assert.ok(f.providerActive&&!f.stored,'mock provider still executing after client socket closes');
+   const before=events.length;
+   for(const other of [f,fixtures[1]]){
+    const r=await upload(other,'b');assert.equal(r.status,429,await r.clone().text());assert.deepEqual(await r.json(),{error:'TRY_AGAIN_LATER'});
+   }
+   assert.equal(events.slice(before).some(op=>op.startsWith('tw_attachment_http_')||op.startsWith('b2_')||op==='token'),false);
+   assert.equal(correlations.size,1);assert.equal(proofChecks.length,0);
+   const state=await control('inspect');assert.equal(state.storage,1);assert.equal(state.cleanup,0);
+   // Release the synthetic provider's hold only after observing the denial.
+   release();hold=null;
+   const stop=Date.now()+8000;
+   while(f.providerActive&&Date.now()<stop)await new Promise(r=>setTimeout(r,10));
+   assert.equal(f.providerActive,false);
+   // If workerd canceled the entire invocation, the active lease can remain
+   // held. If it continued, the verifier must deny any settlement attempt.
+   // Neither outcome authorizes capacity release. Observe both without
+   // claiming a particular signal or remote cancellation mechanism.
+   let retained;
+   for(let i=0;i<5;i++){
+    await new Promise(r=>setTimeout(r,50));
+    retained=await control('inspect');assert.equal(retained.storage,1);assert.equal(retained.cleanup,0);
+   }
+   assert.ok(proofChecks.every(x=>x.f===f&&x.verified===false));
+   const after=events.length;
+   const blocked=await upload(fixtures[1],'b');assert.equal(blocked.status,429,await blocked.clone().text());assert.deepEqual(await blocked.json(),{error:'TRY_AGAIN_LATER'});
+   assert.equal(events.slice(after).some(op=>op.startsWith('tw_attachment_http_')||op.startsWith('b2_')||op==='token'),false);
+   assert.equal(correlations.size,1);assert.equal(fixtures[1].claimed,false);
+   assert.equal((await control('journal')).pending,false);
+   console.log('PREPARED ADMISSION LOOPBACK DISCONNECT: '+JSON.stringify({socketClosed:true,receivedResponse,retained,providerCompleted:f.stored,canonicalCommit:f.committed,proofAttempts:proofChecks.length,events:f.events}));
+  }finally{client.destroy();await closed;release();hold=null;}
+  return;
+ }
  if(distributed){
   let early;const pending=upload(fixtures[0]).then(r=>{early=r.status;return r;});
   void pending.catch(()=>{});
@@ -174,4 +231,5 @@ try{
 }
 await exerciseUploads();
 await exerciseUploads(true);
+await exerciseUploads(true,true);
 

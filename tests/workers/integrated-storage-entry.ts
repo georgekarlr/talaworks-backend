@@ -48,12 +48,15 @@ export default {
     console.log('BRIDGE PROOF start status',r.status);
     if(r.status!==204||normalized.signal.aborted)throw Error('fixture correlation unavailable');
    }
+   const diagnostic=(bindings as Record<string,unknown>).FIXTURE_LOOPBACK_CANCEL==='true'&&!!lease;
+   const observedAbort=()=>console.log('BRIDGE CANCEL normalized signal aborted');
+   if(diagnostic)normalized.signal.addEventListener('abort',observedAbort,{once:true});
    const revoke=admission.issue(normalized,actor);
    try{
     const response=await handler.fetch(normalized,bindings,ctx);
     if(distributed&&lease)console.log('BRIDGE PROOF application status',response.status);
     return response;
-   }finally{revoke();}
+   }finally{if(diagnostic){normalized.signal.removeEventListener('abort',observedAbort);console.log('BRIDGE CANCEL handler finally','aborted',normalized.signal.aborted);}revoke();}
   }));
  }
 };

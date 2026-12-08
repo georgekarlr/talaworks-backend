@@ -160,11 +160,20 @@ export default{
    if(env.FIXTURE_ROLE==='authority'){
     // CI-only ingress selects a named edge using fixed private service
     // bindings. Strip fixture routing metadata before the exact edge policy.
-    if(u.origin==='https://talaworks-api.ceintelly.com'){
+    // Separate loopback transport diagnostic. The fixed opt-in CI binding
+    // allows a real local HTTP client to disconnect; the production origin
+    // is reconstructed only here, never in the candidate or live policy.
+    const loopback=env.FIXTURE_LOOPBACK_CANCEL==='true'&&u.protocol==='http:'&&u.hostname==='127.0.0.1'&&request.method==='POST'&&!u.search&&u.pathname.startsWith('/__fixture_cancel/api/v1/data-submissions/')&&u.pathname.endsWith('/transfer');
+    if(u.origin==='https://talaworks-api.ceintelly.com'||loopback){
      const target=request.headers.get('x-fixture-edge');
      const binding=target==='a'?env.EDGE_A:target==='b'?env.EDGE_B:undefined;
      if(!binding)return unavailable();
      const headers=new Headers(request.headers);headers.delete('x-fixture-edge');
+     if(loopback){
+      const canonical='https://talaworks-api.ceintelly.com'+u.pathname.slice('/__fixture_cancel'.length);
+      const forwarded=new Request(canonical,request);
+      return binding.fetch(new Request(forwarded,{headers}));
+     }
      return binding.fetch(new Request(request,{headers}));
     }
     if(u.origin!=='https://ci.invalid'||u.pathname!=='/fixture'||request.method!=='POST')return unavailable();
