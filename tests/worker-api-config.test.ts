@@ -36,3 +36,14 @@ test('C3 runtime flags require reviewed organization, directory and intake in or
  assert.equal(readWorkerApiConfig(dir)?.groupIntakeSettingsEnabled,false);
  assert.equal(readWorkerApiConfig({...dir,...group})?.groupIntakeSettingsEnabled,true);
 });
+
+test('D1 review dependencies match runtime configuration and default off',()=>{
+ const c3={...fixture,TALAWORKS_WORKER_ORGANIZATION_REVIEWED:'true',TALAWORKS_WORKER_GROUP_DIRECTORY_REVIEWED:'true',TALAWORKS_WORKER_GROUP_INTAKE_REVIEWED:'true'};
+ const processing={TALAWORKS_WORKER_DATA_PROCESSING_REVIEWED:'true'},data={TALAWORKS_WORKER_DATA_INTAKE_REVIEWED:'true'};
+ assert.equal(readWorkerApiConfig({...fixture,...data,...processing})?.dataIntakeEnabled,false);
+ assert.equal(readWorkerApiConfig({...c3,...processing})?.dataProcessingEnabled,false);
+ assert.equal(readWorkerApiConfig({...c3,...data})?.dataIntakeEnabled,true);
+ assert.equal(readWorkerApiConfig({...c3,...data})?.dataProcessingEnabled,false);
+ assert.equal(readWorkerApiConfig({...c3,...data,...processing})?.dataProcessingEnabled,true);
+ assert.equal(readWorkerApiConfig({...c3,...data,...processing})?.attachmentPlanningEnabled,undefined);
+});
