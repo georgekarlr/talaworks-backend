@@ -13,7 +13,7 @@ import {createHttpReleasedOutputRepository} from './http-released-output-reposit
 import {bindHttpMultipart,createHttpMultipartRepository,createHttpStaffMultipartRepository} from './http-multipart-repository.ts';
 import {createHttpMultipartCommit,createHttpStaffMultipartCommit} from './http-multipart-commit.ts';
 import {createMultipartOrchestrator} from './multipart-orchestrator.ts';
-import {transferAttachment} from './attachment-transfer.ts';
+import {transferAttachment,transferOwnedAttachment,type OwnedTransferInput} from './attachment-transfer.ts';
 import {readCommittedAttachment} from './attachment-download.ts';
 import type {VerifiedActor,ReserveInput} from './transfer-repository.ts';
 import type {FileLifecycleCall} from './file-lifecycle-repository.ts';
@@ -86,6 +86,7 @@ export function createHttpStorageRuntime(config:HttpStorageRuntimeConfig,http:ty
    fileLifecycle:(call:FileLifecycleCall)=>run(()=>lifecycle(bound,call)),
    reserve:(submissionId:string,input:ReserveInput)=>run(()=>applicant(submissionId).reserve(input)),
    transfer:(submissionId:string,input:TransferInput,signal:AbortSignal)=>run(()=>transferAttachment(input,applicant(submissionId),resolve,signal)),
+   transferOwned:(submissionId:string,input:OwnedTransferInput,signal:AbortSignal)=>run(()=>transferOwnedAttachment(input,applicant(submissionId),resolve,signal)),
    download:(submissionId:string,attachmentId:string,signal:AbortSignal)=>run(()=>{const repo=applicant(submissionId);return readCommittedAttachment(()=>repo.downloadTarget(attachmentId),resolve,signal);}),
    ...(capabilities.staffOutputPages?{
     staffOutputPage:(request:StaffPageRequest)=>run(()=>staff().page(request)),
@@ -93,7 +94,8 @@ export function createHttpStorageRuntime(config:HttpStorageRuntimeConfig,http:ty
    }:{}),
    ...(capabilities.staffOutputTransfers?{
     reserveOutput:(submissionId:string,draftId:string,input:ReserveInput)=>run(()=>output(submissionId,draftId).reserve(input)),
-    transferOutput:(submissionId:string,draftId:string,input:TransferInput,signal:AbortSignal)=>run(()=>transferAttachment(input,output(submissionId,draftId),resolve,signal))
+    transferOutput:(submissionId:string,draftId:string,input:TransferInput,signal:AbortSignal)=>run(()=>transferAttachment(input,output(submissionId,draftId),resolve,signal)),
+    transferOwnedOutput:(submissionId:string,draftId:string,input:OwnedTransferInput,signal:AbortSignal)=>run(()=>transferOwnedAttachment(input,output(submissionId,draftId),resolve,signal))
    }:{}),
    ...(capabilities.releasedOutputPages?{outputPage:(submissionId:string,after:string|null,limit:number)=>run(()=>released(submissionId).page(after,limit))}:{}),
    ...(capabilities.approvalOutputDownloads?{outputDownload:(submissionId:string,attachmentId:string,signal:AbortSignal)=>run(()=>released(submissionId).read(attachmentId,resolve,signal))}:{}),

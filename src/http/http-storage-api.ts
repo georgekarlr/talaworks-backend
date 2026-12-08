@@ -5,6 +5,7 @@ import type {createHttpStorageRuntime} from '../storage/http-storage-runtime.ts'
 import type {VerifiedActor} from '../storage/transfer-repository.ts';
 import type {OnlineConfig} from './gateway.ts';
 import {ApiError} from './gateway.ts';
+import {createTransferBodyCollector} from '../storage/attachment-transfer.ts';
 import {transferHeaders,type AttachmentService} from './attachment-service.ts';
 import type {MultipartServiceFactory} from './multipart.ts';
 type Runtime=NonNullable<ReturnType<typeof createHttpStorageRuntime>>;
@@ -39,15 +40,15 @@ export function composeHttpStorageApi(config:OnlineConfig,runtime:Runtime){
    const closed=()=>{if(!res.writableFinished)controller.abort();};
    res.once('close',closed);
    try{
-    const bytes=Buffer.alloc(length);let offset=0;
+    const collector=createTransferBodyCollector(length);let offset=0;
     for await(const chunk of req){
-     const b=Buffer.isBuffer(chunk)?chunk:Buffer.from(chunk);
+     const b=chunk instanceof Uint8Array?chunk:Buffer.from(chunk);
      if(controller.signal.aborted||b.length>length-offset){req.destroy();throw new ApiError(413,'REQUEST_TOO_LARGE');}
-     bytes.set(b,offset);offset+=b.length;
+     collector.append(b);offset+=b.length;
     }
     if(offset!==length||!req.complete||controller.signal.aborted||res.destroyed)throw new ApiError(400,'INVALID_REQUEST');
-    const input={reservationId,expectedRevision:revision,bytes};
-    return draftId===undefined?await scope.transfer(submissionId,input,controller.signal):await scope.transferOutput!(submissionId,draftId,input,controller.signal);
+    const input={reservationId,expectedRevision:revision,body:collector.seal()};
+    return draftId===undefined?await scope.transferOwned(submissionId,input,controller.signal):await scope.transferOwnedOutput!(submissionId,draftId,input,controller.signal);
    }catch(e){if(e instanceof ApiError)throw e;throw new ApiError(409,'ATTACHMENT_TRANSFER_UNCONFIRMED');}
    finally{clearTimeout(timer);res.off('close',closed);}
   });
