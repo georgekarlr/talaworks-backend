@@ -5,9 +5,12 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {generateKeyPair,exportJWK,SignJWT} from 'jose';
 import {resolve} from 'node:path';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
 import {createRequire} from 'node:module';
 import {startWorkerdSample} from './workerd-process-sample.mjs';
 const require=createRequire(process.env.WORKERS_TEST_DIR+'/package.json'),{Miniflare}=require('miniflare');
+async function exerciseMultipart(distributed=false){
 const uid=n=>'10000000-0000-4000-8000-'+String(n).padStart(12,'0');
 const origin='https://example.supabase.co',subject=uid(1),machineSession=uid(2),destinationId=uid(3),slotId=uid(4),size=10*1024*1024,partBytes=8*1024*1024,mime='text/plain';
 const store={destinationId,accountId:'fixture-account',bucketId:'fixture-bucket',prefix:'review/',keyId:'fixture-transfer-key',applicationKey:'synthetic-transfer-secret-123'};
@@ -31,6 +34,47 @@ const file=(f,action)=>({accountId:store.accountId,bucketId:store.bucketId,fileN
 const find=(key,value)=>{const f=fixtures.find(x=>x[key]===value);assert.ok(f,'synthetic scope');return f;};
 let issuance=0,release,held=0,hold=new Promise(r=>{release=r;});
 const tokens=new Set(),events=[],rpc='tw_attachment_http_multipart_';
+const correlations=new Map(),classifications=[],settlements=[];
+const pathFor=f=>'/api/v1/data-submissions/'+f.submissionId+'/attachment-reservations/'+f.reservationId+'/multipart';
+const snapshot=f=>({started:f.started,state:f.state,provider:f.provider,confirmed:f.confirmed,pending:f.pending,parts:[...f.parts.keys()],finished:f.finished,committed:f.committed});
+const noProvider=c=>!events.slice(c.eventOffset).some(op=>op.startsWith('b2_')||op==='fixture');
+const delta=c=>c.f.events.slice(c.offset);
+const noEffect=c=>c.action==='part'&&!c.f.providerActive&&JSON.stringify(snapshot(c.f))===JSON.stringify(c.before)&&JSON.stringify(delta(c))===JSON.stringify(['work:status'])&&noProvider(c);
+const proofService=async req=>{
+ try{
+  const u=new URL(req.url);assert.equal(u.origin,'https://settlement.fixture.invalid');assert.equal(req.method,'POST');assert.equal(req.headers.get('authorization'),null);
+  const a=await req.json(),l=a.lease;
+  assert.ok(l);assert.equal(Object.keys(l).sort().join(','),'expiresAt,fence,kind,leaseId,phase,principalId,sessionId');assert.equal(l.phase,'active');assert.ok(Number.isSafeInteger(l.fence)&&l.fence>0);assert.equal(l.expiresAt,300100);
+  const f=find('principal',l.principalId);assert.equal(l.sessionId,f.actorSession);
+  if(u.pathname==='/start'){
+   assert.equal(a.method,'POST');assert.ok(!correlations.has(l.leaseId));
+   const action=a.path===pathFor(f)?'begin':a.path===pathFor(f)+'/'+f.sessionId+'/status'?'status':a.path===pathFor(f)+'/'+f.sessionId+'/part'?'part':null;
+   assert.ok(action);assert.equal(l.kind,action==='status'?'read':'write');
+   correlations.set(l.leaseId,{f,lease:l,action,scope:{path:a.path,method:a.method},before:snapshot(f),offset:f.events.length,eventOffset:events.length,classified:false,settled:false});
+   return new Response(null,{status:204});
+  }
+  const c=correlations.get(l.leaseId);assert.ok(c);assert.deepEqual(c.lease,l);assert.equal(c.f,f);assert.equal(c.settled,false);
+  if(u.pathname==='/classify'){
+   assert.deepEqual(a.scope,c.scope);assert.deepEqual(a.outcome,{status:400,error:'INVALID_REQUEST'});
+   assert.equal(c.classified,false);const verified=noEffect(c);
+   c.classified=verified;classifications.push({f,verified});return Response.json({verified});
+  }
+  assert.equal(u.pathname,'/verify');
+  const {phase,expiresAt,...ref}=l;assert.deepEqual(a.command,{type:'settled',...ref});
+  assert.equal(!!f.providerActive,false);
+  if(c.action==='begin'){
+   assert.deepEqual(delta(c),['begin','record:start']);assert.ok(!c.before.started&&f.started&&f.provider==='start'&&f.state==='uploading'&&f.confirmed===0&&f.pending===null&&f.parts.size===0);
+  }else if(c.action==='status'){
+   assert.deepEqual(delta(c),['work:status']);assert.deepEqual(snapshot(f),c.before);assert.ok(noProvider(c));
+  }else if(c.classified){
+   assert.ok(noEffect(c));
+  }else{
+   assert.deepEqual(delta(c),['work:status','work:status','work:part','provider-part:1','record:part']);
+   assert.equal(c.before.confirmed,0);assert.equal(f.confirmed,1);assert.equal(f.pending,null);assert.ok(f.parts.has(1));
+  }
+  c.settled=true;settlements.push({f,action:c.action,classified:c.classified});return Response.json({verified:true});
+ }catch(e){console.error('MULTIPART PROOF fixture assertion failed',e);return Response.json({verified:false},{status:503});}
+};
 const outboundService=async req=>{
  const u=new URL(req.url),op=u.pathname.split('/').at(-1),auth=req.headers.get('authorization');events.push(op);
  if(u.origin===origin){
@@ -85,7 +129,9 @@ const outboundService=async req=>{
   const i=f.intents[Number(req.headers.get('x-bz-part-number'))-1],body=Buffer.from(await req.arrayBuffer());
   assert.equal(f.pending,i.partNumber);assert.equal(f.provider,'start');assert.equal(f.parts.has(i.partNumber),false);assert.equal(req.headers.get('x-bz-content-sha1'),i.sha1);assert.equal(body.length,i.bytes);assert.equal(createHash('sha256').update(body).digest('hex'),i.sha256);
   f.events.push('provider-part:'+i.partNumber);
-  if(hold&&i.partNumber===1){held++;await hold;}
+  f.providerActive=true;
+  try{if(hold&&i.partNumber===1){held++;await hold;}}finally{f.providerActive=false;}
+  if(distributed&&f===fixtures[2])return Response.json({error:'synthetic uncertain part outcome'},{status:503});
   const row={fileId:f.providerId,partNumber:i.partNumber,contentLength:i.bytes,contentSha1:i.sha1};f.parts.set(i.partNumber,row);return Response.json(row);
  }
  assert.equal(auth,'transfer-provider-token');
@@ -106,16 +152,68 @@ const outboundService=async req=>{
  }
  assert.equal(op,'b2_get_file_info');assert.equal(f.provider,'upload');return Response.json(file(f,'upload'));
 };
-const runtime=new Miniflare({modules:true,modulesRoot:process.env.WORKERS_TEST_DIR,scriptPath:resolve(process.env.WORKERS_TEST_DIR,'integrated-storage-test.mjs'),compatibilityDate:'2026-07-30',compatibilityFlags:['nodejs_compat','enable_nodejs_http_server_modules'],cf:false,host:'127.0.0.1',outboundService,bindings:{...flags,INTEGRATED_STORAGE_FIXTURE:JSON.stringify(cfg)},ratelimits:{TALAWORKS_STORAGE_RATE_LIMITER:{namespace_id:'12363',simple:{limit:50,period:60}}}});
+const common={modules:true,modulesRoot:process.env.WORKERS_TEST_DIR,compatibilityDate:'2026-07-30',compatibilityFlags:['nodejs_compat','enable_nodejs_http_server_modules'],outboundService};
+const app={...common,scriptPath:resolve(process.env.WORKERS_TEST_DIR,'integrated-storage-test.mjs'),bindings:{...flags,INTEGRATED_STORAGE_FIXTURE:JSON.stringify(cfg)},ratelimits:{TALAWORKS_STORAGE_RATE_LIMITER:{namespace_id:'12363',simple:{limit:50,period:60}}}};
+const dir=distributed?mkdtempSync(resolve(tmpdir(),'tw-multipart-admission-')):undefined;
+const classes={ADMISSION:{className:'EdgeAdmissionFixture',useSQLite:true},JOURNAL:{className:'EdgeJournalFixture',useSQLite:true},EVIDENCE:{className:'EdgeEvidenceFixture',useSQLite:true}};
+const runtime=distributed?new Miniflare({cf:false,host:'127.0.0.1',durableObjectsPersist:dir,workers:[
+ {...common,name:'authority',scriptPath:resolve(process.env.WORKERS_TEST_DIR,'storage-admission-do-test.mjs'),bindings:{FIXTURE_ROLE:'authority',FIXTURE_PROVIDER_SETTLEMENT:'true'},durableObjects:classes,serviceBindings:{EDGE_A:'bridge-a',EDGE_B:'bridge-b',SETTLEMENT:proofService}},
+ ...['bridge-a','bridge-b'].map((name,i)=>({...app,name,bindings:{...app.bindings,FIXTURE_PROVIDER_SETTLEMENT:'true',FIXTURE_ERROR_PARITY:'true'},durableObjects:{ADMISSION:{...classes.ADMISSION,scriptName:'authority'}},serviceBindings:{SETTLEMENT:proofService},ratelimits:{TALAWORKS_STORAGE_RATE_LIMITER:{namespace_id:String(12390+i),simple:{limit:50,period:60}}}}))
+]}):new Miniflare({...app,cf:false,host:'127.0.0.1'});
+async function control(action){
+ const r=await runtime.dispatchFetch('https://ci.invalid/fixture',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({action})});
+ assert.equal(r.status,200,await r.clone().text());return r.json();
+}
 const route=f=>'https://talaworks-api.ceintelly.com/api/v1/data-submissions/'+f.submissionId+'/attachment-reservations/'+f.reservationId+'/multipart';
-const post=(f,suffix='',headers={},body)=>runtime.dispatchFetch(route(f)+suffix,{method:'POST',headers:{authorization:'Bearer '+f.token,origin:'https://app.example.test','cf-connecting-ip':'192.0.2.1','x-talaworks-draft-revision':'3','x-talaworks-case-revision':'3',...headers},...(body===undefined?{}:{body})});
-const upload=(f,n)=>{const i=f.intents[n-1];return post(f,'/'+f.sessionId+'/part',{'content-type':'application/octet-stream','content-length':String(i.bytes),'x-talaworks-part-number':String(n),'x-talaworks-part-offset':String(i.offset)},f.bytes.subarray(i.offset,i.offset+i.bytes));};
+const post=(f,suffix='',headers={},body,edge='a')=>runtime.dispatchFetch(route(f)+suffix,{method:'POST',headers:{...(distributed?{'x-fixture-edge':edge}:{}),authorization:'Bearer '+f.token,origin:'https://app.example.test','cf-connecting-ip':'192.0.2.1','x-talaworks-draft-revision':'3','x-talaworks-case-revision':'3',...headers},...(body===undefined?{}:{body})});
+const upload=(f,n,edge='a')=>{const i=f.intents[n-1];return post(f,'/'+f.sessionId+'/part',{'content-type':'application/octet-stream','content-length':String(i.bytes),'x-talaworks-part-number':String(n),'x-talaworks-part-offset':String(i.offset)},f.bytes.subarray(i.offset,i.offset+i.bytes),edge);};
 const ok=async r=>{if(r.status!==200)assert.fail('multipart status '+r.status+': '+await r.text());return r.json();};
 let stopSample=()=>{};
 try{
+ if(distributed)assert.deepEqual(await control('provision'),{ok:true});
  // These sessions represent pre-authorized synthetic reservations, not
  // proof of live reservation SQL acceptance.
  for(const f of fixtures)assert.equal((await ok(await post(f))).state,'uploading');
+ if(distributed){
+  assert.deepEqual(await control('inspect'),{storage:0,cleanup:0,quarantined:0});
+  const [a,b,c]=fixtures;
+  assert.deepEqual(await ok(await post(a,'/'+a.sessionId+'/status',{},undefined,'b')),progress(a));
+  // Valid edge framing, invalid geometry against canonical session progress.
+  // No part claim or provider mutation should occur.
+  const bad=await post(a,'/'+a.sessionId+'/part',{'content-type':'application/octet-stream','content-length':'1','x-talaworks-part-number':'1','x-talaworks-part-offset':'0'},Uint8Array.of(65));
+  assert.equal(bad.status,400,await bad.clone().text());assert.deepEqual(await bad.json(),{error:'INVALID_REQUEST'});
+  assert.deepEqual(classifications.map(x=>[fixtures.indexOf(x.f),x.verified]),[[0,true]]);
+  assert.deepEqual(await control('inspect'),{storage:0,cleanup:0,quarantined:0});
+  let early;
+  const pending=upload(a,1).then(r=>{early=r.status;return r;});void pending.catch(()=>{});
+  try{
+   const until=Date.now()+8000;while(held<1&&early===undefined&&Date.now()<until)await new Promise(r=>setTimeout(r,10));
+   assert.equal(held,1,'actual multipart provider hold; early status '+early);assert.ok(a.providerActive);
+   assert.deepEqual(await control('inspect'),{storage:1,cleanup:0,quarantined:0});
+   const before=events.length;
+   for(const r of [await upload(a,1,'b'),await upload(b,1,'b'),await post(b,'/'+b.sessionId+'/status',{},undefined,'b')]){
+    assert.equal(r.status,429,await r.clone().text());assert.deepEqual(await r.json(),{error:'TRY_AGAIN_LATER'});
+   }
+   assert.equal(events.slice(before).some(op=>op.startsWith(rpc)||op.startsWith('b2_')||op==='token'),false);
+   assert.equal(b.pending,null);
+  }finally{release();hold=null;}
+  assert.equal((await ok(await pending)).confirmedParts,1);
+  assert.deepEqual(await control('inspect'),{storage:0,cleanup:0,quarantined:0});
+  assert.equal((await ok(await upload(b,1,'b'))).confirmedParts,1);
+  const failed=await upload(c,1);
+  assert.equal(failed.status,503,await failed.clone().text());assert.deepEqual(await failed.json(),{error:'SERVICE_UNAVAILABLE'});
+  assert.deepEqual(await control('inspect'),{storage:1,cleanup:0,quarantined:1});
+  assert.equal(c.pending,1);assert.equal(c.confirmed,0);assert.equal(c.parts.size,0);
+  assert.deepEqual(c.events,['begin','record:start','work:status','work:status','work:part','provider-part:1']);
+  assert.deepEqual(settlements.map(x=>[fixtures.indexOf(x.f),x.action,x.classified]),[[0,'begin',false],[1,'begin',false],[2,'begin',false],[0,'status',false],[0,'part',true],[0,'part',false],[1,'part',false]]);
+  assert.equal(correlations.size,8);assert.equal(classifications.length,1);
+  const before=events.length;const denied=await post(b,'/'+b.sessionId+'/status',{},undefined,'b');
+  assert.equal(denied.status,429);assert.deepEqual(await denied.json(),{error:'TRY_AGAIN_LATER'});
+  assert.equal(events.slice(before).some(op=>op.startsWith(rpc)||op.startsWith('b2_')||op==='token'),false);
+  assert.equal((await control('journal')).pending,false);
+  console.log('PREPARED MULTIPART BRIDGE: exact begin/status, geometry 400 without effect, held-part contention, reuse and uncertain part quarantine passed');
+  return;
+ }
  stopSample=startWorkerdSample('MULTIPART WORKERD PROCESS SAMPLE');
  const start=performance.now(),pending=fixtures.slice(0,2).map(f=>upload(f,1));
  try{
@@ -142,4 +240,8 @@ try{
   assert.equal(f.events.filter(x=>x==='commit').length,1);
  }
  console.log('CONCURRENT MULTIPART COMPLETION: three 10 MiB objects committed after exact two-part transfer and readback');
-}finally{stopSample();release();await runtime.dispose();}
+}finally{stopSample();release();await runtime.dispose();if(dir)rmSync(dir,{recursive:true,force:true});}
+}
+await exerciseMultipart();
+await exerciseMultipart(true);
+
