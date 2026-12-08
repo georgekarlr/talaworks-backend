@@ -54,9 +54,9 @@ sql_sequence=(
   tests/sql/attachment-service-regression.sql
   docs/sql/d2-attachment-cleanup-candidate.sql
   tests/sql/attachment-cleanup-regression.sql
-  docs/sql/d2-file-lifecycle-candidate.sql
   docs/sql/d2-cleanup-worker-candidate.sql
   docs/sql/d2-attachment-download-candidate.sql
+  docs/sql/d2-file-lifecycle-candidate.sql
   docs/sql/d2-runtime-preflight-candidate.sql
   tests/sql/attachment-final-boundary-regression.sql
   tests/sql/attachment-runtime-preflight-regression.sql
