@@ -27,9 +27,9 @@ run docs/sql/d2-attachment-publication-candidate.sql
 run docs/sql/d2-attachment-transfer-candidate.sql
 run docs/sql/d2-attachment-service-candidate.sql
 run docs/sql/d2-attachment-cleanup-candidate.sql
-run docs/sql/d2-file-lifecycle-candidate.sql
 run docs/sql/d2-cleanup-worker-candidate.sql
 run docs/sql/d2-attachment-download-candidate.sql
+run docs/sql/d2-file-lifecycle-candidate.sql
 run docs/sql/d2-runtime-preflight-candidate.sql
 run docs/sql/d2-file-service-candidate.sql
 run docs/sql/d2-byos-binding-candidate.sql
