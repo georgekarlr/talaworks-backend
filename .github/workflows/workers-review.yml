@@ -39,6 +39,7 @@ jobs:
           "$d/node_modules/.bin/esbuild" tests/workers/storage-edge-entry.ts --bundle --platform=node --format=esm --external:cloudflare:* --outfile="$d/storage-edge-test.mjs"
           "$d/node_modules/.bin/esbuild" tests/workers/integrated-storage-entry.ts --bundle --platform=node --format=esm --external:cloudflare:* --outfile="$d/integrated-storage-test.mjs"
           "$d/node_modules/.bin/esbuild" tests/workers/integrated-cleanup-entry.ts --bundle --platform=node --format=esm --external:cloudflare:* --outfile="$d/integrated-cleanup-test.mjs"
+          "$d/node_modules/.bin/esbuild" tests/workers/admission-do-entry.ts --bundle --platform=node --format=esm --external:cloudflare:* --outfile="$d/admission-do-test.mjs"
           printf 'WORKERS_TEST_DIR=%s\n' "$d" >> "$GITHUB_ENV"
       - name: Exercise actual Worker runtime without external networking
         run: |
