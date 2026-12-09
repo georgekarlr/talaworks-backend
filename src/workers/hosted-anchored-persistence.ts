@@ -1,5 +1,5 @@
-// Owner-scoped five-domain checkpoint composition. The existing witness
-// schema is retained: executionDigest binds both execution, dispatch and cleanup job
+// Owner-scoped six-domain checkpoint composition. The existing witness
+// schema is retained: executionDigest binds both execution, dispatch, cleanup job and scope archive
 // records, using a domain-separated digest envelope. Fresh genesis only.
 import {createHash,randomUUID} from 'node:crypto';
 import type {AdmissionPersistence,AdmissionTransaction} from './distributed-admission-authority.ts';
@@ -14,7 +14,7 @@ import {hostedScopeDigest} from './hosted-dispatch-gate.ts';
 import type {HostedFenceCoordinator} from './hosted-fenced-transport.ts';
 import type {HostedDispatchCall,HostedOutboundRequest} from './hosted-execution-broker.ts';
 const fail=():never=>{throw Error('HOSTED_ANCHORED_PERSISTENCE_UNAVAILABLE');};
-const domains=['admission','journal','execution','dispatch','jobs'] as const;
+const domains=['admission','journal','execution','dispatch','jobs','scopes'] as const;
 type Domain=typeof domains[number];
 type Bytes=Readonly<Record<Domain,string>>;
 type Stores=Readonly<Record<Domain|'owner'|'witness'|'anchor',AdmissionPersistence>>;
@@ -22,9 +22,9 @@ const eq=(a:unknown,b:unknown)=>JSON.stringify(a)===JSON.stringify(b);
 const bounded=(x:unknown):x is string=>typeof x==='string'&&x.length>0&&x.length<=32768&&new TextEncoder().encode(x).length<=32768;
 const hash=(x:string)=>createHash('sha256').update(x,'utf8').digest('hex');
 export function hostedCheckpointVector(raw:Bytes){
- if(!raw||Object.keys(raw).sort().join(',')!=='admission,dispatch,execution,jobs,journal'||domains.some(k=>!bounded(raw[k])))return fail();
+ if(!raw||Object.keys(raw).sort().join(',')!=='admission,dispatch,execution,jobs,journal,scopes'||domains.some(k=>!bounded(raw[k])))return fail();
  return recoveryWitnessVector({admission:raw.admission,journal:raw.journal,
-  execution:JSON.stringify(['tw-hosted-execution-dispatch-jobs-v1',hash(raw.execution),hash(raw.dispatch),hash(raw.jobs)])});
+  execution:JSON.stringify(['tw-hosted-execution-dispatch-jobs-scopes-v1',hash(raw.execution),hash(raw.dispatch),hash(raw.jobs),hash(raw.scopes)])});
 }
 async function access(store:AdmissionPersistence,expected?:string,next?:string){
  let value:string|undefined,called=false,closed=false;
@@ -47,23 +47,23 @@ export type HostedOwnedPorts=Readonly<{
 // The owner and anchor must be independently rollback-protected; this code
 // cannot establish that from distinct object identities. No raw port may
 // be used by any other operational component or legacy deployment.
-// One pre-provisioned execution/gate scope only; no dynamic provisioning.
+// One active scope at a time; explicit owner-scoped provisioning and retirement.
 export function createHostedAnchoredPersistence(input:WitnessIdentity,stores:Stores,authorize:Authorize,clock=Date.now){
- if(!stores||Object.keys(stores).sort().join(',')!=='admission,anchor,dispatch,execution,jobs,journal,owner,witness'||
- Object.values(stores).some(p=>typeof p?.transaction!=='function')||new Set(Object.values(stores)).size!==8||
+ if(!stores||Object.keys(stores).sort().join(',')!=='admission,anchor,dispatch,execution,jobs,journal,owner,scopes,witness'||
+ Object.values(stores).some(p=>typeof p?.transaction!=='function')||new Set(Object.values(stores)).size!==9||
  typeof authorize!=='function'||typeof clock!=='function')return fail();
  const id=Object.freeze({authorityId:input.authorityId,epoch:input.epoch}),raw=Object.freeze({...stores});
  const owner=createHostedExclusiveOwner(id,raw.owner);
  const witness=createAnchoredRecoveryWitness(id,createRecoveryWitness(id,raw.witness),createRecoveryAnchor(id,raw.anchor));
  let busy=false,failed=false;
  async function read():Promise<Bytes>{
-  const admission=await access(raw.admission),journal=await access(raw.journal),execution=await access(raw.execution),dispatch=await access(raw.dispatch),jobs=await access(raw.jobs);
-  return Object.freeze({admission,journal,execution,dispatch,jobs});
+  const admission=await access(raw.admission),journal=await access(raw.journal),execution=await access(raw.execution),dispatch=await access(raw.dispatch),jobs=await access(raw.jobs),scopes=await access(raw.scopes);
+  return Object.freeze({admission,journal,execution,dispatch,jobs,scopes});
  }
  return Object.freeze({
   async run<T>(work:(ports:HostedOwnedPorts)=>Promise<T>):Promise<T>{
    if(busy||failed||typeof work!=='function')return fail();busy=true;
-   let open=false,poisoned=false,transactionActive=false,coordinating=false;
+   let open=false,poisoned=false,transactionActive=false,coordinating=false,dispatchWrite=false;
    try{
     const ticket=await owner.acquire();open=true;
     const assert=async()=>{if(!open||poisoned)return fail();await owner.assert(ticket);if(!open||poisoned)return fail();};
@@ -87,6 +87,7 @@ export function createHostedAnchoredPersistence(input:WitnessIdentity,stores:Sto
        });
        try{if(work(tx)!==undefined||!readOnce||proposal===undefined)return fail();}finally{callbackOpen=false;}
        if(proposal===old.bytes[domain])return;
+       if(coordinating&&(!dispatchWrite||domain!=='dispatch'))return fail();
        const next=Object.freeze({...old.bytes,[domain]:proposal}),vector=hostedCheckpointVector(next);
        const pending=await witness.prepare(old.head,old.vector,vector,randomUUID());
        if(pending.priorDigest!==witnessHeadDigest(old.head,id)||!eq(pending.successor.vector,vector))return fail();
@@ -131,26 +132,29 @@ export function createHostedAnchoredPersistence(input:WitnessIdentity,stores:Sto
        const again=await matched();if(!eq(again.bytes,before.bytes))return fail();
        verifyScope(again.bytes,call.scope,call);
        // Owner remains held across the durable claim and actual dispatch.
-       const value=await action();
+       dispatchWrite=true;
+       const value=await action();dispatchWrite=false;
        const after=await matched(),g=JSON.parse(after.bytes.dispatch);
        if(g.barrierId!==null||g.last?.sequence!==call.sequence||g.last?.revision!==call.revision||
           g.last?.intentDigest!==call.intentDigest||domains.some(k=>k!=='dispatch'&&after.bytes[k]!==before.bytes[k]))return fail();
        return value;
-      }catch{poisoned=true;return fail();}finally{coordinating=false;}
+      }catch{poisoned=true;return fail();}finally{dispatchWrite=false;coordinating=false;}
      },
      async close(scope,action){
       if(!open||poisoned||coordinating||transactionActive)return fail();
       coordinating=true;
       try{
        const before=await matched();verifyScope(before.bytes,scope);
-       const value=await action(),after=await matched(),g=JSON.parse(after.bytes.dispatch);
+       dispatchWrite=true;
+       const value=await action();dispatchWrite=false;
+       const after=await matched(),g=JSON.parse(after.bytes.dispatch);
        if(typeof g.barrierId!=='string'||!g.barrierId||domains.some(k=>k!=='dispatch'&&after.bytes[k]!==before.bytes[k]))return fail();
        return value;
-      }catch{poisoned=true;return fail();}finally{coordinating=false;}
+      }catch{poisoned=true;return fail();}finally{dispatchWrite=false;coordinating=false;}
      }
     });
     const ports=Object.freeze({admission:persistence('admission'),journal:persistence('journal'),
-     execution:persistence('execution'),dispatch:persistence('dispatch'),jobs:persistence('jobs')});
+     execution:persistence('execution'),dispatch:persistence('dispatch'),jobs:persistence('jobs'),scopes:persistence('scopes')});
     await matched();
     const result=await work(Object.freeze({stores:ports,witness:async()=>{
      if(transactionActive||coordinating)return fail();await matched();return id;

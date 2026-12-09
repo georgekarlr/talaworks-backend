@@ -71,3 +71,8 @@ export function createHostedDispatchGate(scope:ExecutionScope,store:AdmissionPer
   inspect(){return change(s=>({next:s,value:Object.freeze({...s,last:s.last&&Object.freeze({...s.last})})}));}
  });
 }
+
+export function readHostedDispatchGateSnapshot(raw:unknown,scope:ExecutionScope){
+ const state=decode(raw,hostedScopeDigest(scope));
+ return Object.freeze({...state,last:state.last&&Object.freeze({...state.last})});
+}
