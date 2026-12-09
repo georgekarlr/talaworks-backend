@@ -31,3 +31,6 @@ flowchart TD
 6. Preserve disabled registry and new capability gate until actual hosted signed identity and all execution/recovery evidence is accepted.
 
 Existing UI, filename privacy and user manual unchanged. This increment is code preparation only, not a production migration or deployment. L0 historical local pass; new preflight untested. H1/H5 partial, H2/H4 open, H3 blocked, H6 not authorized, H7 not accepted. No new hosted observations, settings changes, backup or credential creation.
+
+### 13D7L — inert machine identity foundation preparation — 2026-12-09
+See [disabled foundation review](hosted-machine-foundation-13d7l.md). New forward and empty-foundation rollback SQL drafts define six restricted roles and private empty RLS registry with disabled default, no machine grants/subjects/functions/Auth changes. Both contain an unconditional review interlock and terminal ROLLBACK; not migrations. Explicit scoped ACL/membership assertions and RESTRICT-only rollback design, never-activated condition, no data recovery claim. New drafts unexecuted/untested per deferred testing workflow. H1/H5 partial, H2–H4 open/blocked, H6 unauthorized, H7 not accepted. No live mutation or UI/manual change.
