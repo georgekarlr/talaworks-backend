@@ -153,7 +153,7 @@ begin
  case when p_draft is not null then p_case_revision end,n,h,mime,p_kind,part_size,parts,expiry);
  -- Private machine response only; never serialize to browser.
  return claim||jsonb_build_object('mode',binding->>'mode','fingerprint',binding->>'fingerprint',
- 'transferKind',p_kind,'partBytes',part_size,'partCount',parts);
+ 'transferKind',p_kind,'partBytes',part_size,'partCount',parts,'slotId',case when p_draft is null then r.slot_id else o.slot_id end);
 end $f$;
 
 -- Before each new spend, revalidate the exact original claim and live
