@@ -61,6 +61,11 @@ function decode(raw:unknown,id:string,epoch:number){
  // Reject noncanonical records, including duplicate JSON keys.
  if(encode(s)!==raw)return fail();return s;
 }
+// Read-only validation for the unregistered checkpoint composition.
+// No storage write, clock advancement, lease grant or recovery authority.
+export function readExecutionLedgerSnapshot(raw:unknown,authorityId:string,epoch:number):ExecutionLedger{
+ return decode(raw,authorityId,epoch);
+}
 export function initialExecutionLedger(authorityId:string,epoch:number,now:number){
  return encode(checked({version:1,authorityId,epoch,revision:0,clock:now,scope:null,calls:[],barrier:null},authorityId,epoch));
 }
