@@ -6,6 +6,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createRecoveryWitness,initialRecoveryWitness,recoveryWitnessVector} from '../src/workers/monotonic-recovery-witness.ts';
 import type {AdmissionPersistence} from '../src/workers/distributed-admission-authority.ts';
+import {createRecoveryAnchor,initialRecoveryAnchor,createAnchoredRecoveryWitness} from '../src/workers/recovery-witness-anchor.ts';
 const uid=(n:number)=>'10000000-0000-4000-8000-'+String(n).padStart(12,'0');
 const id={authorityId:uid(100),epoch:3};
 const snapshots=(n:number)=>({admission:JSON.stringify({revision:n,leases:[]}),journal:JSON.stringify({revision:n,pending:null}),execution:JSON.stringify({revision:n,frozen:true})});
@@ -28,11 +29,12 @@ function fixture(t:TestContext){
   return {store,raw,restore,lose:(f:'before'|'after')=>{fault=f;},remove:()=>db.exec('DELETE FROM state'),close(){if(dbs.delete(db))db.close();}};
  }
  let w=open('witness',initialRecoveryWitness(id,v0));
+ let anchor=open('anchor',initialRecoveryAnchor(id,JSON.parse(w.raw()).head));
  const a=open('admission',snapshots(0).admission),j=open('journal',snapshots(0).journal),e=open('execution',snapshots(0).execution);
  const observed=()=>recoveryWitnessVector({admission:a.raw(),journal:j.raw(),execution:e.raw()});
  const restore=(n:number)=>{const s=snapshots(n);a.restore(s.admission);j.restore(s.journal);e.restore(s.execution);};
  t.after(()=>{for(const db of dbs)db.close();rmSync(dir,{recursive:true,force:true});});
- return {get port(){return w;},get witness(){return createRecoveryWitness(id,w.store);},other:()=>createRecoveryWitness(id,open('witness').store),observed,restore, restart(){w.close();w=open('witness');return createRecoveryWitness(id,w.store);}};
+ return {get port(){return w;},get anchorPort(){return anchor;},get anchor(){return createRecoveryAnchor(id,anchor.store);},get anchored(){return createAnchoredRecoveryWitness(id,createRecoveryWitness(id,w.store),createRecoveryAnchor(id,anchor.store));},reopenAnchor(){anchor.close();anchor=open('anchor');return createRecoveryAnchor(id,anchor.store);},get witness(){return createRecoveryWitness(id,w.store);},other:()=>createRecoveryWitness(id,open('witness').store),observed,restore, restart(){w.close();w=open('witness');return createRecoveryWitness(id,w.store);}};
 }
 test('independent witness rejects consistent coordinated restore and same sequence branch',async t=>{
  const f=fixture(t),w=f.witness,old=(await w.inspect()).head;
@@ -91,4 +93,78 @@ test('port cannot report success without executing one transaction callback',asy
  await assert.rejects(w.inspect());
  const raw=initialRecoveryWitness(id,v0),duplicate=createRecoveryWitness(id,{async transaction(work){const tx={read:()=>raw,write:()=>{}};work(tx);work(tx);}});
  await assert.rejects(duplicate.inspect());
+});
+
+test('independent anchor detects witness plus coordinated operational restore',async t=>{
+ const f=fixture(t),a=f.anchored,old=(await a.inspect()).head,raw=f.port.raw();
+ const p=await a.prepare(old,f.observed(),v1,uid(1));
+ assert.deepEqual((await f.anchor.inspect()).pending,p);
+ f.restore(1);const current=(await a.advance(p,f.observed())).head;
+ assert.equal(current.sequence,1);
+ assert.equal((await a.compare(current,f.observed())).code,'matched-not-dispatchable');
+ const committed=f.port.raw();
+ f.restore(0);f.port.restore(raw);f.restart();f.reopenAnchor();
+ // Raw witness accepts the coordinated restore, but the anchored
+ // comparison denies it. No changes or automatic repair.
+ assert.equal((await f.witness.compare(old,f.observed())).code,'matched-not-dispatchable');
+ await assert.rejects(f.anchored.compare(old,f.observed()));
+ await assert.rejects(f.anchored.prepare(old,v0,v2,uid(2)));
+ assert.equal(f.port.raw(),raw);assert.deepEqual((await f.anchor.inspect()).head,current);
+ f.restore(1);f.port.restore(committed);assert.equal((await f.anchored.compare(current,f.observed())).code,'matched-not-dispatchable');
+});
+test('anchor prepare loss blocks witness writes and competing branches after restart',async t=>{
+ const f=fixture(t),a=f.anchored,old=(await a.inspect()).head,raw=f.port.raw();
+ f.anchorPort.lose('after');await assert.rejects(a.prepare(old,v0,v1,uid(1)));
+ assert.equal(f.port.raw(),raw);const p=(await f.reopenAnchor().inspect()).pending!;
+ assert.deepEqual(p.successor.vector,v1);
+ await assert.rejects(f.anchored.inspect());
+ await assert.rejects(f.anchored.prepare(old,v0,v2,uid(2)));
+ assert.equal(f.port.raw(),raw);assert.deepEqual((await f.anchor.inspect()).pending,p);
+});
+test('witness prepare loss preserves both exact pending records; no new prepare',async t=>{
+ const f=fixture(t),old=(await f.anchored.inspect()).head;
+ const w=f.witness,port={...w,async prepare(...args:Parameters<typeof w.prepare>){f.port.lose('after');return w.prepare(...args);}};
+ await assert.rejects(createAnchoredRecoveryWitness(id,port,f.anchor).prepare(old,v0,v1,uid(1)));
+ f.restart();f.reopenAnchor();
+ const p=(await f.anchored.inspect()).pending!;
+ assert.deepEqual((await f.anchor.inspect()).pending,p);
+ await assert.rejects(f.anchored.compare(old,v0));await assert.rejects(f.anchored.prepare(old,v0,v2,uid(2)));
+});
+test('lost advancement acknowledgments preserve exact head or mismatched pending boundary',async t=>{
+ for(const stage of ['witness','anchor'] as const){
+  const f=fixture(t),a=f.anchored,old=(await a.inspect()).head,p=await a.prepare(old,v0,v1,uid(1));f.restore(1);
+  const w=f.witness,anchor=f.anchor;
+  const wp={...w,async advance(...args:Parameters<typeof w.advance>){if(stage==='witness')f.port.lose('after');return w.advance(...args);}};
+  const ap={...anchor,async advance(...args:Parameters<typeof anchor.advance>){if(stage==='anchor')f.anchorPort.lose('after');return anchor.advance(...args);}};
+  await assert.rejects(createAnchoredRecoveryWitness(id,wp,ap).advance(p,f.observed()));
+  f.restart();f.reopenAnchor();
+  assert.deepEqual((await f.witness.inspect()).head,p.successor);
+  if(stage==='witness'){
+   assert.deepEqual((await f.anchor.inspect()).pending,p);
+   await assert.rejects(f.anchored.compare(p.successor,f.observed()));
+  }else{
+   assert.equal((await f.anchor.inspect()).pending,null);
+   assert.equal((await f.anchored.compare(p.successor,f.observed())).code,'matched-not-dispatchable');
+  }
+  await assert.rejects(f.anchored.advance(p,f.observed()));
+ }
+});
+test('competing anchor preparations accept at most one successor',async t=>{
+ const f=fixture(t),old=(await f.anchored.inspect()).head;
+ const results=await Promise.allSettled([f.anchored.prepare(old,v0,v1,uid(1)),f.anchored.prepare(old,v0,v2,uid(2))]);
+ assert.equal(results.filter(x=>x.status==='fulfilled').length,1);
+ const state=await f.anchored.inspect();assert.ok(state.pending);
+ assert.deepEqual((await f.anchor.inspect()).pending,state.pending);
+});
+test('missing anchor, wrong epoch, corrupted anchor and all-domain restore limitations',async t=>{
+ const f=fixture(t),old=(await f.anchored.inspect()).head,raw=f.port.raw(),araw=f.anchorPort.raw();
+ const p=await f.anchored.prepare(old,v0,v1,uid(1));f.restore(1);await f.anchored.advance(p,v1);
+ const committed=f.anchorPort.raw();
+ f.anchorPort.restore(committed+' ');await assert.rejects(f.anchored.inspect());
+ f.anchorPort.restore(committed);await assert.rejects(createRecoveryAnchor({...id,epoch:4},f.anchorPort.store).inspect());
+ f.restore(0);f.port.restore(raw);await assert.rejects(f.anchored.compare(old,v0));
+ // The final independent anchor is itself a trust root; restoring ALL
+ // domains still defeats a purely local construction.
+ f.anchorPort.restore(araw);assert.equal((await f.anchored.compare(old,v0)).code,'matched-not-dispatchable');
+ f.anchorPort.remove();await assert.rejects(f.anchored.inspect());assert.equal(f.anchorPort.raw(),undefined);
 });

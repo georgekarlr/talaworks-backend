@@ -56,6 +56,13 @@ function decode(raw:unknown,i:WitnessIdentity):RecordV1{
  if(JSON.stringify(checked)!==raw)return fail();
  return checked;
 }
+// Canonical head and successor validation shared with the independent
+// anchor. These helpers establish shape and chain linkage, not trust.
+export function checkedWitnessHead(h:WitnessHead,i:WitnessIdentity){return head(h,identity(i));}
+export function checkedWitnessSuccessor(old:WitnessHead,n:WitnessHead,i:WitnessIdentity){
+ const pinned=identity(i);return next(head(old,pinned),n,pinned);
+}
+export function witnessHeadDigest(h:WitnessHead,i:WitnessIdentity){return digest(JSON.stringify(checkedWitnessHead(h,i)));}
 // Explicit offline provisioning only. Never call on missing state.
 export function initialRecoveryWitness(i:WitnessIdentity,v:WitnessVector){
  const pinned=identity(i);
