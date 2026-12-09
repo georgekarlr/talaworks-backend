@@ -5,7 +5,7 @@
 import {createHash} from 'node:crypto';
 import type {AdmissionPersistence} from './distributed-admission-authority.ts';
 import type {AdmissionKind} from './distributed-storage-admission.ts';
-import {storageRoute} from './storage-routes.ts';
+import {hostedStorageAdmission} from './storage-routes.ts';
 
 export type ExecutionScope=Readonly<{authorityId:string;epoch:number;leaseId:string;fence:number;principalId:string;sessionId:string;kind:AdmissionKind;method:string|null;path:string|null;manifestDigest:string;intentDigest:string;expiresAt:number}>;
 type Call=Readonly<{sequence:number;intentDigest:string;state:'outstanding'|'acknowledged'|'unknown';resultDigest:string|null}>;
@@ -32,8 +32,7 @@ function scope(s:ExecutionScope,id:string,epoch:number):ExecutionScope{
   if(s.method!==null||s.path!==null)return fail();
  }else{
   if(!['read','write'].includes(s.kind)||typeof s.path!=='string'||s.path.length>512||typeof s.method!=='string')return fail();
-  const route=storageRoute(s.path);
-  if(!route||route.admission!==s.kind||!route.methods.includes(s.method))return fail();
+  if(hostedStorageAdmission(s.path,s.method)!==s.kind)return fail();
  }
  return Object.freeze({authorityId:s.authorityId,epoch:s.epoch,leaseId:s.leaseId,fence:s.fence,principalId:s.principalId,sessionId:s.sessionId,kind:s.kind,method:s.method,path:s.path,manifestDigest:s.manifestDigest,intentDigest:s.intentDigest,expiresAt:s.expiresAt});
 }

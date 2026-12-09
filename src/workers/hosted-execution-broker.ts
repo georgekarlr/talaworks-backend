@@ -6,7 +6,9 @@ import {createExecutionAuthorization} from './execution-authorization.ts';
 import type {createExecutionLedger,ExecutionScope} from './execution-recovery-ledger.ts';
 import type {createAdmissionAuthority} from './distributed-admission-authority.ts';
 import type {HostedTransferBroker,HostedTransferScope} from './hosted-transfer-edge.ts';
-import {storageRoute} from './storage-routes.ts';
+import {storageRoute,hostedStorageAdmission} from './storage-routes.ts';
+import {validateStorageQuery} from './storage-request.ts';
+import {API_ORIGIN} from './direct-api-policy.ts';
 import type {AdmissionLease} from './distributed-storage-admission.ts';
 import {MAX_STAGED_BYTES} from '../storage/staged-object-verifier.ts';
 
@@ -104,13 +106,17 @@ function createPurposeBroker(config:HostedBrokerConfig,purpose:'transfer'|'clean
   if(!exact(l,'expiresAt,fence,kind,leaseId,phase,principalId,sessionId')||
      l.phase!=='active'||!uuid(l.leaseId)||!uuid(l.principalId)||!uuid(l.sessionId)||
      !positive(l.fence)||!positive(l.expiresAt))return fail();
-  let method:string|null=null,path:string|null=null,job:readonly string[]|null=null;
+  let method:string|null=null,path:string|null=null,job:readonly string[]|null=null,query='';
   if(purpose==='transfer'){
-   if(!('method' in input)||!exact(input,'lease,method,path'))return fail();
+   if(!('method' in input)||!exact(input,'lease,method,path,query')||
+      typeof input.query!=='string'||input.query.length>512||
+      input.query!==''&&!input.query.startsWith('?'))return fail();
    const route=storageRoute(input.path);
-   if(!route||route.admission==='local'||route.admission!==l.kind||
-      !route.methods.includes(input.method))return fail();
-   method=input.method;path=input.path;
+   if(!route||hostedStorageAdmission(input.path,input.method)!==l.kind)return fail();
+   const target=new URL(API_ORIGIN+input.path+input.query);
+   if(target.origin!==API_ORIGIN||target.pathname!==input.path||target.search!==input.query||target.hash)return fail();
+   validateStorageQuery(target,route);
+   method=input.method;path=input.path;query=input.query;
   }else{
    if(!('jobId' in input)||!exact(input,'jobId,kind,lease,targetId')||l.kind!=='cleanup'||
       !uuid(input.jobId)||!uuid(input.targetId)||!['applicant','output','multipart'].includes(input.kind))return fail();
@@ -119,9 +125,12 @@ function createPurposeBroker(config:HostedBrokerConfig,purpose:'transfer'|'clean
   const bound={authorityId:identity.authorityId,epoch:identity.epoch,
    leaseId:l.leaseId,fence:l.fence,principalId:l.principalId,sessionId:l.sessionId,
    kind:l.kind,method,path,manifestDigest,expiresAt:l.expiresAt};
-  // Preserve the existing transfer digest contract. Cleanup binds the
-  // exact private job and target without exposing either in a public path.
-  return Object.freeze({...bound,intentDigest:digest(purpose==='transfer'?['tw-operation-v1',bound]:['tw-cleanup-v1',bound,job])});
+  // Preserve the existing empty-query digest; bind paginated queries too.
+  // The ledger retains the route pathname and a keyed intent digest only.
+  // Private evidence must bind the exact validated query for a page read.
+  return Object.freeze({...bound,intentDigest:digest(purpose==='transfer'?
+   (query?['tw-operation-query-v1',bound,query]:['tw-operation-v1',bound]):
+   ['tw-cleanup-v1',bound,job])});
  }
  return Object.freeze({async run(input:HostedTransferScope|HostedCleanupScope,signal:AbortSignal,work:(scopedFetch:typeof fetch)=>Promise<Response>){
   const scope=bind(input);

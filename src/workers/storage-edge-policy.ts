@@ -1,6 +1,6 @@
 // Unregistered storage edge candidate. The existing direct API policy and
 // production entrypoint remain unchanged. Only exact reviewed storage routes.
-import {storageRoute} from './storage-routes.ts';
+import {storageRoute,hostedStorageAdmission} from './storage-routes.ts';
 import {workerStorageFeatures,type StorageCapabilities} from './storage-features.ts';
 import {normalizeStorageRequest,planStorageBody,storageAllowedHeaders,validateStorageQuery} from './storage-request.ts';
 import {API_ORIGIN} from './direct-api-policy.ts';
@@ -44,8 +44,8 @@ async function fixedDownload(response:Response,out:Headers,signal:AbortSignal){
  out.set('content-length',raw);out.set('cache-control','private, no-store');
  return new Response(bytes,{status:200,headers:out});
 }
-export function createStorageEdgeDispatcher(frontend:string,capabilities:Capabilities,verify:Verify,dispatch:Dispatch,distributed?:StorageEdgeAdmission){
- if(distributed!==undefined&&typeof distributed?.run!=='function')throw Error('STORAGE_EDGE_UNAVAILABLE');
+export function createStorageEdgeDispatcher(frontend:string,capabilities:Capabilities,verify:Verify,dispatch:Dispatch,distributed?:StorageEdgeAdmission,mode:'legacy'|'hosted'='legacy'){
+ if((mode!=='legacy'&&mode!=='hosted')||mode==='hosted'&&!distributed||distributed!==undefined&&typeof distributed?.run!=='function')throw Error('STORAGE_EDGE_UNAVAILABLE');
  if(new URL(frontend).origin!==frontend||!frontend.startsWith('https://'))throw Error('STORAGE_EDGE_UNAVAILABLE');
  const caps=Object.freeze({...capabilities});
  let active=0,inFlight=0;const actors=new Set<string>();
@@ -69,6 +69,8 @@ export function createStorageEdgeDispatcher(frontend:string,capabilities:Capabil
     return new Response(null,{status:204,headers:h});
    }
    if(!r.methods.includes(request.method))return error(405,'METHOD_NOT_ALLOWED');
+   const admissionKind=mode==='hosted'?hostedStorageAdmission(u.pathname,request.method):r.admission;
+   if(!admissionKind||mode==='hosted'&&admissionKind==='local')return unavailable();
    const plan=planStorageBody(request,r),auth=request.headers.get('authorization')??'';
    if(!bearer.test(auth))return error(401,'SIGN_IN_REQUIRED');
    // Include authentication and small JSON operations in the local ceiling.
@@ -79,7 +81,7 @@ export function createStorageEdgeDispatcher(frontend:string,capabilities:Capabil
    if(!uuid(actor?.principalId)||!uuid(actor?.sessionId))return error(403,'ACCESS_DENIED');
    // Local guard covers binary uploads, download and multipart operations.
    // Distributed/response-stream lifetime admission is still a rollout blocker.
-   if(r.admission!=='local'){
+   if(admissionKind!=='local'){
     if(active>=2||actors.has(actor.principalId))return error(429,'TRY_AGAIN_LATER');
     actorId=actor.principalId;active++;actors.add(actorId);
    }
@@ -106,10 +108,10 @@ export function createStorageEdgeDispatcher(frontend:string,capabilities:Capabil
     out.delete('content-disposition');out.delete('content-security-policy');out.set('content-length',String(bytes.length));
     return new Response(bytes,{status:response.status,headers:out});
    };
-   if(distributed&&r.admission!=='local'){
+   if(distributed&&admissionKind!=='local'){
     // Hold local and distributed admission before normalization and until
     // bounded response collection AND independent settlement complete.
-    return await distributed.run(r.admission,pinned,()=>verify(auth.slice(7)),request.signal,work,Object.freeze({path:u.pathname,method:request.method}));
+    return await distributed.run(admissionKind,pinned,()=>verify(auth.slice(7)),request.signal,work,Object.freeze({path:u.pathname,method:request.method}));
    }
    return await work();
   }catch(e){

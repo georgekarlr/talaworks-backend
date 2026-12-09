@@ -41,3 +41,14 @@ export function storageRoute(path:string):StorageRoute|undefined{
 // Deliberately exclude legacy unbounded submitted/output lists and output
 // management. Their replacement page paths and capability predicates are
 // reviewed separately before registration. No generic storage or cleanup route.
+
+// Hosted execution classification is method-specific. Retain the historical
+// local classification for older, unregistered candidate callers. All exact
+// hosted route/method pairs must participate in distributed admission.
+export function hostedStorageAdmission(path:string,method:string):'read'|'write'|undefined{
+ const route=storageRoute(path);
+ if(!route||!route.methods.includes(method))return;
+ if(route.admission!=='local')return route.admission;
+ if(method==='GET')return 'read';
+ if(method==='POST')return 'write';
+}

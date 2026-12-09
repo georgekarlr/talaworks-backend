@@ -5,7 +5,7 @@ import {createWorkerHostedTransferRuntime,type WorkerTransferRuntimeConfig} from
 import {readWorkerMachineConfig} from './machine-bindings.ts';
 import {createStorageEdgeDispatcher} from './storage-edge-policy.ts';
 import {createStorageEdgeAdmission} from './storage-edge-admission.ts';
-import {storageRoute} from './storage-routes.ts';
+import {storageRoute,hostedStorageAdmission} from './storage-routes.ts';
 import {composeHttpStorageApi} from '../http/http-storage-api.ts';
 import type {OnlineConfig} from '../http/gateway.ts';
 import type {AdmissionLease} from './distributed-storage-admission.ts';
@@ -16,7 +16,7 @@ type Authority=Parameters<typeof createStorageEdgeAdmission>[0];
 type Application=ReturnType<typeof composeHttpStorageApi>;
 export type HostedBridgeContext=Readonly<{bindings:unknown;ctx:unknown}>;
 export type HostedTransferScope=Readonly<{
- lease:Readonly<AdmissionLease>;method:string;path:string;
+ lease:Readonly<AdmissionLease>;method:string;path:string;query:string;
 }>;
 // Trusted, private execution component, not a public request or service
 // binding selected by a header. It MUST implement per-call durable intent,
@@ -49,15 +49,14 @@ export function createHostedTransferEdge(
  const distributed=createStorageEdgeAdmission(authority,clock);
  const frontend=base.allowedOrigin;
  const edge=createStorageEdgeDispatcher(frontend,configured.capabilities,verify,
-  async()=>fail(),distributed);
+  async()=>fail(),distributed,'hosted');
  async function dispatch(request:Request,actor:VerifiedActor,lease:Readonly<AdmissionLease>|undefined,context:HostedBridgeContext){
-   const url=new URL(request.url),route=storageRoute(url.pathname);
-   if(!route||route.admission==='local'||!route.methods.includes(request.method)||
-    !lease||lease.phase!=='active'||lease.kind!==route.admission||
+   const url=new URL(request.url),kind=hostedStorageAdmission(url.pathname,request.method);
+   if(!kind||!lease||lease.phase!=='active'||lease.kind!==kind||
     lease.principalId!==actor.principalId||lease.sessionId!==actor.sessionId||
     request.signal.aborted||lease.expiresAt<=clock())return fail();
    const scope:HostedTransferScope=Object.freeze({
-    lease:Object.freeze({...lease}),method:request.method,path:url.pathname
+    lease:Object.freeze({...lease}),method:request.method,path:url.pathname,query:url.search
    });
    const pinned=Object.freeze({principalId:actor.principalId,sessionId:actor.sessionId});
    let open=true,entered=false,completed:Response|undefined;
@@ -94,12 +93,11 @@ export function createHostedTransferEdge(
     return fail();
    }finally{open=false;}
  }
- // Local-classified routes have no distributed lease in the existing edge.
- // Explicitly deny them in this partial composition, including local writes.
- // No capabilities endpoint, public registration or direct dispatch escape.
+ // All exact storage routes use hosted admission. No capability publication,
+ // public registration or direct dispatch escape.
  return async(request:Request,context:HostedBridgeContext):Promise<Response>=>{
   const route=storageRoute(new URL(request.url).pathname);
-  if(!context||!route||route.admission==='local'){
+  if(!context||!route){
    return Response.json({error:'SERVICE_UNAVAILABLE'},{status:503,headers:{'cache-control':'no-store','x-content-type-options':'nosniff'}});
   }
   return edge(request,env as Record<string,unknown>,(normalized,actor,lease)=>dispatch(normalized,actor,lease,context));

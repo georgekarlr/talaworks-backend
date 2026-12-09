@@ -5,7 +5,7 @@ import {httpServerHandler} from 'cloudflare:node';
 import {createApp} from '../http/app.ts';
 import {createIdentityRuntime} from '../http/identity-runtime.ts';
 import {createStorageBridgeAdmission,STORAGE_ADMISSION_HEADER} from './storage-bridge-admission.ts';
-import {storageRoute} from './storage-routes.ts';
+import {storageRoute,hostedStorageAdmission} from './storage-routes.ts';
 import {planStorageBody,validateStorageQuery,storageAllowedHeaders} from './storage-request.ts';
 import {API_ORIGIN} from './direct-api-policy.ts';
 import {collectStorageResponse,MAX_STORAGE_JSON_RESPONSE} from './storage-response.ts';
@@ -58,7 +58,7 @@ export const hostedApplicationBridge:HostedTransferBridge=async(request,actor,ap
  try{
   const url=new URL(request.url),route=storageRoute(url.pathname);
   if(url.origin!==API_ORIGIN||url.username||url.password||url.hash||
-     !route||route.admission==='local'||!route.methods.includes(request.method)||
+     !route||!hostedStorageAdmission(url.pathname,request.method)||
      !uuid(actor?.principalId)||!uuid(actor?.sessionId)||request.signal.aborted||request.bodyUsed||
      !bearer.test(request.headers.get('authorization')??'')||
      request.headers.has(STORAGE_ADMISSION_HEADER)||typeof scopedFetch!=='function'||!context)return fail();
