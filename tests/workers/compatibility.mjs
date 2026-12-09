@@ -863,3 +863,5 @@ await import('./integrated-storage-admission-do.mjs');
 await import('./integrated-execution-ledger-do.mjs');
 
 await import('./integrated-synthetic-broker-do.mjs');
+
+await import('./integrated-anchored-checkpoint-do.mjs');
