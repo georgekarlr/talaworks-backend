@@ -9,16 +9,10 @@ import {dataReview} from './data-routes.ts';
 import {attachmentPlanningReviewed} from './attachment-planning-routes.ts';
 import {collectStorageResponse} from './storage-response.ts';
 type Dispatch=(request:Request)=>Promise<Response>;
-const version='2026-11-30.v1';
-const baseKeys=['acceptedInvitationFlow','organizationProfileEditing','organizationOwnershipTransfer','organizationMultiGroupAssignment','groupInvitationAcceptance','groupDirectory','groupIntakeSettings','dataIntake','dataProcessing','attachmentPlanning'] as const;
-const storageKeys=['attachmentDownload','fileLifecycle','attachmentPages','draftAttachmentPages','approvalOutputManagement','staffOutputPages','staffOutputTransfers','attachmentMultipart','staffOutputMultipart','approvalOutputDownloads','releasedOutputPages','attachmentTransfer'] as const;
-const allKeys=[...baseKeys,...storageKeys].sort().join(',');
-function record(x:unknown):x is Record<string,unknown>{return !!x&&typeof x==='object'&&!Array.isArray(x);}
+import {assertStorageFreeCapabilities,WORKER_CONTRACT_VERSION as version} from './worker-capability-contract.ts';
+
 export function projectWorkerCapabilities(raw:unknown,env:Record<string,unknown>,caps:StorageCapabilities){
- if(!record(raw)||Object.keys(raw).sort().join(',')!=='capabilities,contractVersion'||raw.contractVersion!==version||!record(raw.capabilities)||Object.keys(raw.capabilities).sort().join(',')!==allKeys||Object.values(raw.capabilities).some(v=>typeof v!=='boolean'))throw Error('CAPABILITY_CONTRACT_UNAVAILABLE');
- const b=raw.capabilities;
- // Base server is deliberately storage-free. Detect accidental dual wiring.
- if(storageKeys.some(k=>b[k]!==false))throw Error('CAPABILITY_CONTRACT_UNAVAILABLE');
+ const b=assertStorageFreeCapabilities(raw);
  const group=groupReview(env),data=dataReview(env);
  const directory=b.groupDirectory===true&&group.directory,intake=directory&&b.groupIntakeSettings===true&&group.intake;
  const dataIntake=intake&&b.dataIntake===true&&data.data,processing=dataIntake&&b.dataProcessing===true&&data.processing,planning=processing&&b.attachmentPlanning===true&&attachmentPlanningReviewed(env);

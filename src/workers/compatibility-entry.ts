@@ -1,4 +1,5 @@
-// API-only Worker candidate. No storage service, SQL pool or Linux entrypoint.
+// Existing API-only serving boundary. Hosted storage remains deliberately
+// unregistered until independently enforceable activation prerequisites exist.
 import {httpServerHandler} from 'cloudflare:node';
 import {env} from 'cloudflare:workers';
 import {createApp} from '../http/app.ts';
@@ -11,6 +12,7 @@ import {groupRoute} from './group-routes.ts';
 import {createIdentityRuntime} from '../http/identity-runtime.ts';
 import {CredentialInitializationError} from '../http/credentials.ts';
 import {nativeIdentityProbe,type InitializationStage} from './native-identity-probe.ts';
+import {denyUnactivatedStorage,guardStorageFreeCapabilityResponse} from './production-storage-boundary.ts';
 const unavailableFetch:typeof fetch=async()=>{throw Error('WORKER_RUNTIME_NOT_CONFIGURED');};
 const config=readWorkerApiConfig(env as Record<string,unknown>);
 function createRuntime(){
@@ -32,12 +34,18 @@ export default {
   const url=new URL(request.url),path=url.pathname;
   if(request.headers.has('expect')||request.headers.has('content-encoding')||(request.headers.has('transfer-encoding')&&!(active&&config&&request.method==='POST'&&(['/api/v1/auth/sign-in','/api/v1/auth/sign-out'].includes(path)||organizationMethods(path)?.includes('POST')||groupRoute(path)?.methods.includes('POST')||dataRoute(path)?.methods.includes('POST')||attachmentPlanningMethods(path)?.includes('POST')))))return response(400,'INVALID_REQUEST');
   if(path!=='/health'&&path!=='/ready'&&path!=='/api/v1'&&!path.startsWith('/api/v1/'))return response(404,'NOT_FOUND');
+  // This boundary applies even if the base runtime is unconfigured. Never
+  // forward private storage requests to the compatibility handler.
+  const frontend=config?.allowedOrigin??'https://talaworks.ceintelly.com';
+  const denied=denyUnactivatedStorage(request,frontend);
+  if(denied)return denied;
+  const base=async(r:Request)=>guardStorageFreeCapabilityResponse(r,frontend,await handler.fetch(r,bindings,ctx));
   // A valid operator proof can diagnose readiness even when credential initialization failed.
   const runtimeBindings=bindings as Record<string,unknown>;
   if(path==='/api/v1/_operator/worker-check'&&runtimeBindings.TALAWORKS_WORKER_API_REVIEWED==='true'){
-   return dispatchDirectApi(request,runtimeBindings,'https://talaworks.ceintelly.com',r=>handler.fetch(r,bindings,ctx),path=>nativeIdentityProbe(path,identity,initialization));
+   return dispatchDirectApi(request,runtimeBindings,'https://talaworks.ceintelly.com',base,path=>nativeIdentityProbe(path,identity,initialization));
   }
-  if(active&&config)return dispatchDirectApi(request,runtimeBindings,config.allowedOrigin!,r=>handler.fetch(r,bindings,ctx));
-  return handler.fetch(request,bindings,ctx);
+  if(active&&config)return dispatchDirectApi(request,runtimeBindings,config.allowedOrigin!,base);
+  return base(request);
  }
 };
