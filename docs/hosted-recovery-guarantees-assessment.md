@@ -1,0 +1,101 @@
+# Hosted recovery guarantees and witness assessment — 13D6T
+
+Status: **RESEARCH COMPLETE / HOSTED GUARANTEES UNVERIFIED / NO ACTIVATION.** 2026-12-09. This is an architecture decision record, not permission to configure accounts, buy services, issue credentials, perform restores or deploy.
+
+## Verified baseline and decision
+
+13D6S ec80ac6086848dcc970ebac1e28b572c4896ca71: Backend CI 48224528739, Workers compatibility 48224528784, SQL boundary 48224528738 all passed. Worker log explicitly confirms sealed synthetic recovery, denied and competing release, lost journal acknowledgment, restart, new fence and old owner denial. Prior broker log confirms delayed entry freeze and late observation tests. Local synthetic execution proof and constant epoch are not hosted evidence.
+
+Keep Pages, canonical Worker, Supabase Auth/Data API and private B2. No provider migration, new paid service, production code, schema, credentials or gates selected/changed. Keep actual remote execution recovery disabled when cessation cannot be established. Retain the local sealed recovery implementation as a candidate and regression harness. Do not replace missing proof with availability targets.
+
+## Provider guarantees and limitations
+
+| Surface | Documented capability | Missing guarantee for TalaWorks |
+| --- | --- | --- |
+| Cloudflare SQLite DO | Transactions, storage input/output gates and point-in-time recovery | Gates protect object storage operations; they do not atomically commit a remote B2 or Postgres mutation. An independently restored object can carry old state. |
+| Cloudflare deployment | Versioning, gradual deployment and one assigned running version per DO | Different Workers may run different versions; old in-flight external work is not proved terminated by deployment or rollback. |
+| Supabase/Postgres | Database transactions, row locking, statement timeouts, database backup/restore | Fencing a DB mutation requires all affected RPC paths to enforce the same epoch, scope and fence within the transaction. A committed response may be lost. SQL lock/timeout cannot fence B2. |
+| Backblaze B2 | File IDs, multipart part facts, completion, cancel, scoped keys, exact version operations | No universal lease-fence parameter or guarantee of cessation of all accepted/in-flight requests established by the reviewed API docs. List absence, cancel success, or disabling a key alone is insufficient proof. |
+| B2 Object Lock | Compliance-mode retention of a file version | Retention is not a linearizable monotonic head or proof of absence of later versions/branches. |
+| Cloudflare R2 | Strong consistency and atomic conditional writes | Conditional head updates may support compare-and-set; common administration, restore/deletion, stale writers and bootstrap are not solved by consistency. |
+
+Sources are public documentation reviewed 2026-12-09; account features, entitlements, pricing, configuration, live privileges and support commitments were not inspected. Supabase changelog markdown index could not be retrieved; current backup and timeout pages were accessible. No implementation depends on undocumented product behavior.
+
+### Witness choices (proposal; no vendor selected)
+
+1. Existing DO journal: use for local serialization and exact prepared successor. Not independent if authority, ledger and journal can be restored together.
+2. Supabase private transactional witness: preferred candidate to evaluate for narrow compare-and-set RPC without introducing a DB driver. A private row locked/updated in one transaction can enforce sequence, expected digest, epoch and durable transition receipts. Canonical database restore can roll it back; not sufficient alone. A separate project is only independent if administration, backups, credentials, disaster recovery and evidence of latest state actually differ. Never grant broad SQL or reuse privileged application credentials.
+3. R2 conditional head: evaluate as a separate transactional-head candidate; a separately administered account/failure domain would require explicit approval. Conditional writes do not prevent authorized reset/deletion or common control-plane failure. Do not infer independence from a different bucket.
+4. B2 compliance-retained version archive (or equivalent independently governed immutable archive): evaluate for signed checkpoint evidence, not for a current writable head by itself. Use exact generation identities; detect competing branches, missing links, stale listings and expired retention. Do not choose newest by time or name alone. Separate keys, scope, custody and retention; no user file contents/filenames, personal data or raw credentials. Archive only minimal opaque IDs, digest, sequence and authenticated evidence. Any retention changes require separate approval and retention/privacy review. A retained version alone does not choose the unique current head.
+5. Independently administered witness service: required if combinations above cannot detect coordinated restores and protect the monotonic authoritative head. No assumption of protection against compromise of every trust domain; define the threat model and residual risks with reviewers first.
+
+Recommended evaluation order: review existing account separation and capabilities read-only (H1); evaluate transactional witness plus independent immutable checkpoint anchoring (H2); only then consider a separately authorized isolated prototype. No live account inventory or service provisioning performed.
+
+## Specific cause and solution boundary
+
+The 13D6R seal is structurally immutable under valid ledger transitions, and 13D6S verified local prepared release. Restoring both stores to a consistent old checkpoint can nevertheless resurrect a historically used lease, epoch and proof. A before/after witness check also leaves a gap before final prepared commit if the witness can change independently. An in-memory broker close latch prevents new local initiation, not an accepted provider request completing after restart.
+
+Proposed contract (not yet implemented): independently protected current head includes authority namespace, epoch, monotonically increasing sequence, previous head digest, exact admission checkpoint digest, execution ledger/checkpoint digest or bounded manifest of scoped records, operation phase, and unique transition identity. State transitions require exact prior head and authenticated ownership. Persist a pending transition before mutation and only advance to the exact prepared successor after durable acknowledgement. Do not clear an unknown pending state by expiry or automatically bootstrap missing state. For restoration or witness drift, close intake and provider dispatch. Recover only with exact preserved evidence, verified exclusive owner/epoch barrier, and independent approval. Never adopt an arbitrary successor or increase the epoch just to release old work.
+
+For DB operations, a future fence-aware RPC must validate the active epoch/fence, immutable actor/session/manifest/attempt and operation intent against the same protected transaction boundary that performs the canonical mutation. All normal, staff, cleanup and legacy mutation paths must participate. Record a durable operation receipt transactionally, reconcile only using scoped read-only evidence, and retain unknown outcomes. Do not hold a database transaction across external provider calls; it cannot create a cross-provider atomic transaction. No schema change here.
+
+For B2, classify exactly which remote call was accepted, what effect is independently observed, and whether the provider guarantees no delayed request can still run. Request explicit documented semantics/support confirmation for delayed upload/finish/cancel/delete, token revocation, duplicate request semantics and terminal status. A canonical receipt proves a committed logical effect, not cessation of all external requests. If there is no enforceable terminal evidence, the operation remains quarantined indefinitely. Any alternative architecture that bounds the risk without proving cessation requires separate review of the safety invariant and is not accepted by this record.
+
+## Proposed architecture (trust boundaries, not deployed)
+
+```mermaid
+flowchart TD
+ UI[Existing Pages UI] --> API[Canonical Worker]
+ API --> B[Private broker and admission boundary]
+ B --> J[Prepared authority and ledger]
+ B --> DB[Scoped fenced canonical RPC candidate]
+ B --> P[Private B2 execution]
+ J --> W[Independent monotonic witness candidate]
+ W --> A[Independent retained checkpoint evidence candidate]
+ O[Authorized recovery operator] --> R[Private recovery coordinator]
+ R --> W
+ R --> J
+ R --> V[Independent terminal evidence verifier]
+ V --> DB
+ V --> P
+ R -->|Only after all gates| B
+```
+
+The witness and archive may not be writable or restorable by the same ordinary execution identity. Restore permissions and signing/approval authority must be explicitly reviewed; service bindings alone do not authenticate operation identity. No public recovery UI.
+
+## Verification matrix and sequence
+
+| Test / artifact | Required acceptance | State |
+| --- | --- | --- |
+| Separate authority, journal, ledger and witness restore exercise | Old consistent snapshots and joint restore denied against independent head; missing/unavailable witness denies | OPEN |
+| Exact head compare-and-set contention | Single accepted transition; lost acknowledgement retains exact pending or successor; stale branch rejected | OPEN |
+| Witness change during prepared commit | No stale release or usable grant, no pending ticket reset | OPEN |
+| Mixed version / alternate path inventory | Every storage/cleanup call participates in barrier; no legacy route bypass | OPEN |
+| Scoped DB transaction fencing | All RPC mutations enforce current epoch/fence and reject stale actor/attempt even after delay; exact receipt | OPEN |
+| Actual B2 terminal evidence | Delayed/duplicate/unknown requests classified for every supported operation; no proof by timeout/list absence | BLOCKED pending guarantee |
+| Credential and operator boundaries | Dedicated scoped identities and independent approval verified without secret disclosure | OPEN |
+| Hosted resource evidence | Measured applicable isolate memory, CPU, contention and request budget; agreed workload and thresholds | OPEN |
+| Isolated hosted trial / release review | Explicit authorization, no user data, immutable evidence and reviewed rollback | OPEN |
+
+Implementation order: (1) read-only inventory with scoped access and sanitized evidence; (2) specify and locally test independent head/epoch witness port and rollback fault injection without production credentials; (3) document ownership, restores and pending-transition behavior; (4) obtain provider guarantee and design complete broker/DB fencing with all paths; (5) review immutable witness choice, costs, and privacy/retention; (6) only after separate authorization run an isolated hosted synthetic test; (7) evaluate H1–H7 and leave activation disabled until accepted. A local witness prototype is useful for fault testing, not a substitute for the actual independent hosted guarantee.
+
+## Public references
+
+- https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/
+- https://developers.cloudflare.com/durable-objects/deployments/durable-objects-code-updates/
+- https://developers.cloudflare.com/workers/versions-and-deployments/gradual-deployments/
+- https://developers.cloudflare.com/r2/reference/consistency/
+- https://developers.cloudflare.com/r2/buckets/bucket-locks/
+- https://supabase.com/docs/guides/platform/backups
+- https://supabase.com/docs/guides/database/postgres/timeouts
+- https://www.postgresql.org/docs/current/explicit-locking.html
+- https://www.backblaze.com/apidocs/b2-cancel-large-file
+- https://www.backblaze.com/apidocs/b2-finish-large-file
+- https://www.backblaze.com/apidocs/b2-list-parts
+- https://www.backblaze.com/apidocs/b2-delete-key
+- https://www.backblaze.com/docs/cloud-storage-application-key-capabilities
+- https://www.backblaze.com/docs/cloud-storage-object-lock
+
+## UI, manuals and current disposition
+
+Preserve existing UI design, capability predicates, errors and filename privacy. No user manual update required; no user-facing change. L0 passes locally; H1–H7 remain open. B2 terminal guarantee unresolved; do not wire real provider recovery. No account action or deployment.
