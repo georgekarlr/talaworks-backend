@@ -162,3 +162,10 @@ export function createAttachmentMachineClient(config:MachineConfig,tokenProvider
 export function createAttachmentIdentityProbe(config:MachineConfig,tokenProvider:MachineTokenProvider,http:typeof fetch=fetch){
  return createAttachmentMachineClient(config,tokenProvider,http).probe;
 }
+
+// Transport defense in depth: exact operational RPC inventory, excluding
+// identity probes. The machine client and SQL authorization remain authoritative.
+export function machineOperationalRpcAllowed(purpose:MachinePurpose,name:string):boolean{
+ const groups=purpose==='transfer'?[transferOperations,lifecycleOperations,multipartOperations,staffMultipartOperations,releasedOutputOperations,staffOutputOperations,outputTransferOperations]:purpose==='cleanup'?[cleanupOperations,multipartCleanupOperations]:[];
+ return groups.some(g=>Object.values(g).some(v=>v===name));
+}

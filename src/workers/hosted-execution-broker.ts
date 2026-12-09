@@ -18,7 +18,7 @@ export type HostedCleanupScope=Readonly<{lease:Readonly<AdmissionLease>;jobId:st
 export type HostedCleanupBroker=Readonly<{run:(scope:HostedCleanupScope,signal:AbortSignal,work:(scopedFetch:typeof fetch)=>Promise<Response>)=>Promise<Response>}>;
 type Epoch=Readonly<{authorityId:string;epoch:number}>;
 type Authority=Pick<ReturnType<typeof createAdmissionAuthority>,'observeActive'>;
-type Call=Readonly<{scope:ExecutionScope;sequence:number;intentDigest:string;revision:number}>;
+export type HostedDispatchCall=Readonly<{scope:ExecutionScope;sequence:number;intentDigest:string;revision:number}>;
 export type HostedOutboundRequest=Readonly<{
  url:string;method:'GET'|'POST';headers:readonly (readonly [string,string])[];
  body:Uint8Array|null;
@@ -36,7 +36,7 @@ type CloseReceipt=Readonly<{scope:ExecutionScope;barrierId:string}>;
 // from another path. Closing prevents future starts, not remote completion.
 // The ledger's independent verifier, not this port, proves cessation/outcome.
 export type HostedFencedTransport=Readonly<{
- dispatch:(call:Call,request:HostedOutboundRequest,signal:AbortSignal)=>Promise<DispatchReceipt>;
+ dispatch:(call:HostedDispatchCall,request:HostedOutboundRequest,signal:AbortSignal)=>Promise<DispatchReceipt>;
  close:(scope:ExecutionScope)=>Promise<CloseReceipt>;
 }>;
 export type HostedBrokerConfig=Readonly<{
