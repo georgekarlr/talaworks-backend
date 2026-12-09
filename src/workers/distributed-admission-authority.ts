@@ -90,6 +90,18 @@ export function createAdmissionAuthority(input:Identity,store:AdmissionPersisten
     const r=await execute(c,lease);return Object.freeze({code:r.code});
    }catch{return unavailable();}
   },
+  // Trusted internal observation only, not a dispatch grant. Uses the same
+  // prepared transaction path (including expiry and journal checks).
+  async observeActive(expected:AdmissionLease):Promise<AdmissionLease>{
+   try{
+    if(!exact(expected,'expiresAt,fence,kind,leaseId,phase,principalId,sessionId')||expected.phase!=='active')return unavailable();
+    const pinned=Object.freeze({...expected});
+    const r=await execute({type:'inspect'});
+    const lease=r.state.leases.find(l=>l.leaseId===pinned.leaseId);
+    if(!lease||lease.phase!=='active'||Object.keys(pinned).some(k=>lease[k as keyof AdmissionLease]!==pinned[k as keyof AdmissionLease])||lease.expiresAt<=clock())return unavailable();
+    return Object.freeze({...lease});
+   }catch{return unavailable();}
+  },
   // Operator-only inspection: do not expose identifiers in public discovery.
   async inspect(){
    const r=await execute({type:'inspect'});
