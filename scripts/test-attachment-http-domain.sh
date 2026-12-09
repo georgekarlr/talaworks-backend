@@ -69,8 +69,10 @@ run docs/sql/attachment-http-released-output-fixture-candidate.sql
 run docs/sql/attachment-http-output-transfer-fixture-candidate.sql
 run docs/sql/attachment-http-staff-multipart-fixture-candidate.sql
 run docs/sql/attachment-http-cleanup-fixture-candidate.sql
-run tests/sql/attachment-http-cleanup-regression.sql
 run docs/sql/attachment-http-multipart-cleanup-fixture-candidate.sql
+run docs/sql/attachment-http-purpose-owner-fixture-candidate.sql
+run tests/sql/attachment-http-purpose-owner-regression.sql
+run tests/sql/attachment-http-cleanup-regression.sql
 run tests/sql/attachment-http-multipart-regression.sql
 run tests/sql/attachment-http-staff-multipart-regression.sql
 run tests/sql/attachment-http-multipart-cleanup-regression.sql
