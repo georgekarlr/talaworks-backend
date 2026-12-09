@@ -7,9 +7,13 @@ import type {createExecutionLedger,ExecutionScope} from './execution-recovery-le
 import type {createAdmissionAuthority} from './distributed-admission-authority.ts';
 import type {HostedTransferBroker,HostedTransferScope} from './hosted-transfer-edge.ts';
 import {storageRoute} from './storage-routes.ts';
+import type {AdmissionLease} from './distributed-storage-admission.ts';
 import {MAX_STAGED_BYTES} from '../storage/staged-object-verifier.ts';
 
 type Ledger=ReturnType<typeof createExecutionLedger>;
+export type HostedCleanupKind='applicant'|'output'|'multipart';
+export type HostedCleanupScope=Readonly<{lease:Readonly<AdmissionLease>;jobId:string;kind:HostedCleanupKind;targetId:string}>;
+export type HostedCleanupBroker=Readonly<{run:(scope:HostedCleanupScope,signal:AbortSignal,work:(scopedFetch:typeof fetch)=>Promise<Response>)=>Promise<Response>}>;
 type Epoch=Readonly<{authorityId:string;epoch:number}>;
 type Authority=Pick<ReturnType<typeof createAdmissionAuthority>,'observeActive'>;
 type Call=Readonly<{scope:ExecutionScope;sequence:number;intentDigest:string;revision:number}>;
@@ -46,7 +50,10 @@ const uuid=(x:unknown):x is string=>typeof x==='string'&&/^[0-9a-f]{8}-[0-9a-f]{
 const hash=(x:unknown):x is string=>typeof x==='string'&&/^[0-9a-f]{64}$/.test(x);
 const positive=(x:unknown):x is number=>typeof x==='number'&&Number.isSafeInteger(x)&&x>0;
 const exact=(x:unknown,keys:string)=>!!x&&typeof x==='object'&&!Array.isArray(x)&&Object.keys(x).sort().join(',')===keys;
-const same=(a:unknown,b:unknown)=>JSON.stringify(a)===JSON.stringify(b);
+// The ledger emits a canonical field order; callers may construct the same
+// scope in a different insertion order. Compare exact keys and values.
+const scopeKeys='authorityId,epoch,expiresAt,fence,intentDigest,kind,leaseId,manifestDigest,method,path,principalId,sessionId';
+const same=(a:ExecutionScope|null|undefined,b:ExecutionScope)=>exact(a,scopeKeys)&&exact(b,scopeKeys)&&Object.keys(b).every(k=>a![k as keyof ExecutionScope]===b[k as keyof ExecutionScope]);
 const cancel=(r:Response|undefined)=>{if(r?.body)void r.body.cancel().catch(()=>{});};
 
 function snapshot(input:RequestInfo|URL,init?:RequestInit):HostedOutboundRequest{
@@ -74,7 +81,7 @@ function snapshot(input:RequestInfo|URL,init?:RequestInit):HostedOutboundRequest
  return Object.freeze({url:url.href,method:method as 'GET'|'POST',headers,body});
 }
 
-export function createHostedExecutionBroker(config:HostedBrokerConfig):HostedTransferBroker{
+function createPurposeBroker(config:HostedBrokerConfig,purpose:'transfer'|'cleanup'){
  if(!exact(config?.identity,'authorityId,epoch')||!uuid(config.identity.authorityId)||
     !positive(config.identity.epoch)||!hash(config.manifestDigest)||
     !(config.intentKey instanceof Uint8Array)||config.intentKey.byteLength!==32||
@@ -92,20 +99,31 @@ export function createHostedExecutionBroker(config:HostedBrokerConfig):HostedTra
   if(bytes!==undefined&&bytes!==null)h.update(bytes);
   return h.digest('hex');
  };
- function bind(input:HostedTransferScope):ExecutionScope{
-  const l=input?.lease,route=storageRoute(input?.path??'');
-  if(!exact(input,'lease,method,path')||!exact(l,'expiresAt,fence,kind,leaseId,phase,principalId,sessionId')||
-     !route||route.admission==='local'||route.admission!==l.kind||
-     !route.methods.includes(input.method)||l.phase!=='active'||
-     !uuid(l.leaseId)||!uuid(l.principalId)||!uuid(l.sessionId)||!positive(l.fence)||!positive(l.expiresAt))return fail();
+ function bind(input:HostedTransferScope|HostedCleanupScope):ExecutionScope{
+  const l=input?.lease;
+  if(!exact(l,'expiresAt,fence,kind,leaseId,phase,principalId,sessionId')||
+     l.phase!=='active'||!uuid(l.leaseId)||!uuid(l.principalId)||!uuid(l.sessionId)||
+     !positive(l.fence)||!positive(l.expiresAt))return fail();
+  let method:string|null=null,path:string|null=null,job:readonly string[]|null=null;
+  if(purpose==='transfer'){
+   if(!('method' in input)||!exact(input,'lease,method,path'))return fail();
+   const route=storageRoute(input.path);
+   if(!route||route.admission==='local'||route.admission!==l.kind||
+      !route.methods.includes(input.method))return fail();
+   method=input.method;path=input.path;
+  }else{
+   if(!('jobId' in input)||!exact(input,'jobId,kind,lease,targetId')||l.kind!=='cleanup'||
+      !uuid(input.jobId)||!uuid(input.targetId)||!['applicant','output','multipart'].includes(input.kind))return fail();
+   job=Object.freeze([input.jobId,input.kind,input.targetId]);
+  }
   const bound={authorityId:identity.authorityId,epoch:identity.epoch,
    leaseId:l.leaseId,fence:l.fence,principalId:l.principalId,sessionId:l.sessionId,
-   kind:l.kind,method:input.method,path:input.path,manifestDigest,expiresAt:l.expiresAt};
-  // The operation digest binds route and lease, not the original browser
-  // body. Individual outbound requests bind exact method, URL, headers and bytes.
-  return Object.freeze({...bound,intentDigest:digest(['tw-operation-v1',bound])});
+   kind:l.kind,method,path,manifestDigest,expiresAt:l.expiresAt};
+  // Preserve the existing transfer digest contract. Cleanup binds the
+  // exact private job and target without exposing either in a public path.
+  return Object.freeze({...bound,intentDigest:digest(purpose==='transfer'?['tw-operation-v1',bound]:['tw-cleanup-v1',bound,job])});
  }
- return Object.freeze({async run(input,signal,work){
+ return Object.freeze({async run(input:HostedTransferScope|HostedCleanupScope,signal:AbortSignal,work:(scopedFetch:typeof fetch)=>Promise<Response>){
   const scope=bind(input);
   if(!signal||signal.aborted||typeof work!=='function')return fail();
   const fresh=()=>{const n=clock();if(signal.aborted||!Number.isSafeInteger(n)||n<0||n>=scope.expiresAt)return fail();};
@@ -192,4 +210,13 @@ export function createHostedExecutionBroker(config:HostedBrokerConfig):HostedTra
    return fail();
   }finally{open=false;}
  }});
+}
+
+
+// Separate factory instances, ports and secret keys per purpose.
+export function createHostedExecutionBroker(config:HostedBrokerConfig):HostedTransferBroker{
+ return createPurposeBroker(config,'transfer');
+}
+export function createHostedCleanupExecutionBroker(config:HostedBrokerConfig):HostedCleanupBroker{
+ return createPurposeBroker(config,'cleanup');
 }

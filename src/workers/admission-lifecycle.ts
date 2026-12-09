@@ -1,7 +1,7 @@
 // Server-owned candidate only. No public route or production registration.
 import {randomUUID} from 'node:crypto';
 import type {createAdmissionAuthority} from './distributed-admission-authority.ts';
-import type {AdmissionLease} from './distributed-storage-admission.ts';
+import type {AdmissionKind,AdmissionLease} from './distributed-storage-admission.ts';
 import type {VerifiedActor} from '../storage/transfer-repository.ts';
 type Authority=Pick<ReturnType<typeof createAdmissionAuthority>,'apply'|'settle'>;
 type Verify=()=>Promise<VerifiedActor>;
@@ -10,8 +10,8 @@ const fail=():never=>{throw Error('ADMISSION_LIFECYCLE_UNAVAILABLE');};
 const uuid=(x:unknown):x is string=>typeof x==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(x);
 function actor(a:VerifiedActor){if(!uuid(a?.principalId)||!uuid(a?.sessionId))return fail();return Object.freeze({principalId:a.principalId,sessionId:a.sessionId});}
 function same(a:VerifiedActor,b:VerifiedActor){return a.principalId===b.principalId&&a.sessionId===b.sessionId;}
-type Ref={leaseId:string;fence:number;principalId:string;sessionId:string;kind:'read'|'write'};
-function receipt(l:AdmissionLease|undefined,scope:{principalId:string;sessionId:string;leaseId:string;kind:'read'|'write'},phase:'reserved'|'active',clock:()=>number,fence?:number):AdmissionLease{
+type Ref={leaseId:string;fence:number;principalId:string;sessionId:string;kind:AdmissionKind};
+function receipt(l:AdmissionLease|undefined,scope:{principalId:string;sessionId:string;leaseId:string;kind:AdmissionKind},phase:'reserved'|'active',clock:()=>number,fence?:number):AdmissionLease{
  if(!l||Object.keys(l).sort().join(',')!=='expiresAt,fence,kind,leaseId,phase,principalId,sessionId'||l.leaseId!==scope.leaseId||l.kind!==scope.kind||!same(l,scope)||l.phase!==phase||!Number.isSafeInteger(l.fence)||l.fence<1||fence!==undefined&&l.fence!==fence||!Number.isSafeInteger(l.expiresAt)||l.expiresAt<=clock())return fail();
  return Object.freeze({...l});
 }
@@ -20,11 +20,11 @@ export class AdmissionBusy extends Error{constructor(){super('ADMISSION_BUSY');}
 // Work MUST observe the signal and settle all provider execution before
 // returning. The independent authority verifier must prove that fact; neither
 // a returned value nor elapsed timeout constitutes proof by itself.
-// Cleanup has its own identity and is deliberately excluded here.
-export function createAdmissionLifecycle(authority:Authority,verify:Verify,clock=Date.now,makeId=randomUUID){
+// Internal shared lifecycle. Only purpose-specific factories below expose it.
+function createPurposeLifecycle(authority:Authority,verify:Verify,allowed:readonly AdmissionKind[],clock:()=>number,makeId:()=>string){
  if(typeof authority?.apply!=='function'||typeof authority?.settle!=='function'||typeof verify!=='function')return fail();
- return async function run<T>(kind:'read'|'write',signal:AbortSignal,work:Work<T>):Promise<T>{
-  if(!['read','write'].includes(kind)||signal.aborted||typeof work!=='function')return fail();
+ return async function run<T>(kind:AdmissionKind,signal:AbortSignal,work:Work<T>):Promise<T>{
+  if(!allowed.includes(kind)||signal.aborted||typeof work!=='function')return fail();
   const pinned=actor(await verify()),leaseId=makeId();
   if(!uuid(leaseId)||signal.aborted)return fail();
   const scope={...pinned,leaseId,kind};
@@ -65,4 +65,16 @@ export function createAdmissionLifecycle(authority:Authority,verify:Verify,clock
    return fail();
   }
  };
+}
+
+// Ordinary storage callers cannot select the cleanup lane.
+export function createAdmissionLifecycle(authority:Authority,verify:Verify,clock=Date.now,makeId=randomUUID){
+ const run=createPurposeLifecycle(authority,verify,['read','write'],clock,makeId);
+ return <T>(kind:'read'|'write',signal:AbortSignal,work:Work<T>)=>run(kind,signal,work);
+}
+// Private operator-only callers must independently verify the exact job and
+// operator session. This is admission, not permission to delete an object.
+export function createCleanupAdmissionLifecycle(authority:Authority,verify:Verify,clock=Date.now,makeId=randomUUID){
+ const run=createPurposeLifecycle(authority,verify,['cleanup'],clock,makeId);
+ return <T>(signal:AbortSignal,work:Work<T>)=>run('cleanup',signal,work);
 }
