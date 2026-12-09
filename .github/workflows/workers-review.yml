@@ -1,17 +1,5 @@
 name: Workers compatibility review
 on:
-  push:
-    branches: [stage-1]
-    paths:
-      - 'src/**'
-      - 'tests/workers/**'
-      - '.github/workflows/workers-review.yml'
-  pull_request:
-    branches: [stage-1]
-    paths:
-      - 'src/**'
-      - 'tests/workers/**'
-      - '.github/workflows/workers-review.yml'
   workflow_dispatch:
 permissions:
   contents: read

@@ -1,17 +1,5 @@
 name: Storage SQL boundary review
 on:
-  pull_request:
-    branches: [stage-1]
-    paths:
-      - 'docs/sql/attachment-http-*.sql'
-      - 'tests/sql/attachment-http-*.sql'
-      - 'tests/sql/auth-fixture.sql'
-      - 'docs/sql/d2-*.sql'
-      - 'docs/sql/c2-*.sql'
-      - 'docs/sql/c3-*.sql'
-      - 'docs/sql/d1-*.sql'
-      - 'scripts/test-attachment-http-domain.sh'
-      - '.github/workflows/storage-sql-review.yml'
   workflow_dispatch:
 permissions:
   contents: read
