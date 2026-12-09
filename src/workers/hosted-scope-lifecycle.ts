@@ -9,6 +9,7 @@ import {transitionAdmission,type AdmissionState} from './distributed-storage-adm
 import type {HostedOwnedPorts} from './hosted-anchored-persistence.ts';
 import type {AdmissionPersistence} from './distributed-admission-authority.ts';
 import type {WitnessIdentity} from './monotonic-recovery-witness.ts';
+import {createHostedRecoveryRetention} from './hosted-recovery-retention.ts';
 const fail=():never=>{throw Error('HOSTED_SCOPE_LIFECYCLE_UNAVAILABLE');};
 const hash=(s:string)=>createHash('sha256').update(s,'utf8').digest('hex');
 const uuid=(x:unknown):x is string=>typeof x==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(x);
@@ -64,6 +65,7 @@ async function replace(port:AdmissionPersistence,expected:string,next:string){
 export function createHostedScopeLifecycle(identity:WitnessIdentity,owned:HostedOwnedPorts,verify:RecoveryVerifier,clock=Date.now){
  const id=Object.freeze({...identity}),ports=owned.stores;
  if(!uuid(id.authorityId)||!int(id.epoch,1)||typeof verify!=='function'||typeof clock!=='function')return fail();
+ const retention=createHostedRecoveryRetention(id,ports.evidence,clock);
  let scope:ExecutionScope|undefined,busy=false,spent=false,failed=false;
  const now=()=>{const n=clock();if(!int(n))return fail();return n;};
  async function admission(){
@@ -95,6 +97,7 @@ export function createHostedScopeLifecycle(identity:WitnessIdentity,owned:Hosted
     const e=readExecutionLedgerSnapshot(await read(ports.execution),id.authorityId,id.epoch);
     if(e.scope!==null||e.revision!==0||await read(ports.dispatch)!==HOSTED_IDLE_GATE)return fail();
     if(new TextEncoder().encode(raw).byteLength>8192)return fail();
+    await retention.assertCapacity();
     const next=JSON.stringify({...state,clock:n,active:d});decode(next,id);
     await replace(ports.scopes,raw,next);
     await replace(ports.dispatch,HOSTED_IDLE_GATE,initialHostedDispatchGate(s,n));
@@ -123,6 +126,11 @@ export function createHostedScopeLifecycle(identity:WitnessIdentity,owned:Hosted
     if(a.leases.some(l=>l.leaseId===s.leaseId||l.fence===s.fence)||a.nextFence<=s.fence)return fail();
     const ledger=await read(ports.execution),gate=await read(ports.dispatch),t=sealed(ledger,gate,id);
     if(t.scopeDigest!==d)return fail();
+    const proof=readExecutionLedgerSnapshot(ledger,id.authorityId,id.epoch).barrier?.proofDigest;
+    if(!proof)return fail();
+    // The runtime calls retire only after the actual authority release ack.
+    // This records that acknowledgment, not a new release permission.
+    await retention.recordRelease(s,proof,hash(ledger));
     const n=now(),archived={scopeDigest:d,leaseId:s.leaseId,fence:s.fence,ledger,gate,retiredAt:n};
     // Archive complete evidence first. Interrupted steps retain ownership
     // and cannot be automatically resumed or used to open another scope.

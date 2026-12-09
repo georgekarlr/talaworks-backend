@@ -1,5 +1,5 @@
-// Owner-scoped six-domain checkpoint composition. The existing witness
-// schema is retained: executionDigest binds both execution, dispatch, cleanup job and scope archive
+// Owner-scoped seven-domain checkpoint composition. The existing witness
+// schema is retained: executionDigest binds both execution, dispatch, cleanup job, scope archive and recovery evidence
 // records, using a domain-separated digest envelope. Fresh genesis only.
 import {createHash,randomUUID} from 'node:crypto';
 import type {AdmissionPersistence,AdmissionTransaction} from './distributed-admission-authority.ts';
@@ -14,7 +14,7 @@ import {hostedScopeDigest} from './hosted-dispatch-gate.ts';
 import type {HostedFenceCoordinator} from './hosted-fenced-transport.ts';
 import type {HostedDispatchCall,HostedOutboundRequest} from './hosted-execution-broker.ts';
 const fail=():never=>{throw Error('HOSTED_ANCHORED_PERSISTENCE_UNAVAILABLE');};
-const domains=['admission','journal','execution','dispatch','jobs','scopes'] as const;
+const domains=['admission','journal','execution','dispatch','jobs','scopes','evidence'] as const;
 type Domain=typeof domains[number];
 type Bytes=Readonly<Record<Domain,string>>;
 type Stores=Readonly<Record<Domain|'owner'|'witness'|'anchor',AdmissionPersistence>>;
@@ -22,9 +22,9 @@ const eq=(a:unknown,b:unknown)=>JSON.stringify(a)===JSON.stringify(b);
 const bounded=(x:unknown):x is string=>typeof x==='string'&&x.length>0&&x.length<=32768&&new TextEncoder().encode(x).length<=32768;
 const hash=(x:string)=>createHash('sha256').update(x,'utf8').digest('hex');
 export function hostedCheckpointVector(raw:Bytes){
- if(!raw||Object.keys(raw).sort().join(',')!=='admission,dispatch,execution,jobs,journal,scopes'||domains.some(k=>!bounded(raw[k])))return fail();
+ if(!raw||Object.keys(raw).sort().join(',')!=='admission,dispatch,evidence,execution,jobs,journal,scopes'||domains.some(k=>!bounded(raw[k])))return fail();
  return recoveryWitnessVector({admission:raw.admission,journal:raw.journal,
-  execution:JSON.stringify(['tw-hosted-execution-dispatch-jobs-scopes-v1',hash(raw.execution),hash(raw.dispatch),hash(raw.jobs),hash(raw.scopes)])});
+  execution:JSON.stringify(['tw-hosted-execution-dispatch-jobs-scopes-evidence-v1',hash(raw.execution),hash(raw.dispatch),hash(raw.jobs),hash(raw.scopes),hash(raw.evidence)])});
 }
 async function access(store:AdmissionPersistence,expected?:string,next?:string){
  let value:string|undefined,called=false,closed=false;
@@ -49,16 +49,16 @@ export type HostedOwnedPorts=Readonly<{
 // be used by any other operational component or legacy deployment.
 // One active scope at a time; explicit owner-scoped provisioning and retirement.
 export function createHostedAnchoredPersistence(input:WitnessIdentity,stores:Stores,authorize:Authorize,clock=Date.now){
- if(!stores||Object.keys(stores).sort().join(',')!=='admission,anchor,dispatch,execution,jobs,journal,owner,scopes,witness'||
- Object.values(stores).some(p=>typeof p?.transaction!=='function')||new Set(Object.values(stores)).size!==9||
+ if(!stores||Object.keys(stores).sort().join(',')!=='admission,anchor,dispatch,evidence,execution,jobs,journal,owner,scopes,witness'||
+ Object.values(stores).some(p=>typeof p?.transaction!=='function')||new Set(Object.values(stores)).size!==10||
  typeof authorize!=='function'||typeof clock!=='function')return fail();
  const id=Object.freeze({authorityId:input.authorityId,epoch:input.epoch}),raw=Object.freeze({...stores});
  const owner=createHostedExclusiveOwner(id,raw.owner);
  const witness=createAnchoredRecoveryWitness(id,createRecoveryWitness(id,raw.witness),createRecoveryAnchor(id,raw.anchor));
  let busy=false,failed=false;
  async function read():Promise<Bytes>{
-  const admission=await access(raw.admission),journal=await access(raw.journal),execution=await access(raw.execution),dispatch=await access(raw.dispatch),jobs=await access(raw.jobs),scopes=await access(raw.scopes);
-  return Object.freeze({admission,journal,execution,dispatch,jobs,scopes});
+  const admission=await access(raw.admission),journal=await access(raw.journal),execution=await access(raw.execution),dispatch=await access(raw.dispatch),jobs=await access(raw.jobs),scopes=await access(raw.scopes),evidence=await access(raw.evidence);
+  return Object.freeze({admission,journal,execution,dispatch,jobs,scopes,evidence});
  }
  return Object.freeze({
   async run<T>(work:(ports:HostedOwnedPorts)=>Promise<T>):Promise<T>{
@@ -154,7 +154,7 @@ export function createHostedAnchoredPersistence(input:WitnessIdentity,stores:Sto
      }
     });
     const ports=Object.freeze({admission:persistence('admission'),journal:persistence('journal'),
-     execution:persistence('execution'),dispatch:persistence('dispatch'),jobs:persistence('jobs'),scopes:persistence('scopes')});
+     execution:persistence('execution'),dispatch:persistence('dispatch'),jobs:persistence('jobs'),scopes:persistence('scopes'),evidence:persistence('evidence')});
     await matched();
     const result=await work(Object.freeze({stores:ports,witness:async()=>{
      if(transactionActive||coordinating)return fail();await matched();return id;

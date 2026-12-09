@@ -11,6 +11,7 @@ import {hostedScopeDigest,readHostedDispatchGateSnapshot} from './hosted-dispatc
 import type {HostedOwnedPorts} from './hosted-anchored-persistence.ts';
 import type {WitnessIdentity} from './monotonic-recovery-witness.ts';
 import {recoveryDigest,type RecoveryChallenge,type RecoveryEvidencePair,type RecoveryEvidenceSource,type createHostedRecoveryEvidenceVerifier} from './hosted-recovery-evidence.ts';
+import {createHostedRecoveryRetention} from './hosted-recovery-retention.ts';
 type VerifyPair=Awaited<ReturnType<typeof createHostedRecoveryEvidenceVerifier>>;
 const fail=():never=>{throw Error('HOSTED_RECOVERY_VERIFIER_UNAVAILABLE');};
 const exact=(x:unknown,k:string)=>!!x&&typeof x==='object'&&!Array.isArray(x)&&Object.keys(x).sort().join(',')===k;
@@ -31,6 +32,7 @@ async function read(port:AdmissionPersistence){
 export function createHostedRecoveryVerifiers(id:WitnessIdentity,owned:HostedOwnedPorts,source:RecoveryEvidenceSource,verifyPair:VerifyPair,clock=Date.now){
  if(typeof source!=='function'||typeof verifyPair!=='function'||typeof clock!=='function')return fail();
  const identity=Object.freeze({...id}),ports=owned.stores;
+ const retention=createHostedRecoveryRetention(identity,ports.evidence,clock);
  let busy=false,failed=false,settlementSpent=false;
  let certificate:Readonly<{challenge:RecoveryChallenge;frozen:ExecutionLedger;pair:RecoveryEvidencePair;proofDigest:string}>|undefined;
  async function epoch(){
@@ -73,6 +75,8 @@ export function createHostedRecoveryVerifiers(id:WitnessIdentity,owned:HostedOwn
   const proof=await verifyPair(challenge,pair);
   const after=await observe(s,phase);
   if(!eq(before,after)||clock()>=proof.expiresAt)return fail();
+  await retention.record(challenge,pair,proof);
+  if(clock()>=proof.expiresAt)return fail();
   certificate=Object.freeze({challenge,frozen:before.ledger,pair,proofDigest:proof.proofDigest});
   return Object.freeze({authorityId:identity.authorityId,epoch:identity.epoch,barrierId:challenge.barrierId,snapshotDigest:frozenDigest,proofDigest:proof.proofDigest});
  });
@@ -87,6 +91,8 @@ export function createHostedRecoveryVerifiers(id:WitnessIdentity,owned:HostedOwn
     if(!phase||lease.phase!==phase||!leaseKeys.every(k=>lease[k]===s[k])||
      !(['leaseId','fence','principalId','sessionId','kind'] as const).every(k=>command[k]===s[k]))return fail();
     settlementSpent=true;
+    const retained=await retention.find(s);
+    if(retained.phase!=='certification-recorded'||retained.proofDigest!==c.proofDigest||!eq(retained.challenge,c.challenge)||!eq(retained.pair,c.pair))return fail();
     const before=await observe(s,phase),sealed=before.ledger,frozen=c.frozen;
     if(!eq(before.lease,lease)||sealed.revision!==frozen.revision+1||sealed.clock<frozen.clock||
      sealed.barrier?.proofDigest!==c.proofDigest||sealed.barrier.id!==c.challenge.barrierId||
@@ -102,6 +108,8 @@ export function createHostedRecoveryVerifiers(id:WitnessIdentity,owned:HostedOwn
     const proof=await verifyPair(c.challenge,current);
     const after=await observe(s,phase);
     if(!eq(before,after)||proof.proofDigest!==c.proofDigest||clock()>=proof.expiresAt)return fail();
+    await retention.authorizeSettlement(s,c.proofDigest,recoveryDigest(after.ledgerRaw),command.type);
+    if(clock()>=proof.expiresAt)return fail();
     return true;
    });
   }catch{return false;}
