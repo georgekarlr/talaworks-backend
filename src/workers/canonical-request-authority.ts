@@ -89,9 +89,13 @@ type Bindings=Readonly<Record<string,unknown>>;
 // All calls must originate from the exclusive reviewed serving Worker.
 export class CanonicalRequestAdmissionObject{
  private apply:ReturnType<typeof createCanonicalRequestAuthority>;
- constructor(state:{storage:AdmissionObjectStorage},env:Bindings){
+ private authorityId:string;
+ constructor(state:{storage:AdmissionObjectStorage;id:{toString:()=>string}},env:Bindings){
   const authorityId=env.TALAWORKS_CANONICAL_ADMISSION_ID,limit=env.TALAWORKS_CANONICAL_ADMISSION_LIMIT,leaseMs=env.TALAWORKS_CANONICAL_ADMISSION_LEASE_MS;
   if(!uuid(authorityId)||typeof limit!=='string'||! /^(1|2)$/.test(limit)||typeof leaseMs!=='string'||! /^[1-9][0-9]{3,5}$/.test(leaseMs))return fail();
+  const expected=env.TALAWORKS_CANONICAL_ADMISSION_OBJECT_ID;
+  if(typeof expected!=='string'||! /^[0-9a-f]{64}$/.test(expected)||state.id?.toString()!==expected)return fail();
+  this.authorityId=authorityId;
   this.apply=createCanonicalRequestAuthority({authorityId,limit:Number(limit),leaseMs:Number(leaseMs)},state.storage);
  }
  async fetch(request:Request){
@@ -100,8 +104,10 @@ export class CanonicalRequestAdmissionObject{
    const u=new URL(request.url);
    if(u.origin!==internalOrigin||u.pathname!=='/transition'||u.search||request.method!=='POST'||request.headers.get('content-type')!=='application/json'||request.headers.has('content-encoding')||!request.body)return fail();
    const bytes=await collectStorageResponse(new Response(request.body),2048,null,AbortSignal.any([request.signal,AbortSignal.timeout(5000)]));
-   const result=await this.apply(JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes)));
-   return Response.json(result,{headers});
+   const envelope=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));
+   if(!exact(envelope,'authorityId,command,version')||envelope.version!==2||envelope.authorityId!==this.authorityId)return fail();
+   const result=await this.apply(envelope.command);
+   return Response.json({version:2,authorityId:this.authorityId,result},{headers});
   }catch{return Response.json({error:'ADMISSION_UNAVAILABLE'},{status:503,headers});}
  }
 }

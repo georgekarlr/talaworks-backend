@@ -9,7 +9,10 @@ import {hostedStorageAdmission} from './storage-routes.ts';
 import {collectStorageResponse,MAX_STORAGE_JSON_RESPONSE} from './storage-response.ts';
 import {MAX_STAGED_BYTES} from '../storage/staged-object-verifier.ts';
 import type {VerifiedActor} from '../storage/transfer-repository.ts';
-export type CanonicalRequestAdmissionBinding=Readonly<{fetch:(request:Request)=>Promise<Response>}>;
+export type CanonicalRequestAdmissionBinding=Readonly<{authorityId:string;fetch:(request:Request)=>Promise<Response>}>;
+// Free-plan external subrequest ceiling is 50. Reserve ten for initial
+// authentication and platform overhead; no assertion of CPU/memory fit.
+export const CANONICAL_OUTBOUND_CALL_LIMIT=40;
 type Lane='identity'|'machine'|'provider';
 const fail=():never=>{throw Error('CANONICAL_REQUEST_ADMISSION_UNAVAILABLE');};
 const uuid=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(v);
@@ -43,20 +46,26 @@ function responseLimit(project:string,lane:Lane,input:unknown,init:RequestInit|u
  const p=u.pathname.split('/');
  if(method==='POST'&&/^api[0-9]+\.backblazeb2\.com$/.test(u.hostname)&&!u.search&&p.length===4&&p[1]==='b2api'&&p[2]==='v4'&&
  ['b2_list_buckets','b2_list_file_versions','b2_list_unfinished_large_files','b2_list_parts','b2_get_upload_url','b2_get_upload_part_url','b2_start_large_file','b2_finish_large_file'].includes(p[3]))return 65536;
- if(method==='POST'&&/^pod-[a-z0-9-]+\.backblaze\.com$/.test(u.hostname)&&p[1]==='b2api'&&p[2]==='v4'&&['b2_upload_file','b2_upload_part'].includes(p[3]))return 65536;
+ if(method==='POST'&&/^pod-[a-z0-9-]+\.backblaze\.com$/.test(u.hostname)&&p[1]==='b2api'&&p[2]==='v4'){
+  const opaque=/^[A-Za-z0-9._-]{1,512}$/;
+  if(['b2_upload_file','b2_upload_part'].includes(p[3])&&p.length===6&&!u.search&&opaque.test(p[4])&&opaque.test(p[5]))return 65536;
+  if(p[3]==='b2_upload_file'&&p.length===4&&[...u.searchParams.keys()].sort().join(',')==='bucket,cvt'&&opaque.test(u.searchParams.get('bucket')??'')&&opaque.test(u.searchParams.get('cvt')??''))return 65536;
+ }
  return fail();
 }
 type Scope={open:boolean;failed:boolean;pending:number;calls:number;signal:AbortSignal;lease:Readonly<AdmissionLease>};
 export function createCanonicalRequestAdmission(binding:CanonicalRequestAdmissionBinding,project:string){
- if(typeof binding?.fetch!=='function'||new URL(project).origin!==project||!/^https:\/\/[a-z0-9]+\.supabase\.co$/.test(project))return fail();
- const call=binding.fetch.bind(binding),scopes=new WeakMap<Readonly<AdmissionLease>,Scope>();
+ if(!uuid(binding?.authorityId)||typeof binding?.fetch!=='function'||new URL(project).origin!==project||!/^https:\/\/[a-z0-9]+\.supabase\.co$/.test(project))return fail();
+ const authorityId=binding.authorityId,call=binding.fetch.bind(binding),scopes=new WeakMap<Readonly<AdmissionLease>,Scope>();
  async function rpc(command:unknown){
-  const body=JSON.stringify(command);if(body.length>2048)return fail();
+  const body=JSON.stringify({version:2,authorityId,command});if(new TextEncoder().encode(body).length>2048)return fail();
   const signal=AbortSignal.timeout(10000);
   const response=await call(new Request('https://canonical-request-admission.internal/transition',{method:'POST',headers:{'content-type':'application/json'},body,signal,redirect:'manual'}));
   if(response.status!==200||response.headers.get('content-type')?.split(';')[0].trim()!=='application/json'||response.headers.has('content-encoding')){void response.body?.cancel().catch(()=>{});return fail();}
   const bytes=await collectStorageResponse(response,2048,null,signal);
-  return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));
+  const envelope=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));
+  if(!exact(envelope,'authorityId,result,version')||envelope.version!==2||envelope.authorityId!==authorityId)return fail();
+  return envelope.result;
  }
  function active(raw:unknown,expected:{leaseId:string;principalId:string;sessionId:string;kind:'read'|'write'},prior?:Readonly<AdmissionLease>){
   if(!exact(raw,'code,lease'))return fail();
@@ -104,7 +113,7 @@ export function createCanonicalRequestAdmission(binding:CanonicalRequestAdmissio
   return async(input,init)=>{
    let response:Response|undefined;
    try{
-    live(s);if(s.pending!==0||++s.calls>64)return fail();s.pending++;
+    live(s);if(s.pending!==0||++s.calls>CANONICAL_OUTBOUND_CALL_LIMIT)return fail();s.pending++;
     const max=responseLimit(project,lane,input,init);
     active(await rpc({action:'observe',lease}),{leaseId:lease.leaseId,principalId:lease.principalId,sessionId:lease.sessionId,kind:lease.kind as 'read'|'write'},lease);
     live(s);
