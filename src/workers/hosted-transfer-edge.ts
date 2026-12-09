@@ -14,6 +14,7 @@ import type {VerifiedActor} from '../storage/transfer-repository.ts';
 type Env=Readonly<Record<string,unknown>>;
 type Authority=Parameters<typeof createStorageEdgeAdmission>[0];
 type Application=ReturnType<typeof composeHttpStorageApi>;
+export type HostedBridgeContext=Readonly<{bindings:unknown;ctx:unknown}>;
 export type HostedTransferScope=Readonly<{
  lease:Readonly<AdmissionLease>;method:string;path:string;
 }>;
@@ -29,7 +30,7 @@ export type HostedTransferBroker=Readonly<{
 // Host-specific internal application bridge. Must preserve actor continuity
 // and use the supplied scoped transport for application outbound I/O.
 export type HostedTransferBridge=(request:Request,actor:Readonly<VerifiedActor>,
- application:Application,scopedFetch:typeof fetch)=>Promise<Response>;
+ application:Application,scopedFetch:typeof fetch,context:HostedBridgeContext)=>Promise<Response>;
 const fail=():never=>{throw Error('HOSTED_TRANSFER_EDGE_UNAVAILABLE');};
 const denyFetch:typeof fetch=async()=>fail();
 
@@ -48,7 +49,8 @@ export function createHostedTransferEdge(
  const distributed=createStorageEdgeAdmission(authority,clock);
  const frontend=base.allowedOrigin;
  const edge=createStorageEdgeDispatcher(frontend,configured.capabilities,verify,
-  async(request,actor,lease)=>{
+  async()=>fail(),distributed);
+ async function dispatch(request:Request,actor:VerifiedActor,lease:Readonly<AdmissionLease>|undefined,context:HostedBridgeContext){
    const url=new URL(request.url),route=storageRoute(url.pathname);
    if(!route||route.admission==='local'||!route.methods.includes(request.method)||
     !lease||lease.phase!=='active'||lease.kind!==route.admission||
@@ -80,7 +82,7 @@ export function createHostedTransferEdge(
       const runtime=createWorkerHostedTransferRuntime(env,config,scopedFetch);
       if(!runtime)return fail();
       const application=composeHttpStorageApi(base,runtime);
-      completed=await bridge(request,pinned,application,scopedFetch);
+      completed=await bridge(request,pinned,application,scopedFetch,context);
       if(!(completed instanceof Response)||request.signal.aborted||lease.expiresAt<=clock())return fail();
       return completed;
      }finally{active=false;}
@@ -91,15 +93,15 @@ export function createHostedTransferEdge(
     if(completed?.body)void completed.body.cancel().catch(()=>{});
     return fail();
    }finally{open=false;}
-  },distributed);
+ }
  // Local-classified routes have no distributed lease in the existing edge.
  // Explicitly deny them in this partial composition, including local writes.
  // No capabilities endpoint, public registration or direct dispatch escape.
- return async(request:Request):Promise<Response>=>{
+ return async(request:Request,context:HostedBridgeContext):Promise<Response>=>{
   const route=storageRoute(new URL(request.url).pathname);
-  if(!route||route.admission==='local'){
+  if(!context||!route||route.admission==='local'){
    return Response.json({error:'SERVICE_UNAVAILABLE'},{status:503,headers:{'cache-control':'no-store','x-content-type-options':'nosniff'}});
   }
-  return edge(request,env as Record<string,unknown>);
+  return edge(request,env as Record<string,unknown>,(normalized,actor,lease)=>dispatch(normalized,actor,lease,context));
  };
 }
