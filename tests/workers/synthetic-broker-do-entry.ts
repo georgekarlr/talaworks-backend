@@ -1,14 +1,17 @@
 // CI-only composed synthetic broker, admission and prepared journal.
-// No real provider, reusable dispatch grant, release, or production binding.
+// No real provider, reusable dispatch grant, or production binding.
+// Explicit reconciliation below is synthetic-only.
 import {DurableObject} from 'cloudflare:workers';
 import {durableAdmissionPersistence,type AdmissionObjectStorage} from '../../src/workers/durable-admission-persistence.ts';
 import {createAdmissionAuthority,initialAdmissionRecord} from '../../src/workers/distributed-admission-authority.ts';
 import {createPreparedCheckpointJournal,initialPreparedJournal,type PreparedJournal} from '../../src/workers/prepared-admission-journal.ts';
 import {admissionCheckpoint} from '../../src/workers/admission-checkpoint.ts';
 import {preparedAdmissionPersistence} from '../../src/workers/prepared-admission-persistence.ts';
-import {createExecutionLedger,initialExecutionLedger,type ExecutionScope,type RecoveryObservation} from '../../src/workers/execution-recovery-ledger.ts';
+import {createExecutionLedger,initialExecutionLedger,type ExecutionScope,type RecoveryObservation,type SealedExecutionEvidence} from '../../src/workers/execution-recovery-ledger.ts';
 import {createExecutionAuthorization} from '../../src/workers/execution-authorization.ts';
 import {createSyntheticExecutionBroker} from '../../src/workers/synthetic-execution-broker.ts';
+import {createSyntheticRecoveryVerifier} from '../../src/workers/synthetic-recovery-verifier.ts';
+import type {SettlementVerifier} from '../../src/workers/distributed-admission-authority.ts';
 import type {AdmissionLease} from '../../src/workers/distributed-storage-admission.ts';
 const uid=(n:number)=>'10000000-0000-4000-8000-'+String(n).padStart(12,'0');
 const config={authorityId:uid(100),policy:{storageLimit:1,cleanupLimit:1,leaseMs:1000}},identity={authorityId:config.authorityId,epoch:3},h='a'.repeat(64),j='b'.repeat(64),barrierId=uid(9);
@@ -17,8 +20,8 @@ const actor={principalId:uid(2),sessionId:uid(3)},ref={...actor,leaseId:uid(1),k
 const scope:ExecutionScope={...ref,...identity,expiresAt:1100,method:'POST',path:'/api/v1/data-submissions/'+uid(4)+'/attachment-reservations/'+uid(5)+'/transfer',manifestDigest:h,intentDigest:j};
 const fail=():never=>{throw Error('FIXTURE_BROKER_UNAVAILABLE');};
 type JournalStub=PreparedJournal&{provision:()=>Promise<void>;status:()=>Promise<unknown>};
-type AdmissionStub={provision:()=>Promise<void>;activate:(group:string)=>Promise<unknown>;observeActive:(group:string,lease:AdmissionLease)=>Promise<AdmissionLease>;quarantine:(group:string)=>Promise<unknown>;inspect:(group:string)=>Promise<unknown>};
-type BrokerStub={provision:()=>Promise<void>;exercise:(group:string,action:string)=>Promise<unknown>};
+type AdmissionStub={provision:()=>Promise<void>;activate:(group:string)=>Promise<unknown>;observeActive:(group:string,lease:AdmissionLease)=>Promise<AdmissionLease>;quarantine:(group:string)=>Promise<unknown>;inspect:(group:string)=>Promise<unknown>;reconcile:(group:string,variant:string)=>Promise<unknown>;reuse:(group:string)=>Promise<unknown>};
+type BrokerStub={provision:()=>Promise<void>;exercise:(group:string,action:string)=>Promise<unknown>;readSealed:(group:string)=>Promise<SealedExecutionEvidence>};
 type Env={JOURNAL:{getByName:(n:string)=>JournalStub};ADMISSION:{getByName:(n:string)=>AdmissionStub};BROKER:{getByName:(n:string)=>BrokerStub};SYNTHETIC:{fetch:(r:Request)=>Promise<Response>}};
 function storage(ctx:{storage:unknown}){return ctx.storage as AdmissionObjectStorage;}
 async function seed(s:AdmissionObjectStorage,raw:string){
@@ -35,11 +38,15 @@ export class BrokerJournalFixture extends DurableObject<Env>{
 }
 export class BrokerAdmissionFixture extends DurableObject<Env>{
  async provision(){await seed(storage(this.ctx),initial);}
- private authority(group:string){
+ private recovering=false;
+ private authority(group:string,verify:SettlementVerifier=async()=>false,loseAdvance=()=>false){
   if(!groups.includes(group))return fail();
   // Fresh private stub for each command.
-  const journal:PreparedJournal={claim:id=>this.env.JOURNAL.getByName(group).claim(id),prepare:(t,n)=>this.env.JOURNAL.getByName(group).prepare(t,n),advance:(t,n)=>this.env.JOURNAL.getByName(group).advance(t,n)};
-  return createAdmissionAuthority(config,preparedAdmissionPersistence(config.authorityId,durableAdmissionPersistence(storage(this.ctx)),journal),()=>100,async()=>false);
+  const journal:PreparedJournal={claim:id=>this.env.JOURNAL.getByName(group).claim(id),prepare:(t,n)=>this.env.JOURNAL.getByName(group).prepare(t,n),advance:async(t,n)=>{
+   const result=await this.env.JOURNAL.getByName(group).advance(t,n);
+   if(loseAdvance())return fail();return result;
+  }};
+  return createAdmissionAuthority(config,preparedAdmissionPersistence(config.authorityId,durableAdmissionPersistence(storage(this.ctx)),journal),()=>100,verify);
  }
  async activate(group:string){
   const a=this.authority(group),{fence,...r}=ref;
@@ -50,6 +57,31 @@ export class BrokerAdmissionFixture extends DurableObject<Env>{
  observeActive(group:string,l:AdmissionLease){return this.authority(group).observeActive(l);}
  quarantine(group:string){return this.authority(group).apply({type:'uncertain',...ref});}
  inspect(group:string){return this.authority(group).inspect();}
+ async reconcile(group:string,variant:string){
+  if(!groups.includes(group)||!['exact','fence','ordinary','deny','lost'].includes(variant)||this.recovering)return fail();
+  // Only one local recovery operator invocation at a time. This guard
+  // is not a durable multi-owner lock; the prepared authority still
+  // compares the exact historical lease and checkpoint.
+  this.recovering=true;
+  let armed=false;
+  try{
+   const verifier=createSyntheticRecoveryVerifier(scope,barrierId,{readSealed:()=>this.env.BROKER.getByName(group).readSealed(group)},async()=>identity,async(evidence,lease)=>{
+    const response=await this.env.SYNTHETIC.fetch(new Request('https://synthetic.fixture.invalid/approve',{method:'POST',redirect:'manual',headers:{'content-type':'application/json'},body:JSON.stringify({group,body:{evidence,lease,variant}})}));
+    if(response.status!==200)return false;
+    const result=await response.json() as {approved?:boolean};
+    if(result.approved!==true)return false;
+    if(variant==='lost')armed=true;
+    return true;
+   });
+   const a=this.authority(group,verifier,()=>{if(!armed)return false;armed=false;return true;});
+   return await a.settle({...ref,type:variant==='ordinary'?'settled':'reconciled',fence:variant==='fence'?99:ref.fence});
+  }finally{this.recovering=false;}
+ }
+ async reuse(group:string){
+  if(this.recovering)return fail();
+  const {fence,...r}=ref;
+  return this.authority(group).apply({type:'acquire',...r});
+ }
 }
 export class SyntheticBrokerFixture extends DurableObject<Env>{
  private owner:Awaited<ReturnType<typeof createSyntheticExecutionBroker>>|undefined;
@@ -66,6 +98,7 @@ export class SyntheticBrokerFixture extends DurableObject<Env>{
   const port=durableAdmissionPersistence(storage(this.ctx));
   return createExecutionLedger(config.authorityId,identity.epoch,port,()=>100,async(snapshot,snapshotDigest)=>await this.synthetic(group,'proof',{snapshot,snapshotDigest}) as RecoveryObservation);
  }
+ async readSealed(group:string){if(!groups.includes(group))return fail();return this.ledger(group).readSealed();}
  async exercise(group:string,action:string){
   if(!groups.includes(group))return fail();
   if(action==='inspect')return this.ledger(group).inspect();
@@ -118,6 +151,11 @@ export default{
    if(action==='quarantine')return Response.json(await a.quarantine(group));
    if(action==='capacity')return Response.json(await a.inspect(group));
    if(action==='journal')return Response.json(await j.status());
+   if(action==='sealed')return Response.json(await b.readSealed(group));
+   if(action==='reconcile'||action==='reconcile-fence'||action==='reconcile-ordinary'||action==='reconcile-deny'||action==='reconcile-lost'){
+    return Response.json(await a.reconcile(group,action==='reconcile'?'exact':action.slice('reconcile-'.length)));
+   }
+   if(action==='reuse')return Response.json(await a.reuse(group));
    return Response.json(await b.exercise(group,action));
   }catch{return Response.json({error:'FIXTURE_BROKER_UNAVAILABLE'},{status:503});}
  }
