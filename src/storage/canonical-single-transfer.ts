@@ -43,6 +43,18 @@ export function createCanonicalSingleTransfer(config:Config){
    return {...common,p_actor:actor.principalId,p_session:actor.sessionId};
   }
   try{
+   // Read-only recovery of a committed receipt for the exact original request.
+   // A null is NOT permission to repeat a prior upload; the one-use claim
+   // remains authoritative. Lost lookup acknowledgment also fails closed.
+   const prior=await rpc('receipt',{...await live(),p_submission:submissionId,p_draft:draftId,p_res:reservationId,
+    p_case_revision:caseRevision,p_revision:revision,p_kind:'single',p_attempt:null,p_bytes:body.byteLength,
+    p_sha256:createHash('sha256').update(body).digest('hex')});
+   if(prior!==null){
+    if(draftId===null&&!exact(prior,'attachmentId,bytes,mime,revision,slotId,submissionId'))return fail();
+    const result=draftId===null?receipt(prior,submissionId,revision):parseOutputReceipt(prior,submissionId,draftId,revision,body.byteLength);
+    if(result.bytes!==body.byteLength||signal.aborted)return fail();
+    return Object.freeze(result);
+   }
    const raw=await rpc('claim',{...await live(),p_submission:submissionId,p_draft:draftId,p_res:reservationId,
     p_case_revision:caseRevision,p_revision:revision,p_kind:'single'});
    const claim=claimProjection(raw,reservationId,revision),p=raw as Record<string,unknown>;

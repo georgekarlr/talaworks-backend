@@ -91,12 +91,24 @@ export function createCanonicalMultipartTransfer(config:Config){
  }
  return Object.freeze({
   async begin(input:MultipartScope,signal:AbortSignal){
-   const c=context(input,signal),raw=await c.rpc('claim',{...await c.live(),...c.args,p_kind:'multipart'});
-   const claim=claimProjection(raw,c.s.reservationId,c.s.revision),projection=raw as Record<string,unknown>;
-   if(projection.caseRevision!==c.s.caseRevision||projection.transferKind!=='multipart')return fail();
-   const w=await c.work(claim.attemptId);
-   if(JSON.stringify(claim)!==JSON.stringify(w.scope.claim)||!w.dispatchable||w.providerId!==null||w.progress.state!=='start_pending')return fail();
-   const result=await c.adapter(w,'start').start(signal),after=await c.work(claim.attemptId);
+   const c=context(input,signal);
+   const existing=await c.rpc('multipartDiscover',{...await c.live(),...c.args});
+   let sid:string;
+   if(existing===null){
+    const raw=await c.rpc('claim',{...await c.live(),...c.args,p_kind:'multipart'});
+    const claim=claimProjection(raw,c.s.reservationId,c.s.revision),projection=raw as Record<string,unknown>;
+    if(projection.caseRevision!==c.s.caseRevision||projection.transferKind!=='multipart')return fail();
+    sid=claim.attemptId;
+   }else{
+    const progress=parseMultipartProgress(existing);sid=progress.sessionId;
+   }
+   const w=await c.work(sid);
+   // Acknowledged start or unresolved spent start: return canonical progress,
+   // never send a second start. A reserved attempt with no spent operation
+   // may compete for its FIRST durable spend, under the SQL lock.
+   if(w.progress.state!=='start_pending'||!w.dispatchable)return w.progress;
+   if(w.providerId!==null)return fail();
+   const result=await c.adapter(w,'start').start(signal),after=await c.work(sid);
    if(after.providerId!==result.providerId||after.progress.state!=='uploading'||after.generation!==null)return fail();
    return after.progress;
   },
@@ -124,7 +136,16 @@ export function createCanonicalMultipartTransfer(config:Config){
    return Object.freeze({progress:after.progress,providerFinished:true as const});
   },
   async commit(input:MultipartScope,sid:string,signal:AbortSignal){
-   const c=context(input,signal),w=await c.work(sid);
+   const c=context(input,signal);
+   if(!id(sid))return fail();
+   const prior=await c.rpc('receipt',{...await c.live(),...c.args,p_kind:'multipart',p_attempt:sid,p_bytes:null,p_sha256:null});
+   if(prior!==null){
+    if(c.s.draftId===null&&!exact(prior,'attachmentId,bytes,mime,revision,slotId,submissionId'))return fail();
+    const parsed=receipt(prior,c.s.submissionId,c.s.revision);
+    if(parsed.bytes<=5000000||signal.aborted)return fail();
+    return Object.freeze(c.s.draftId===null?parsed:parseOutputReceipt(prior,c.s.submissionId,c.s.draftId,c.s.revision,parsed.bytes));
+   }
+   const w=await c.work(sid);
    if(!opaque(w.generation)||w.progress.state!=='finalize_pending'||w.parts.length!==w.progress.partCount)return fail();
    const {ref,evidence}=await c.adapter(w,'read').verifyStored(signal);
    if(ref.generation!==w.generation||signal.aborted)return fail();
