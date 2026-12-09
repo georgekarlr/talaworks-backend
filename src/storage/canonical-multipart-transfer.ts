@@ -92,7 +92,9 @@ export function createCanonicalMultipartTransfer(config:Config){
  return Object.freeze({
   async begin(input:MultipartScope,signal:AbortSignal){
    const c=context(input,signal),raw=await c.rpc('claim',{...await c.live(),...c.args,p_kind:'multipart'});
-   const claim=claimProjection(raw,c.s.reservationId,c.s.revision),w=await c.work(claim.attemptId);
+   const claim=claimProjection(raw,c.s.reservationId,c.s.revision),projection=raw as Record<string,unknown>;
+   if(projection.caseRevision!==c.s.caseRevision||projection.transferKind!=='multipart')return fail();
+   const w=await c.work(claim.attemptId);
    if(JSON.stringify(claim)!==JSON.stringify(w.scope.claim)||!w.dispatchable||w.providerId!==null||w.progress.state!=='start_pending')return fail();
    const result=await c.adapter(w,'start').start(signal),after=await c.work(claim.attemptId);
    if(after.providerId!==result.providerId||after.progress.state!=='uploading'||after.generation!==null)return fail();

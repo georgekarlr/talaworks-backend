@@ -19,7 +19,7 @@ type Config=Readonly<{
  // Dedicated trusted transports. No legacy runtime or generic proxy.
  machineHttp:typeof fetch;providerHttp:typeof fetch;
 }>;
-type Request=Readonly<{submissionId:string;draftId:string|null;reservationId:string;caseRevision:number;revision:number;bytes:Uint8Array}>;
+type Request=Readonly<{submissionId:string;draftId:string|null;reservationId:string;caseRevision:number|null;revision:number;bytes:Uint8Array}>;
 export function createCanonicalSingleTransfer(config:Config){
  if(config.machine.purpose!=='transfer'||!(config.intentKey instanceof Uint8Array)||config.intentKey.byteLength!==32||
  typeof config.verifyActor!=='function'||typeof config.machineHttp!=='function'||typeof config.providerHttp!=='function')return fail();
@@ -29,7 +29,7 @@ export function createCanonicalSingleTransfer(config:Config){
  const key=new Uint8Array(config.intentKey),verify=config.verifyActor,machineHttp=config.machineHttp,providerHttp=config.providerHttp;
  return Object.freeze({async transfer(input:Request,signal:AbortSignal){
   if(!input||!id(input.submissionId)||!id(input.reservationId)||!(input.draftId===null||id(input.draftId))||
-   !rev(input.caseRevision)||!rev(input.revision)||input.draftId===null&&input.caseRevision!==input.revision||
+   !(rev(input.caseRevision)||input.draftId!==null&&input.caseRevision===null)||!rev(input.revision)||input.draftId===null&&input.caseRevision!==input.revision||
    !(input.bytes instanceof Uint8Array)||input.bytes.byteLength<1||input.bytes.byteLength>MAX_STAGED_BYTES||signal.aborted)return fail();
   const {submissionId,draftId,reservationId,caseRevision,revision}=input,body=Buffer.from(input.bytes);
   const rpc=createCanonicalMachineRpc(machine,createHostedMachineTokenProvider(machine,machineHttp),machineHttp);
@@ -46,15 +46,15 @@ export function createCanonicalSingleTransfer(config:Config){
    const raw=await rpc('claim',{...await live(),p_submission:submissionId,p_draft:draftId,p_res:reservationId,
     p_case_revision:caseRevision,p_revision:revision,p_kind:'single'});
    const claim=claimProjection(raw,reservationId,revision),p=raw as Record<string,unknown>;
-   const keys=['allowedMimeTypes','attemptId','destinationId','draftRevision','expectedBytes','expectedMime','expectedSha256','expiresAt','fingerprint','mode','objectId','partBytes','partCount','reservationId','slotId','transferKind',...(draftId===null?[]:['draftId','submissionId'])].sort().join(',');
-   if(!exact(raw,keys)||!id(p.slotId)||p.transferKind!=='single'||p.partBytes!==null||p.partCount!==null||
+   const keys=['allowedMimeTypes','attemptId','caseRevision','destinationId','draftRevision','expectedBytes','expectedMime','expectedSha256','expiresAt','fingerprint','mode','objectId','partBytes','partCount','reservationId','slotId','transferKind',...(draftId===null?[]:['draftId','submissionId'])].sort().join(',');
+   if(!exact(raw,keys)||!rev(p.caseRevision)||caseRevision!==null&&p.caseRevision!==caseRevision||!id(p.slotId)||p.transferKind!=='single'||p.partBytes!==null||p.partCount!==null||
     draftId!==null&&(p.draftId!==draftId||p.submissionId!==submissionId)||!actor)return fail();
    const destination=destinations.get(claim.destinationId),binding=manifest.find(x=>x.destinationId===claim.destinationId);
    if(!destination||!binding||p.mode!==binding.mode||p.fingerprint!==binding.fingerprint||
     body.byteLength!==claim.expectedBytes||createHash('sha256').update(body).digest('hex')!==claim.expectedSha256||
     signal.aborted||Date.now()>=claim.expiresAt)return fail();
    const scope:CanonicalProviderScope=Object.freeze({claim:Object.freeze({...claim,allowedMimeTypes:Object.freeze([...claim.allowedMimeTypes])}),
-    actor,submissionId,draftId,caseRevision,mode:binding.mode,fingerprint:binding.fingerprint,transferKind:'single',partBytes:null,partCount:null});
+    actor,submissionId,draftId,caseRevision:p.caseRevision,mode:binding.mode,fingerprint:binding.fingerprint,transferKind:'single',partBytes:null,partCount:null});
    let operation:CanonicalDispatchIntent|undefined,observed=false,marked=false;
    const assert=(s:CanonicalProviderScope,i:CanonicalDispatchIntent)=>{
     if(JSON.stringify(s)!==JSON.stringify(scope)||i.attemptId!==claim.attemptId||i.sequence!==1||i.action!=='put'||

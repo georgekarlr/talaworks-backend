@@ -18,6 +18,8 @@ export type MultipartStore=ReturnType<typeof createB2MultipartStore>;
 const fail=():never=>{throw Error('MULTIPART_OUTCOME_UNCONFIRMED');};
 const ownedParts=createOwnedBodyBoundary(fail);
 export const createMultipartBodyCollector=ownedParts.collector;
+// Server-only handoff; handles are consumed exactly once in this domain.
+export const consumeOwnedMultipartBody=ownedParts.consume;
 export type OwnedMultipartBody=OwnedBody;
 export type PartGeometry=Pick<PartIntent,'partNumber'|'offset'|'bytes'>;
 const id=(x:unknown):x is string=>typeof x==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(x);

@@ -18,6 +18,8 @@ export class TransferUnavailable extends Error{
 export type OwnedTransferBody=OwnedBody;
 const ownedBodies=createOwnedBodyBoundary(()=>{throw new TransferUnavailable();});
 export const createTransferBodyCollector=ownedBodies.collector;
+// Server-only, single-use handoff for the canonical runtime. Not a browser API.
+export const consumeOwnedTransferBody=ownedBodies.consume;
 type TransferInput={reservationId:string;expectedRevision:number;bytes:Uint8Array};
 export type OwnedTransferInput={reservationId:string;expectedRevision:number;body:OwnedTransferBody};
 type Store=PrivateObjectStore|((destinationId:string)=>PrivateObjectStore|undefined);

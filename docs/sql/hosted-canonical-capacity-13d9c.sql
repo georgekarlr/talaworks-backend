@@ -83,7 +83,8 @@ declare r tw_identity.attachment_reservations%rowtype;
  n bigint; h text; mime text; expiry timestamptz; part_size bigint; parts integer;
 begin
  if p_actor is null or p_session is null or p_submission is null or p_res is null
- or p_revision is null or p_revision<1 or p_case_revision is null or p_case_revision<1
+ or p_revision is null or p_revision<1
+ or (p_case_revision is null and (p_draft is null or p_kind is distinct from 'single')) or (p_case_revision is not null and p_case_revision<1)
  or p_kind is null or p_kind not in ('single','multipart')
  or tw_identity.actor() is distinct from p_actor
  or current_setting('request.jwt.claims',true)::jsonb->>'session_id' is distinct from p_session::text then
@@ -100,8 +101,9 @@ begin
   perform tw_identity.require_output_draft_scope(p_submission,p_draft);
   o:=tw_identity.output_transfer_context(p_draft,p_res,p_revision);
   select * into strict d from tw_identity.approval_output_drafts where id=p_draft;
-  if d.submission_id is distinct from p_submission or d.case_revision is distinct from p_case_revision
+  if d.submission_id is distinct from p_submission or (p_case_revision is not null and d.case_revision is distinct from p_case_revision)
    or o.released_at is not null then raise exception 'Access denied' using errcode='42501';end if;
+  p_case_revision:=d.case_revision;
   dst:=o.destination_id;obj:=o.object_id;n:=o.expected_bytes;h:=o.expected_sha256;mime:=o.expected_mime;expiry:=o.expires_at;
  end if;
  manifest:=nullif(current_setting('tw.runtime_destinations',true),'')::jsonb;
@@ -153,7 +155,7 @@ begin
  case when p_draft is not null then p_case_revision end,n,h,mime,p_kind,part_size,parts,expiry);
  -- Private machine response only; never serialize to browser.
  return claim||jsonb_build_object('mode',binding->>'mode','fingerprint',binding->>'fingerprint',
- 'transferKind',p_kind,'partBytes',part_size,'partCount',parts,'slotId',case when p_draft is null then r.slot_id else o.slot_id end);
+ 'transferKind',p_kind,'partBytes',part_size,'partCount',parts,'caseRevision',p_case_revision,'slotId',case when p_draft is null then r.slot_id else o.slot_id end);
 end $f$;
 
 -- Before each new spend, revalidate the exact original claim and live
