@@ -236,6 +236,8 @@ begin
  perform set_config('tw.http_machine_claims',c,true);
  perform tw_attachment_http_private.bind_manifest(p_manifest,false);
  perform tw_attachment_http_private.bind_actor(p_actor,p_session);
+ perform tw_identity.storage_lock_budget_v2();
+ if p_action is distinct from 'put' or not exists(select 1 from tw_identity.storage_attempts_v2 where attempt_id=p_attempt and transfer_kind='single') then raise exception 'Single scope denied' using errcode='42501';end if;
  v:=tw_identity.storage_authorized_spend_v2(p_actor,p_session,p_attempt,p_operation,p_sequence,p_action,p_intent,p_part,p_length,p_sha1,p_sha256);
  perform set_config('request.jwt.claims',coalesce(c,''),true);
  perform set_config('request.jwt.claim.sub',coalesce(s,''),true);

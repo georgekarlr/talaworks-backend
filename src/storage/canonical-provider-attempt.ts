@@ -26,6 +26,7 @@ export type CanonicalProviderScope=Readonly<{
 export type CanonicalDispatchIntent=Readonly<{
  attemptId:string;operationId:string;sequence:number;action:'put'|'start'|'part'|'finish';intentDigest:string;
  partNumber:number|null;partLength:number|null;partSha1:string|null;partSha256:string|null;
+ providerId:string|null;finishParts:readonly PartIntent[]|null;
 }>;
 export type CanonicalDispatchObservation=Readonly<{operation:CanonicalDispatchIntent;providerId:string;resultDigest:string}>;
 export type CanonicalDispatchPort=Readonly<{
@@ -38,7 +39,7 @@ export type CanonicalDispatchPort=Readonly<{
  observe:(scope:CanonicalProviderScope,observation:CanonicalDispatchObservation)=>Promise<true|false>;
  unknown:(scope:CanonicalProviderScope,intent:CanonicalDispatchIntent)=>Promise<void>;
 }>;
-type Input=Readonly<{scope:CanonicalProviderScope;destination:ByosTransferConfig;intentKey:Uint8Array;port:CanonicalDispatchPort;http:typeof fetch;clock?:()=>number}>;
+type Input=Readonly<{scope:CanonicalProviderScope;destination:ByosTransferConfig;intentKey:Uint8Array;port:CanonicalDispatchPort;http:typeof fetch;clock?:()=>number;stored?:ObjectGeneration}>;
 function pin(s:CanonicalProviderScope):CanonicalProviderScope{
  if(!exact(s,'actor,caseRevision,claim,draftId,fingerprint,mode,partBytes,partCount,submissionId,transferKind')||
  !exact(s.actor,'principalId,sessionId')||!uuid(s.actor.principalId)||!uuid(s.actor.sessionId)||!uuid(s.submissionId)||
@@ -72,6 +73,12 @@ export function createCanonicalProviderAttempt(input:Input){
   scope.caseRevision,c.reservationId,c.attemptId,c.objectId,c.destinationId,scope.mode,scope.fingerprint,c.draftRevision,
   c.expectedBytes,c.expectedSha256,c.expectedMime,c.expiresAt,scope.transferKind,scope.partBytes,scope.partCount]);
  let spentLocally=false,verifiedRef:ObjectGeneration|undefined,reading=false;
+ // Read-only continuation: supplied exclusively from a freshly authorized
+ // canonical stored-work projection, never from browser or provider input.
+ if(input.stored!==undefined){
+  if(scope.transferKind!=='multipart'||!exact(input.stored,'generation,objectId')||input.stored.objectId!==c.objectId||!opaque(input.stored.generation))return fail();
+  verifiedRef=Object.freeze({...input.stored});spentLocally=true;
+ }
  function fresh(signal:AbortSignal){if(!signal||signal.aborted||!int(clock(),0)||clock()>=c.expiresAt)return fail();}
  function bytes(source:Uint8Array,length:number,sha256:string,sha1?:string){
   if(!(source instanceof Uint8Array)||source.byteLength!==length||length>MAX_STAGED_BYTES)return fail();
@@ -147,7 +154,7 @@ export function createCanonicalProviderAttempt(input:Input){
   const operation=Object.freeze({attemptId:c.attemptId,operationId:randomUUID(),sequence,action:m.action,
    intentDigest:mac(['tw-canonical-provider-operation-v1',scopeDigest,sequence,m.action,m.providerId,m.part,
     m.body?digest('sha256',m.body):null,m.parts]),
-   partNumber:m.part?.partNumber??null,partLength:m.part?.bytes??null,partSha1:m.part?.sha1??null,partSha256:m.part?.sha256??null});
+   partNumber:m.part?.partNumber??null,partLength:m.part?.bytes??null,partSha1:m.part?.sha1??null,partSha256:m.part?.sha256??null,providerId:m.providerId,finishParts:m.parts});
   // Never dispatch on a false, failed or lost spend acknowledgment.
   if(await spend(scope,operation)!==true)return fail();
   const transport=scopedHttp(m,signal);

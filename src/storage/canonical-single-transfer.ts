@@ -1,6 +1,6 @@
 // Unregistered v2 single-transfer composition. Separate fixed RPC client
 // so legacy machine operations are not silently broadened.
-import {createMachineTransport,type MachineConfig,type MachineTokenProvider} from './attachment-http-identity.ts';
+import {createCanonicalMachineRpc} from './canonical-machine-rpc.ts';
 import {createHostedMachineTokenProvider,type HostedMachineConfig} from './hosted-machine-token-provider.ts';
 import {createCanonicalProviderAttempt,type CanonicalDispatchPort,type CanonicalProviderScope,type CanonicalDispatchIntent} from './canonical-provider-attempt.ts';
 import {buildDestinationManifest,parseScopedByosKeyConfig,type ByosTransferConfig} from './destination-manifest.ts';
@@ -13,18 +13,6 @@ const fail=():never=>{throw Error('CANONICAL_SINGLE_TRANSFER_UNCONFIRMED');};
 const id=(x:unknown):x is string=>typeof x==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(x);
 const rev=(x:unknown):x is number=>typeof x==='number'&&Number.isInteger(x)&&x>0&&x<2147483647;
 const exact=(x:unknown,k:string)=>!!x&&typeof x==='object'&&!Array.isArray(x)&&Object.keys(x).sort().join(',')===k;
-const names={claim:'tw_attachment_http_v2_claim',spend:'tw_attachment_http_v2_spend',observe:'tw_attachment_http_v2_observe_single',unknown:'tw_attachment_http_v2_unknown_single',publish:'tw_attachment_http_v2_publish_single'} as const;
-function client(config:MachineConfig,token:MachineTokenProvider,http:typeof fetch){
- if(config.purpose!=='transfer')return fail();
- const t=createMachineTransport(config,http);
- return async(op:keyof typeof names,args:Record<string,unknown>)=>{
-  if(!Object.hasOwn(names,op))return fail();
-  const body=JSON.stringify(args);
-  if(new TextEncoder().encode(body).byteLength>16384)return fail();
-  const bearer=await token();await t.verifyToken(bearer);
-  return t.request('/rest/v1/rpc/'+names[op],{method:'POST',headers:{apikey:t.publishableKey,authorization:'Bearer '+bearer,'content-type':'application/json'},body},65536);
- };
-}
 type Config=Readonly<{
  machine:HostedMachineConfig;managed:readonly ByosTransferConfig[];byos:readonly ByosTransferConfig[];
  verifyActor:()=>Promise<VerifiedActor>;intentKey:Uint8Array;
@@ -44,7 +32,7 @@ export function createCanonicalSingleTransfer(config:Config){
    !rev(input.caseRevision)||!rev(input.revision)||input.draftId===null&&input.caseRevision!==input.revision||
    !(input.bytes instanceof Uint8Array)||input.bytes.byteLength<1||input.bytes.byteLength>MAX_STAGED_BYTES||signal.aborted)return fail();
   const {submissionId,draftId,reservationId,caseRevision,revision}=input,body=Buffer.from(input.bytes);
-  const rpc=client(machine,createHostedMachineTokenProvider(machine,machineHttp),machineHttp);
+  const rpc=createCanonicalMachineRpc(machine,createHostedMachineTokenProvider(machine,machineHttp),machineHttp);
   let actor:Readonly<VerifiedActor>|undefined;
   const common={p_manifest:manifest};
   async function live(){
@@ -70,7 +58,7 @@ export function createCanonicalSingleTransfer(config:Config){
    let operation:CanonicalDispatchIntent|undefined,observed=false,marked=false;
    const assert=(s:CanonicalProviderScope,i:CanonicalDispatchIntent)=>{
     if(JSON.stringify(s)!==JSON.stringify(scope)||i.attemptId!==claim.attemptId||i.sequence!==1||i.action!=='put'||
-     i.partNumber!==null||i.partLength!==null||i.partSha1!==null||i.partSha256!==null)return fail();
+     i.partNumber!==null||i.partLength!==null||i.partSha1!==null||i.partSha256!==null||i.providerId!==null||i.finishParts!==null)return fail();
    };
    const port:CanonicalDispatchPort={
     async spend(s,i){
