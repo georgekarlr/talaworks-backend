@@ -1,0 +1,38 @@
+# Consolidated local acceptance and hosted readiness — 13D7
+
+Status: **LOCAL REGRESSION ACCEPTED / HOSTED ACTIVATION NOT ACCEPTED.** 2026-12-09. This is a review record, not permission to deploy, change existing live configuration, create credentials, apply migrations, or run a hosted write trial.
+
+## Immutable local evidence
+
+13D6Z commit 6e45ffd5159bcb51ac887a4f5dde291b6a68062b; Backend CI [48237162514](https://github.com/georgekarlr/talaworks-backend/actions/runs/48237162514), Workers [48237161885](https://github.com/georgekarlr/talaworks-backend/actions/runs/48237161885), SQL [48237161750](https://github.com/georgekarlr/talaworks-backend/actions/runs/48237161750): all passed. Runtime logs explicitly confirm prepared multipart receipt recovery and unrecorded finish quarantine, storage-edge reconciliation, ledger contention/freeze and stale proof races, synthetic delayed initiation and held effect, sealed synthetic release and stale owner rejection, and five private SQLite records with seven lost acknowledgment boundaries, transaction rollback, stale non-anchor restore, restart and no unregistered mutation bypass. These are local synthetic tests with external networking disabled; no provider cessation or hosted deployment proof.
+
+Latest runtime process samples (20 ms interval): single transfer baseline 74,296 KiB, sampled peak 217,832 KiB, 29 samples; multipart baseline 75,144 KiB, sampled peak 190,996 KiB, 23 samples. Descendant workerd process RSS, not per-isolate memory or upper bound. Cannot compare directly with isolate memory limit or infer safe production concurrency. No new traffic budget selected.
+
+Frontend draft review head 6137a2afe91516598fa41c736e10e118056154d1, Frontend integration review 47977689111 success. Existing design and filename privacy retained; frontend release and dependency lockfile review remain separate. Neither draft PR merged.
+
+## Read-only hosted discovery disposition
+
+A scoped metadata-only Cloudflare inspection on 2026-12-09 established that the expected frontend project, canonical hostname and API Worker target exist; the prior 2026-12-04 inventory is historical, not the current deployment state. Reviewed compatibility flags were present. No matching application Durable Object namespace or binding was established from returned metadata. This does not prove absence of other deployments, routes, credentials, older execution paths, or storage capability activation. No immutable deployed bundle/source hash parity, release-gate truth or complete route inventory verified.
+
+Supabase project-name discovery across available connections did not uniquely identify the expected application project. No database query, Auth configuration retrieval, role audit, or user-data access attempted against an unconfirmed target. Require exact project identity and scoped authorization before further inspection. B2 account/bucket/keys, terminal execution guarantees, and independent witness administrative boundary remain unverified. No B2 provider credential or object content retrieved. Do not infer target from region or a similar project name.
+
+Detailed live account identifiers, binding values, private deployment metadata, project lists and credential information must remain outside public Git. Retain only sanitized findings here. No live mutation performed. Current deployment is not assumed to equal review candidate or known gate-off configuration; verify independently before any change. Candidate activation remains prohibited.
+
+## Acceptance ledger
+
+| Gate | Current state | Required next evidence |
+| --- | --- | --- |
+| L0 | PASS local only | Preserve exact tested commit/bundle and complete regression logs |
+| H1 | PARTIAL read-only discovery | Confirm correct DB and bucket; exact deployed source/binding/route/gate inventory, existing backups and permissions, no secrets in public Git |
+| H2 | OPEN | Independent administrative restore boundary and authenticated monotonic anchor; demonstrate non-common rollback protection |
+| H3 | BLOCKED | Actual all-path durable execution ownership and independently established remote cessation, including B2 outstanding accepted operations |
+| H4 | OPEN | Hosted per-isolate memory/CPU/subrequest/latency/slow-client and concurrency evidence under approved workload; no process RSS substitution |
+| H5 | OPEN | Actual narrowly scoped Auth issuance and RPC/B2 identity parity, ordinary Auth unchanged, separate cleanup credentials |
+| H6 | NOT AUTHORIZED | Explicit isolated synthetic hosted trial approval; no live user data; agreed limits and rollback |
+| H7 | NOT ACCEPTED | All prior evidence, exact immutable release parity, frontend lockfile and review approval |
+
+## Decision and sequence
+
+Stop adding further synthetic trust roots. Retain existing Pages/API/DB/B2 architecture and current UI. Prioritize H1 identity and provenance before any provider changes. Review scope and evidence privately; independently establish witness protection and provider cessation semantics. If B2 terminal execution cannot be proved, leave unknown outcomes quarantined and do not enable actual recovery. No new provider/service chosen, no costs incurred by provisioning, no new credentials. Only after explicit isolated trial authorization and resolved trust assumptions consider a bounded hosted trial. Existing deployment state is not modified by this review.
+
+Before: local acceptance documented across many milestones; hosted metadata stale. After: consolidated local log evidence, partial fresh read-only metadata discovery, explicit gaps and next decisions. User-facing behavior, filename privacy and user manual unchanged. Technical documents updated; no production code/config/schema/deployment changes.
