@@ -18,6 +18,7 @@ type Command=
  | {type:'freeze';scope:ExecutionScope;barrierId:string};
 export type RecoveryObservation=Readonly<{authorityId:string;epoch:number;barrierId:string;snapshotDigest:string;proofDigest:string}>;
 export type RecoveryVerifier=(snapshot:ExecutionLedger,snapshotDigest:string)=>Promise<RecoveryObservation>;
+export type SealedExecutionEvidence=Readonly<{scope:ExecutionScope;barrierId:string;revision:number;snapshotDigest:string;proofDigest:string}>;
 const fail=():never=>{throw Error('EXECUTION_LEDGER_UNAVAILABLE');};
 const uuid=(x:unknown):x is string=>typeof x==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(x);
 const hash=(x:unknown):x is string=>typeof x==='string'&&/^[0-9a-f]{64}$/.test(x);
@@ -126,6 +127,18 @@ export function createExecutionLedger(id:string,epoch:number,store:AdmissionPers
    return change(s=>transition(s,c,clock()));
   },
   async inspect(){return change(s=>s);},
+  // Strict subset of certified snapshots. A frozen ledger with all calls
+  // acknowledged has no remaining valid mutating transition: no starts,
+  // late observations, re-registration, refreeze, or recertification.
+  // This is structural immutability under the trusted port, NOT a proof
+  // against restore/tampering, external execution, or epoch changes.
+  async readSealed():Promise<SealedExecutionEvidence>{
+   const s=await change(s=>{
+    if(!s.scope||!s.barrier?.proofDigest||s.calls.length===0||s.calls.some(c=>c.state!=='acknowledged'))return fail();
+    return s;
+   });
+   return Object.freeze({scope:s.scope!,barrierId:s.barrier!.id,revision:s.revision,snapshotDigest:digest(encode(s)),proofDigest:s.barrier!.proofDigest!});
+  },
   async certify(barrierId:string){
    if(!uuid(barrierId))return fail();
    const before=await change(s=>{

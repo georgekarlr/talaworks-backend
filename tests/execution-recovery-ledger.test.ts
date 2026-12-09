@@ -74,3 +74,13 @@ test('malformed, noncanonical, oversized or wrong epoch records and expired inte
  const g=fixture();await assert.rejects(g.ledger.apply({...register,scope:{...ref,kind:'cleanup'}}));
  await g.ledger.apply({...register,scope:{...ref,kind:'cleanup',method:null,path:null}});
 });
+
+test('sealed recovery evidence requires certified nonempty acknowledged ledger and stays stable',async()=>{
+ const f=fixture(),l=f.ledger;await l.apply(register);await l.apply(start());await l.apply(freeze);await l.certify(barrier);
+ await assert.rejects(l.readSealed());await l.apply(observe());await assert.rejects(l.readSealed());await l.certify(barrier);
+ const sealed=await l.readSealed();assert.ok(Object.isFrozen(sealed));assert.ok(Object.isFrozen(sealed.scope));
+ assert.equal(sealed.proofDigest,j);assert.equal(sealed.barrierId,barrier);assert.equal(sealed.snapshotDigest.length,64);
+ for(const c of [register,start(2),observe(),freeze])await assert.rejects(l.apply(c));
+ await assert.rejects(l.certify(barrier));f.time=100000;assert.deepEqual(await f.make().readSealed(),sealed);
+ const empty=fixture();await empty.ledger.apply(register);await empty.ledger.apply(freeze);await empty.ledger.certify(barrier);await assert.rejects(empty.ledger.readSealed());
+});

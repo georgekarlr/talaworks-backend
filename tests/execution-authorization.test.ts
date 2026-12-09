@@ -7,6 +7,8 @@ import {preparedAdmissionPersistence} from '../src/workers/prepared-admission-pe
 import {createExecutionLedger,initialExecutionLedger,type ExecutionScope} from '../src/workers/execution-recovery-ledger.ts';
 import {createExecutionAuthorization} from '../src/workers/execution-authorization.ts';
 import {createSyntheticExecutionBroker} from '../src/workers/synthetic-execution-broker.ts';
+import {createSyntheticRecoveryVerifier} from '../src/workers/synthetic-recovery-verifier.ts';
+import type {SettlementVerifier} from '../src/workers/distributed-admission-authority.ts';
 const uid=(n:number)=>'10000000-0000-4000-8000-'+String(n).padStart(12,'0');
 const config={authorityId:uid(100),policy:{storageLimit:1,cleanupLimit:1,leaseMs:1000}},identity={authorityId:config.authorityId,epoch:3},h='a'.repeat(64);
 function cell(seed:string){
@@ -15,17 +17,22 @@ function cell(seed:string){
  return {store,get raw(){return raw;},lose(){fault=true;}};
 }
 async function fixture(proof=false){
- let now=100,epoch=3;
+ let now=100,epoch=3,settlement:SettlementVerifier=async()=>false,loseRelease=false;
  const a=cell(initialAdmissionRecord(config,now)),j=cell(initialPreparedJournal(admissionCheckpoint(a.raw,config.authorityId))),e=cell(initialExecutionLedger(config.authorityId,3,now));
  const journal=createPreparedCheckpointJournal(config.authorityId,j.store,async()=>{throw Error('no recovery');});
- const authority=createAdmissionAuthority(config,preparedAdmissionPersistence(config.authorityId,a.store,journal.journal),()=>now,async()=>false);
+ const prepared={...journal.journal,async advance(...args:Parameters<typeof journal.journal.advance>){
+  const r=await journal.journal.advance(...args);
+  if(loseRelease){loseRelease=false;throw Error('lost prepared release acknowledgment');}
+  return r;
+ }};
+ const authority=createAdmissionAuthority(config,preparedAdmissionPersistence(config.authorityId,a.store,prepared),()=>now,(c,l)=>settlement(c,l));
  const ledger=createExecutionLedger(config.authorityId,3,e.store,()=>now,async(s,snapshotDigest)=>{if(!proof)throw Error('no recovery');return {...identity,barrierId:s.barrier!.id,snapshotDigest,proofDigest:h};});
  const reservation=(await authority.apply({type:'acquire',leaseId:uid(1),principalId:uid(2),sessionId:uid(3),kind:'write'})).lease!;
  const {phase,expiresAt,...ref}=reservation;
  const s:ExecutionScope={...ref,expiresAt,...identity,method:'POST',path:'/api/v1/data-submissions/'+uid(4)+'/attachment-reservations/'+uid(5)+'/transfer',manifestDigest:h,intentDigest:h};
  const witness=async()=>({...identity,epoch});
  const make=(port=ledger,observe=authority)=>createExecutionAuthorization(identity,observe,port,witness,()=>now);
- return {authority,ledger,journal,s,ref,reservation,e,make,clock:()=>now,set time(n:number){now=n;},set epoch(n:number){epoch=n;},async begin(){return authority.apply({type:'begin',...ref});}};
+ return {authority,ledger,journal,s,ref,reservation,e,make,witness,clock:()=>now,set settlement(v:SettlementVerifier){settlement=v;},loseRelease(){loseRelease=true;},set time(n:number){now=n;},set epoch(n:number){epoch=n;},async begin(){return authority.apply({type:'begin',...ref});}};
 }
 test('prepared authority observation rejects reserved and stale scopes; active intent recorded without dispatch grant',async()=>{
  const f=await fixture(),b=f.make();
@@ -152,5 +159,75 @@ test('quarantined lease or expired scope prevents synthetic initiation',async()=
   if(drift==='expiry')f.time=1100;
   if(drift==='epoch')f.epoch=4;
   await assert.rejects(b.exercise(h));assert.equal(effects,0);assert.equal((await f.ledger.inspect()).calls.length,0);
+ }
+});
+
+async function frozenFixture(){
+ const f=await fixture(true);await f.begin();const b=await broker(f,async()=>h);
+ await b.exercise(h);await b.freeze(barrier);await b.certify(barrier);
+ return {f,b,reconcile:{type:'reconciled' as const,...f.ref}};
+}
+test('sealed exact quarantined lease release uses prepared authority; old execution remains closed',async()=>{
+ const {f,b,reconcile}=await frozenFixture();let approvals=0;
+ f.settlement=createSyntheticRecoveryVerifier(f.s,barrier,f.ledger,f.witness,async(e,l)=>{approvals++;assert.equal(e.proofDigest,h);assert.equal(l.phase,'quarantined');return true;});
+ await assert.rejects(f.authority.settle({...reconcile,type:'settled'}));assert.equal(approvals,0);
+ await f.authority.apply({type:'uncertain',...f.ref});
+ assert.equal((await f.authority.settle({...reconcile,fence:99})).code,'conflict');
+ const seal=await f.ledger.readSealed();
+ assert.equal((await f.authority.settle(reconcile)).code,'released');assert.equal(approvals,1);
+ assert.equal((await f.authority.settle(reconcile)).code,'absent');assert.equal(approvals,1);
+ assert.deepEqual(await f.ledger.readSealed(),seal);
+ await assert.rejects(b.exercise(h));await assert.rejects(broker(f,async()=>h));
+ const next=await f.authority.apply({type:'acquire',leaseId:f.ref.leaseId,principalId:f.ref.principalId,sessionId:f.ref.sessionId,kind:f.ref.kind});
+ assert.equal(next.code,'granted');assert.ok(next.lease!.fence>f.ref.fence);
+ assert.equal((await f.authority.settle(reconcile)).code,'conflict');
+});
+test('approval denied, mismatched scope, wrong barrier and epoch drift retain quarantine',async()=>{
+ const {f,reconcile}=await frozenFixture();await f.authority.apply({type:'uncertain',...f.ref});
+ for(const [scope,id,approve] of [
+  [f.s,barrier,async()=>false],
+  [{...f.s,manifestDigest:'b'.repeat(64)},barrier,async()=>true],
+  [f.s,uid(99),async()=>true],
+  [f.s,barrier,async()=>{f.epoch=4;return true;}]
+ ] as const){
+  f.epoch=3;f.settlement=createSyntheticRecoveryVerifier(scope,id,f.ledger,f.witness,approve);
+  await assert.rejects(f.authority.settle(reconcile));
+  assert.deepEqual(await f.authority.inspect(),{storage:1,cleanup:0,quarantined:1});
+ }
+});
+test('sealed proof remains immutable during held approval; concurrent release cannot free twice',async()=>{
+ const {f,b,reconcile}=await frozenFixture();await f.authority.apply({type:'uncertain',...f.ref});
+ const entered=deferred(),hold=deferred();const seal=await f.ledger.readSealed();
+ f.settlement=createSyntheticRecoveryVerifier(f.s,barrier,f.ledger,f.witness,async()=>{entered.release();await hold.wait;return true;});
+ const first=f.authority.settle(reconcile);void first.catch(()=>{});await entered.wait;
+ await assert.rejects(b.exercise(h));
+ await assert.rejects(f.ledger.apply({type:'observe',scope:f.s,sequence:1,intentDigest:h,outcome:'unknown',resultDigest:null}));
+ await assert.rejects(f.ledger.apply({type:'start',scope:f.s,sequence:2,intentDigest:h}));
+ assert.deepEqual(await f.ledger.readSealed(),seal);
+ const second=f.authority.settle(reconcile);void second.catch(()=>{});
+ hold.release();const results=await Promise.allSettled([first,second]);
+ assert.equal(results.filter(x=>x.status==='fulfilled'&&x.value.code==='released').length,1);
+ assert.deepEqual(await f.ledger.readSealed(),seal);
+ // A conflicting prepared claim can retain a pending ticket. No reset.
+ assert.equal(JSON.parse(f.e.raw).barrier.id,barrier);
+});
+test('lost prepared release acknowledgment leaves exact sealed ledger and no repeat release',async()=>{
+ const {f,b,reconcile}=await frozenFixture();await f.authority.apply({type:'uncertain',...f.ref});
+ const seal=await f.ledger.readSealed();
+ f.settlement=createSyntheticRecoveryVerifier(f.s,barrier,f.ledger,f.witness,async()=>{f.loseRelease();return true;});
+ await assert.rejects(f.authority.settle(reconcile));
+ assert.deepEqual(await f.authority.inspect(),{storage:0,cleanup:0,quarantined:0});
+ assert.equal((await f.authority.settle(reconcile)).code,'absent');
+ assert.deepEqual(await f.ledger.readSealed(),seal);await assert.rejects(b.exercise(h));
+});
+test('certification of outstanding or unknown records is not sealed recovery evidence',async()=>{
+ for(const outcome of ['outstanding','unknown'] as const){
+  const f=await fixture(true);await f.begin();await f.make().register(f.s);await f.make().start(f.s,1,h);
+  if(outcome==='unknown')await f.ledger.apply({type:'observe',scope:f.s,sequence:1,intentDigest:h,outcome:'unknown',resultDigest:null});
+  await f.ledger.apply({type:'freeze',scope:f.s,barrierId:barrier});await f.ledger.certify(barrier);
+  await f.authority.apply({type:'uncertain',...f.ref});
+  f.settlement=createSyntheticRecoveryVerifier(f.s,barrier,f.ledger,f.witness,async()=>true);
+  await assert.rejects(f.ledger.readSealed());await assert.rejects(f.authority.settle({type:'reconciled',...f.ref}));
+  assert.equal((await f.authority.inspect()).quarantined,1);
  }
 });
