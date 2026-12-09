@@ -43,3 +43,6 @@ A global Auth hook affects ordinary sign-in and refresh. Merely adding a functio
 5. Next prepare operation bindings and canonical compatibility without exposing new endpoints, and keep all activation gated. Unresolved independent recovery/witness, provider cessation, provenance and actual signed identity block hosted acceptance.
 
 No CI or manual tests, query execution, live configuration change, credentials, deployment or merge. Source-derived draft is untested. User manual unchanged. L0 historical local pass; H1/H5 partial, H2/H4 open, H3 blocked, H6 unauthorized, H7 not accepted.
+
+### 13D7O — inactive operation binding preparation — 2026-12-09
+See [operation binding review](hosted-machine-operation-bindings-13d7o.md). Five exact fixture-derived helper definitions; eight transfer-owner read policies, 35 columns, three canonical binding dependencies, separated guard grants; no multipart ledger grants, operation wrappers, mutation grants or canonical replacements. Owner-only helper ACLs, bounded direct-data assertions, unconditional review interlock and terminal ROLLBACK. Untested/unexecuted; no executable rollback or hosted acceptance. CI/manual tests deferred. No live mutation, UI or manual change.
