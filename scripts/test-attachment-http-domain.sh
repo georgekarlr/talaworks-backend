@@ -73,6 +73,7 @@ run docs/sql/attachment-http-multipart-cleanup-fixture-candidate.sql
 run docs/sql/attachment-http-purpose-owner-fixture-candidate.sql
 run tests/sql/attachment-http-purpose-owner-regression.sql
 run tests/sql/attachment-http-exact-privilege-matrix-regression.sql
+run tests/sql/attachment-http-exact-data-privilege-regression.sql
 run tests/sql/attachment-http-cleanup-regression.sql
 run tests/sql/attachment-http-multipart-regression.sql
 run tests/sql/attachment-http-staff-multipart-regression.sql
