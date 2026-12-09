@@ -38,3 +38,6 @@ flowchart TD
 6. Hosted activation remains blocked by recovery, provenance, exact exposure, complete transitive authorization, independent witness and terminal provider cessation requirements. Keep uncertain effects quarantined.
 
 No query execution, migration, credential creation, tests or CI dispatch. No user manual change. New draft untested; source reuse does not establish production compatibility. L0 historical local pass; H1/H5 partial, H2/H4 open, H3 blocked, H6 unauthorized, H7 not accepted.
+
+### 13D7N — inactive token hook preparation — 2026-12-09
+See [inactive token hook review](hosted-machine-token-hook-13d7n.md). Source-derived hook draft with dedicated owner, three SELECT policies and ten named read columns; ordinary claims preserved, machine role/expiry proposal retained, explicit unconfigured issuer denies registered machine issuance. No Auth-admin schema or EXECUTE access, registration, credentials or registry rows. Official provider documentation does not establish custom role/capped expiry acceptance in actual hosted signed tokens. Unconditional review interlock and terminal ROLLBACK; not a migration, no executable rollback yet. Untested and unexecuted; no new acceptance or hosted mutation, CI/manual tests, UI/manual changes.
