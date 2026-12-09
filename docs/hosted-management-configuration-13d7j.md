@@ -43,3 +43,6 @@ flowchart TD
 ```
 
 L0 local pass; H1/H5 partial, H2/H4 open, H3 blocked, H6 not authorized, H7 not accepted. Existing UI and filename privacy preserved; no user manual change. No production migration, deployment, backup creation, credential issuance or subscription change.
+
+### 13D7K — production migration preflight preparation — 2026-12-09
+See [preflight preparation](hosted-machine-preflight-13d7k.md) and [SELECT-only review query](sql/hosted-machine-migration-preflight.sql). Consolidates ordinary RPC contracts, existing dependencies and guard signatures, expected columns, candidate object collision checks, direct private relation privileges, bounded function snapshot digest and default ACL inventory. Mandatory manual evidence remains explicit and migration_ready is always false. New query unexecuted/untested; operator deferred routine CI and manual testing. No new hosted observation or gate acceptance; Data API selections, recovery, provenance, witness and cessation remain unresolved. No live mutation, UI/manual change or deployment.
