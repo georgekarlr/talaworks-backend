@@ -11,6 +11,7 @@ import {preparedAdmissionPersistence} from '../src/workers/prepared-admission-pe
 import {createExecutionLedger,initialExecutionLedger,type ExecutionScope} from '../src/workers/execution-recovery-ledger.ts';
 import {createRecoveryWitness,initialRecoveryWitness,recoveryWitnessVector} from '../src/workers/monotonic-recovery-witness.ts';
 import {inspectSyntheticCheckpoint,planSyntheticQuarantine,type RecoveryCheckpointBytes} from '../src/workers/synthetic-witness-checkpoint.ts';
+import {createSyntheticCheckpointApplication} from '../src/workers/synthetic-checkpoint-application.ts';
 const uid=(n:number)=>'10000000-0000-4000-8000-'+String(n).padStart(12,'0');
 const identity={authorityId:uid(100),epoch:3},policy={storageLimit:1,cleanupLimit:1,leaseMs:1000},config={...identity,policy};
 const h='a'.repeat(64),transitionId=uid(9),barrierId=uid(10);
@@ -44,7 +45,7 @@ async function fixture(t:TestContext){
  const original=read();let w=open('witness',initialRecoveryWitness(identity,inspectSyntheticCheckpoint(config,original).vector));
  const put=async(k:keyof RecoveryCheckpointBytes,value:string)=>{const p={admission:a,journal:j,execution:e}[k];await p.store.transaction(tx=>{tx.read();tx.write(value);});};
  const restore=async(s:RecoveryCheckpointBytes)=>{for(const k of ['admission','journal','execution'] as const)await put(k,s[k]);};
- return {read,original,put,restore,get port(){return w;},get witness(){return createRecoveryWitness(identity,w.store);},restart(){w.close();w=open('witness');return createRecoveryWitness(identity,w.store);}};
+ return {read,original,put,restore,stores:{admission:a.store,journal:j.store,execution:e.store},get port(){return w;},get witness(){return createRecoveryWitness(identity,w.store);},restart(){w.close();w=open('witness');return createRecoveryWitness(identity,w.store);}};
 }
 test('real prepared and ledger reducers plan deterministic freeze; joint restore is denied',async t=>{
  const f=await fixture(t),w=f.witness,old=(await w.inspect()).head;
@@ -108,4 +109,81 @@ test('witness can only detect restores outside its own persistence domain',async
  // construction; independent protection is a mandatory hosted gate.
  await f.port.store.transaction(tx=>{tx.read();tx.write(raw);});
  assert.equal((await w.compare(head,inspectSyntheticCheckpoint(config,f.read()).vector)).code,'matched-not-dispatchable');
+});
+
+test('guarded application derives and commits exact freeze-first successor',async t=>{
+ const f=await fixture(t),w=f.witness,head=(await w.inspect()).head;
+ const p=await planSyntheticQuarantine(config,f.original,transitionId,barrierId,101),writes:string[]=[];
+ const wrap=(key:keyof RecoveryCheckpointBytes):AdmissionPersistence=>({async transaction(work){
+  await f.stores[key].transaction(tx=>work({read:tx.read,write(v){if(v!==f.read()[key])writes.push(key);tx.write(v);}}));
+ }});
+ const app=createSyntheticCheckpointApplication(config,{admission:wrap('admission'),journal:wrap('journal'),execution:wrap('execution')},w);
+ const result=await app.applyQuarantine(head,transitionId,barrierId,101);
+ assert.equal(result.code,'quarantined-frozen-not-dispatchable');assert.deepEqual(writes,['execution','admission','journal']);
+ assert.deepEqual(f.read(),p.successor);assert.equal((await w.inspect()).pending,null);
+ await assert.rejects(app.applyQuarantine(head,transitionId,barrierId,101));
+ await f.restore(f.original);
+ await assert.rejects(createSyntheticCheckpointApplication(config,f.stores,f.restart()).applyQuarantine(head,transitionId,barrierId,101));
+ assert.deepEqual(f.read(),f.original);
+});
+test('competing checkpoint applications cannot overwrite exact prepared successor',async t=>{
+ const f=await fixture(t),w=f.witness,head=(await w.inspect()).head;
+ let entered!:()=>void,release!:()=>void;
+ const seen=new Promise<void>(r=>{entered=r;}),held=new Promise<void>(r=>{release=r;});
+ const guarded={...w,async prepare(...args:Parameters<typeof w.prepare>){const p=await w.prepare(...args);entered();await held;return p;}};
+ const a=createSyntheticCheckpointApplication(config,f.stores,guarded),b=createSyntheticCheckpointApplication(config,f.stores,w);
+ const first=a.applyQuarantine(head,transitionId,barrierId,101);void first.catch(()=>{});await seen;
+ try{
+  await assert.rejects(a.applyQuarantine(head,uid(31),uid(32),102));
+  await assert.rejects(b.applyQuarantine(head,uid(31),uid(32),102));
+  assert.deepEqual(f.read(),f.original);
+ }finally{release();}
+ assert.equal((await first).code,'quarantined-frozen-not-dispatchable');
+ assert.equal((await w.inspect()).head.sequence,1);
+});
+test('lost witness prepare acknowledgment prevents any checkpoint write',async t=>{
+ const f=await fixture(t),w=f.witness,head=(await w.inspect()).head;
+ f.port.lose();const a=createSyntheticCheckpointApplication(config,f.stores,w);
+ await assert.rejects(a.applyQuarantine(head,transitionId,barrierId,101));
+ assert.deepEqual(f.read(),f.original);
+ const reopened=f.restart();assert.ok((await reopened.inspect()).pending);
+ await assert.rejects(createSyntheticCheckpointApplication(config,f.stores,reopened).applyQuarantine(head,transitionId,barrierId,101));
+ assert.deepEqual(f.read(),f.original);
+});
+test('lost per-store commit acknowledgment leaves exact prefix and witness pending',async t=>{
+ for(const domain of ['execution','admission','journal'] as const){
+  const f=await fixture(t),w=f.witness,head=(await w.inspect()).head;
+  const plan=await planSyntheticQuarantine(config,f.original,transitionId,barrierId,101);
+  const stores={...f.stores,[domain]:{async transaction(work:Parameters<AdmissionPersistence['transaction']>[0]){
+   let changed=false;
+   await f.stores[domain].transaction(tx=>work({read:tx.read,write(v){changed=v!==f.read()[domain];tx.write(v);}}));
+   if(changed)throw Error('lost domain commit acknowledgment');
+  }}};
+  const a=createSyntheticCheckpointApplication(config,stores,w);
+  await assert.rejects(a.applyQuarantine(head,transitionId,barrierId,101));
+  const order=['execution','admission','journal'] as const,expected={...f.original};
+  for(const k of order.slice(0,order.indexOf(domain)+1))expected[k]=plan.successor[k];
+  assert.deepEqual(f.read(),expected);
+  const reopened=f.restart(),state=await reopened.inspect();assert.deepEqual(state.pending?.successor.vector,plan.after);
+  await assert.rejects(createSyntheticCheckpointApplication(config,f.stores,reopened).applyQuarantine(head,transitionId,barrierId,101));
+  await assert.rejects(reopened.compare(head,recoveryWitnessVector(f.read())));assert.deepEqual(f.read(),expected);
+ }
+});
+test('intervening changed bytes are not overwritten; witness remains pending',async t=>{
+ const f=await fixture(t),w=f.witness,head=(await w.inspect()).head;
+ const tampered=f.original.admission+' ';
+ const port={...w,async prepare(...args:Parameters<typeof w.prepare>){const p=await w.prepare(...args);await f.put('admission',tampered);return p;}};
+ await assert.rejects(createSyntheticCheckpointApplication(config,f.stores,port).applyQuarantine(head,transitionId,barrierId,101));
+ assert.equal(f.read().admission,tampered);assert.equal(f.read().execution,f.original.execution);assert.ok((await w.inspect()).pending);
+});
+test('lost witness advance acknowledgment retains fully committed successor without reapplication',async t=>{
+ const f=await fixture(t),w=f.witness,head=(await w.inspect()).head;
+ const p=await planSyntheticQuarantine(config,f.original,transitionId,barrierId,101);
+ const port={...w,async advance(...args:Parameters<typeof w.advance>){f.port.lose();return w.advance(...args);}};
+ await assert.rejects(createSyntheticCheckpointApplication(config,f.stores,port).applyQuarantine(head,transitionId,barrierId,101));
+ assert.deepEqual(f.read(),p.successor);const reopened=f.restart(),state=await reopened.inspect();
+ assert.equal(state.pending,null);assert.equal(state.head.sequence,1);
+ assert.equal((await reopened.compare(state.head,inspectSyntheticCheckpoint(config,f.read()).vector)).code,'matched-not-dispatchable');
+ await assert.rejects(createSyntheticCheckpointApplication(config,f.stores,reopened).applyQuarantine(head,transitionId,barrierId,101));
+ assert.deepEqual(f.read(),p.successor);
 });
