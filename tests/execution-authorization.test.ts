@@ -6,6 +6,7 @@ import {createPreparedCheckpointJournal,initialPreparedJournal} from '../src/wor
 import {preparedAdmissionPersistence} from '../src/workers/prepared-admission-persistence.ts';
 import {createExecutionLedger,initialExecutionLedger,type ExecutionScope} from '../src/workers/execution-recovery-ledger.ts';
 import {createExecutionAuthorization} from '../src/workers/execution-authorization.ts';
+import {createSyntheticExecutionBroker} from '../src/workers/synthetic-execution-broker.ts';
 const uid=(n:number)=>'10000000-0000-4000-8000-'+String(n).padStart(12,'0');
 const config={authorityId:uid(100),policy:{storageLimit:1,cleanupLimit:1,leaseMs:1000}},identity={authorityId:config.authorityId,epoch:3},h='a'.repeat(64);
 function cell(seed:string){
@@ -13,18 +14,18 @@ function cell(seed:string){
  const store:AdmissionPersistence={async transaction(work){let next:string|undefined;work({read:()=>raw,write:v=>{next=v;}});assert.equal(typeof next,'string');raw=next!;if(fault){fault=false;throw Error('lost ack');}}};
  return {store,get raw(){return raw;},lose(){fault=true;}};
 }
-async function fixture(){
+async function fixture(proof=false){
  let now=100,epoch=3;
  const a=cell(initialAdmissionRecord(config,now)),j=cell(initialPreparedJournal(admissionCheckpoint(a.raw,config.authorityId))),e=cell(initialExecutionLedger(config.authorityId,3,now));
  const journal=createPreparedCheckpointJournal(config.authorityId,j.store,async()=>{throw Error('no recovery');});
  const authority=createAdmissionAuthority(config,preparedAdmissionPersistence(config.authorityId,a.store,journal.journal),()=>now,async()=>false);
- const ledger=createExecutionLedger(config.authorityId,3,e.store,()=>now,async()=>{throw Error('no recovery');});
+ const ledger=createExecutionLedger(config.authorityId,3,e.store,()=>now,async(s,snapshotDigest)=>{if(!proof)throw Error('no recovery');return {...identity,barrierId:s.barrier!.id,snapshotDigest,proofDigest:h};});
  const reservation=(await authority.apply({type:'acquire',leaseId:uid(1),principalId:uid(2),sessionId:uid(3),kind:'write'})).lease!;
  const {phase,expiresAt,...ref}=reservation;
  const s:ExecutionScope={...ref,expiresAt,...identity,method:'POST',path:'/api/v1/data-submissions/'+uid(4)+'/attachment-reservations/'+uid(5)+'/transfer',manifestDigest:h,intentDigest:h};
  const witness=async()=>({...identity,epoch});
  const make=(port=ledger,observe=authority)=>createExecutionAuthorization(identity,observe,port,witness,()=>now);
- return {authority,ledger,journal,s,ref,reservation,e,make,set time(n:number){now=n;},set epoch(n:number){epoch=n;},async begin(){return authority.apply({type:'begin',...ref});}};
+ return {authority,ledger,journal,s,ref,reservation,e,make,clock:()=>now,set time(n:number){now=n;},set epoch(n:number){epoch=n;},async begin(){return authority.apply({type:'begin',...ref});}};
 }
 test('prepared authority observation rejects reserved and stale scopes; active intent recorded without dispatch grant',async()=>{
  const f=await fixture(),b=f.make();
@@ -84,4 +85,72 @@ test('concurrent duplicate intent allows one durable record at most',async()=>{
  assert.ok(results.filter(r=>r.status==='fulfilled').length<=1);
  assert.ok((await f.ledger.inspect()).calls.length<=1);
  // A pending journal may deny both; no dispatch occurs either way.
+});
+
+const barrier=uid(9);
+const broker=(f:Awaited<ReturnType<typeof fixture>>,effect:Parameters<typeof createSyntheticExecutionBroker>[4],authorization=f.make())=>createSyntheticExecutionBroker(f.s,authorization,f.ledger,f.clock,effect);
+function deferred(){let release!:()=>void;const wait=new Promise<void>(r=>{release=r;});return {wait,release};}
+test('synthetic broker persists exact sequential intent before effect, no reusable grant or restart',async()=>{
+ const f=await fixture();await f.begin();let effects=0;
+ const b=await broker(f,async call=>{
+  effects++;const l=await f.ledger.inspect();assert.equal(l.calls.at(-1)!.state,'outstanding');assert.equal(l.calls.at(-1)!.sequence,call.sequence);assert.equal(l.calls.at(-1)!.intentDigest,call.intentDigest);return h;
+ });
+ assert.deepEqual(await b.exercise(h),{code:'synthetic-observed',sequence:1});
+ assert.deepEqual(await b.exercise(h),{code:'synthetic-observed',sequence:2});assert.equal(effects,2);
+ await assert.rejects(broker(f,async()=>{effects++;return h;}));
+ assert.equal(effects,2);assert.deepEqual(Object.keys(b).sort(),['certify','exercise','freeze']);
+ assert.equal((await f.authority.inspect()).storage,1);
+});
+test('freeze requested while authorization waits prevents delayed synthetic dispatch',async()=>{
+ const f=await fixture(true);await f.begin();
+ const entered=deferred(),held=deferred();let effects=0;
+ const authorization=f.make();
+ const b=await broker(f,async()=>{effects++;return h;},{...authorization,async start(...args){
+  const result=await authorization.start(...args);entered.release();await held.wait;return result;
+ }});
+ const pending=b.exercise(h);void pending.catch(()=>{});await entered.wait;
+ const freezing=b.freeze(barrier);void freezing.catch(()=>{});
+ await assert.rejects(b.exercise(h));held.release();
+ await assert.rejects(pending);assert.deepEqual(await freezing,{code:'frozen'});
+ assert.equal(effects,0);const s=await f.ledger.inspect();assert.equal(s.calls[0].state,'outstanding');assert.equal(s.barrier?.id,barrier);
+ await assert.rejects(b.exercise(h));await assert.rejects(broker(f,async()=>h));
+});
+test('freeze during held synthetic effect retains outstanding state and denies certification until observation',async()=>{
+ const f=await fixture(true);await f.begin();
+ const entered=deferred(),held=deferred();let effects=0;
+ const b=await broker(f,async()=>{effects++;entered.release();await held.wait;return h;});
+ const pending=b.exercise(h);void pending.catch(()=>{});await entered.wait;
+ await assert.rejects(b.exercise(h));
+ assert.deepEqual(await b.freeze(barrier),{code:'frozen'});
+ assert.equal((await f.ledger.inspect()).calls[0].state,'outstanding');
+ await assert.rejects(b.certify(barrier));held.release();await assert.rejects(pending);
+ assert.equal((await f.ledger.inspect()).calls[0].state,'acknowledged');
+ assert.deepEqual(await b.certify(barrier),{code:'certified-frozen'});await assert.rejects(b.exercise(h));assert.equal(effects,1);
+ assert.equal((await f.authority.inspect()).storage,1);
+});
+test('lost start acknowledgment never invokes effect; lost freeze acknowledgment never reopens',async()=>{
+ const f=await fixture();await f.begin();let effects=0;
+ const b=await broker(f,async()=>{effects++;return h;});f.e.lose();
+ await assert.rejects(b.exercise(h));assert.equal(effects,0);assert.equal((await f.ledger.inspect()).calls[0].state,'outstanding');
+ f.e.lose();await assert.rejects(b.freeze(barrier));assert.equal((await f.ledger.inspect()).barrier?.id,barrier);
+ await assert.rejects(b.exercise(h));await assert.rejects(b.freeze(barrier));await assert.rejects(broker(f,async()=>h));
+});
+test('unknown effect or lost observation acknowledgment closes owner without replay',async()=>{
+ for(const fault of ['unknown','observe'] as const){
+  const f=await fixture();await f.begin();let effects=0;
+  const b=await broker(f,async()=>{effects++;if(fault==='unknown')throw Error('synthetic uncertain');f.e.lose();return h;});
+  await assert.rejects(b.exercise(h));await assert.rejects(b.exercise(h));assert.equal(effects,1);
+  assert.equal((await f.ledger.inspect()).calls[0].state,fault==='unknown'?'unknown':'acknowledged');
+  await b.freeze(barrier);await assert.rejects(b.certify(barrier));assert.equal((await f.authority.inspect()).storage,1);
+ }
+});
+test('quarantined lease or expired scope prevents synthetic initiation',async()=>{
+ for(const drift of ['quarantine','expiry','epoch'] as const){
+  const f=await fixture();await f.begin();let effects=0;
+  const b=await broker(f,async()=>{effects++;return h;});
+  if(drift==='quarantine')await f.authority.apply({type:'uncertain',...f.ref});
+  if(drift==='expiry')f.time=1100;
+  if(drift==='epoch')f.epoch=4;
+  await assert.rejects(b.exercise(h));assert.equal(effects,0);assert.equal((await f.ledger.inspect()).calls.length,0);
+ }
 });
