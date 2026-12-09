@@ -12,6 +12,8 @@ import {createExecutionLedger,initialExecutionLedger,type ExecutionScope} from '
 import {createRecoveryWitness,initialRecoveryWitness,recoveryWitnessVector} from '../src/workers/monotonic-recovery-witness.ts';
 import {inspectSyntheticCheckpoint,planSyntheticQuarantine,type RecoveryCheckpointBytes} from '../src/workers/synthetic-witness-checkpoint.ts';
 import {createSyntheticCheckpointApplication} from '../src/workers/synthetic-checkpoint-application.ts';
+import {createRecoveryAnchor,initialRecoveryAnchor,createAnchoredRecoveryWitness} from '../src/workers/recovery-witness-anchor.ts';
+import {createSyntheticAnchoredCheckpoint} from '../src/workers/synthetic-anchored-checkpoint.ts';
 const uid=(n:number)=>'10000000-0000-4000-8000-'+String(n).padStart(12,'0');
 const identity={authorityId:uid(100),epoch:3},policy={storageLimit:1,cleanupLimit:1,leaseMs:1000},config={...identity,policy};
 const h='a'.repeat(64),transitionId=uid(9),barrierId=uid(10);
@@ -43,9 +45,10 @@ async function fixture(t:TestContext){
  await ledger.apply({type:'register',scope});await ledger.apply({type:'start',scope,sequence:1,intentDigest:h});
  const read=():RecoveryCheckpointBytes=>({admission:a.raw(),journal:j.raw(),execution:e.raw()});
  const original=read();let w=open('witness',initialRecoveryWitness(identity,inspectSyntheticCheckpoint(config,original).vector));
+ let anchor=open('anchor',initialRecoveryAnchor(identity,JSON.parse(w.raw()).head));
  const put=async(k:keyof RecoveryCheckpointBytes,value:string)=>{const p={admission:a,journal:j,execution:e}[k];await p.store.transaction(tx=>{tx.read();tx.write(value);});};
  const restore=async(s:RecoveryCheckpointBytes)=>{for(const k of ['admission','journal','execution'] as const)await put(k,s[k]);};
- return {read,original,put,restore,stores:{admission:a.store,journal:j.store,execution:e.store},get port(){return w;},get witness(){return createRecoveryWitness(identity,w.store);},restart(){w.close();w=open('witness');return createRecoveryWitness(identity,w.store);}};
+ return {read,original,put,restore,stores:{admission:a.store,journal:j.store,execution:e.store},get port(){return w;},get anchorPort(){return anchor;},get anchor(){return createRecoveryAnchor(identity,anchor.store);},get five(){return {admission:a.store,journal:j.store,execution:e.store,witness:w.store,anchor:anchor.store};},get witness(){return createRecoveryWitness(identity,w.store);},restart(){w.close();w=open('witness');return createRecoveryWitness(identity,w.store);},restartAnchor(){anchor.close();anchor=open('anchor');}};
 }
 test('real prepared and ledger reducers plan deterministic freeze; joint restore is denied',async t=>{
  const f=await fixture(t),w=f.witness,old=(await w.inspect()).head;
@@ -186,4 +189,121 @@ test('lost witness advance acknowledgment retains fully committed successor with
  assert.equal((await reopened.compare(state.head,inspectSyntheticCheckpoint(config,f.read()).vector)).code,'matched-not-dispatchable');
  await assert.rejects(createSyntheticCheckpointApplication(config,f.stores,reopened).applyQuarantine(head,transitionId,barrierId,101));
  assert.deepEqual(f.read(),p.successor);
+});
+
+test('five-store composition prepares anchor and witness before operational writes, advances in order',async t=>{
+ const f=await fixture(t),head=(await f.witness.inspect()).head;
+ const plan=await planSyntheticQuarantine(config,f.original,transitionId,barrierId,101);
+ const writes:string[]=[];
+ const raw=(key:keyof typeof f.five)=>key==='anchor'?f.anchorPort.raw():key==='witness'?f.port.raw():f.read()[key];
+ const wrap=(key:keyof typeof f.five):AdmissionPersistence=>({async transaction(work){
+  const store=f.five[key];
+  await store.transaction(tx=>work({read:tx.read,write(v){
+   if(v!==raw(key)){
+    if(key==='anchor'||key==='witness'){
+     const value=JSON.parse(v);writes.push(key+(value.pending?':prepare':':advance'));
+    }else{
+     const a=JSON.parse(f.anchorPort.raw()),w=JSON.parse(f.port.raw());
+     assert.deepEqual(a,w);assert.deepEqual(a.pending.successor.vector,plan.after);writes.push(key);
+    }
+   }
+   tx.write(v);
+  }}));
+ }});
+ const app=createSyntheticAnchoredCheckpoint(config,{anchor:wrap('anchor'),witness:wrap('witness'),execution:wrap('execution'),admission:wrap('admission'),journal:wrap('journal')});
+ assert.equal((await app.applyQuarantine(head,transitionId,barrierId,101)).code,'quarantined-frozen-not-dispatchable');
+ assert.deepEqual(writes,['anchor:prepare','witness:prepare','execution','admission','journal','witness:advance','anchor:advance']);
+ assert.deepEqual(f.read(),plan.successor);assert.deepEqual(await f.anchor.inspect(),await f.witness.inspect());
+ assert.equal((await app.inspect()).pending,null);
+ assert.equal(inspectSyntheticCheckpoint(config,f.read()).ledger.calls[0].state,'outstanding');
+ assert.deepEqual(Object.keys(app).sort(),['applyQuarantine','inspect']);
+});
+test('five-store application rejects coordinated non-anchor restore across reopen',async t=>{
+ const f=await fixture(t),initial=f.port.raw(),head=(await f.witness.inspect()).head;
+ const app=createSyntheticAnchoredCheckpoint(config,f.five);
+ const result=await app.applyQuarantine(head,transitionId,barrierId,101);
+ const committed=f.read(),w=f.port.raw(),anchor=f.anchorPort.raw();
+ await f.restore(f.original);await f.port.store.transaction(tx=>{tx.read();tx.write(initial);});
+ f.restart();f.restartAnchor();
+ const reopened=createSyntheticAnchoredCheckpoint(config,f.five);
+ assert.equal((await f.witness.compare(head,inspectSyntheticCheckpoint(config,f.read()).vector)).code,'matched-not-dispatchable');
+ await assert.rejects(reopened.inspect());
+ await assert.rejects(reopened.applyQuarantine(head,uid(31),uid(32),102));
+ assert.deepEqual(f.read(),f.original);assert.equal(f.port.raw(),initial);assert.equal(f.anchorPort.raw(),anchor);
+ // Controlled test restoration of the exact latest committed bytes only.
+ await f.restore(committed);await f.port.store.transaction(tx=>{tx.read();tx.write(w);});
+ const exact=createSyntheticAnchoredCheckpoint(config,f.five);
+ assert.deepEqual((await exact.inspect()).head,result.head);
+ assert.equal(inspectSyntheticCheckpoint(config,f.read()).phase,'quarantined-frozen');
+ await assert.rejects(exact.applyQuarantine(head,transitionId,barrierId,101));
+});
+test('five-store application stops at every lost acknowledgment boundary',async t=>{
+ const order=['anchor:prepare','witness:prepare','execution','admission','journal','witness:advance','anchor:advance'] as const;
+ for(const fault of order){
+  const f=await fixture(t),head=(await f.witness.inspect()).head;
+  const p=await planSyntheticQuarantine(config,f.original,transitionId,barrierId,101);
+  let hits=0;
+  const raw=(key:keyof typeof f.five)=>key==='anchor'?f.anchorPort.raw():key==='witness'?f.port.raw():f.read()[key];
+  const wrap=(key:keyof typeof f.five):AdmissionPersistence=>({async transaction(work){
+   let target=false;
+   await f.five[key].transaction(tx=>work({read:tx.read,write(v){
+    if(v!==raw(key)){
+     const phase=key==='anchor'||key==='witness'?key+(JSON.parse(v).pending?':prepare':':advance'):key;
+     if(phase===fault){target=true;hits++;}
+    }
+    tx.write(v);
+   }}));
+   if(target)throw Error('fixture lost acknowledgment at '+fault);
+  }});
+  const app=createSyntheticAnchoredCheckpoint(config,{anchor:wrap('anchor'),witness:wrap('witness'),execution:wrap('execution'),admission:wrap('admission'),journal:wrap('journal')});
+  await assert.rejects(app.applyQuarantine(head,transitionId,barrierId,101),undefined,fault);assert.equal(hits,1,fault);
+  const expected={...f.original};
+  for(const k of ['execution','admission','journal'] as const)if(order.indexOf(k)<=order.indexOf(fault))expected[k]=p.successor[k];
+  assert.deepEqual(f.read(),expected,fault);
+  f.restart();f.restartAnchor();
+  const anchor=await f.anchor.inspect(),witness=await f.witness.inspect();
+  if(fault==='anchor:prepare'){assert.ok(anchor.pending);assert.equal(witness.pending,null);}
+  else if(fault==='witness:advance'){assert.ok(anchor.pending);assert.equal(witness.pending,null);assert.equal(witness.head.sequence,1);}
+  else if(fault==='anchor:advance'){assert.equal(anchor.pending,null);assert.deepEqual(anchor,witness);assert.equal(anchor.head.sequence,1);}
+  else{assert.ok(anchor.pending);assert.deepEqual(anchor,witness);}
+  const reopened=createSyntheticAnchoredCheckpoint(config,f.five);
+  if(fault==='anchor:prepare'||fault==='witness:advance')await assert.rejects(reopened.inspect());
+  else assert.deepEqual(await reopened.inspect(),witness);
+  await assert.rejects(reopened.applyQuarantine(head,uid(31),uid(32),102));
+  assert.deepEqual(f.read(),expected);assert.deepEqual(await f.anchor.inspect(),anchor);assert.deepEqual(await f.witness.inspect(),witness);
+ }
+});
+test('competing five-store coordinators cannot pass held anchor preparation',async t=>{
+ const f=await fixture(t),head=(await f.witness.inspect()).head;
+ let entered!:()=>void,release!:()=>void;
+ const seen=new Promise<void>(r=>{entered=r;}),held=new Promise<void>(r=>{release=r;});
+ const port:AdmissionPersistence={async transaction(work){
+  let changed=false;
+  await f.anchorPort.store.transaction(tx=>work({read:tx.read,write(v){changed=v!==f.anchorPort.raw();tx.write(v);}}));
+  if(changed){entered();await held;}
+ }};
+ const a=createSyntheticAnchoredCheckpoint(config,{...f.five,anchor:port}),b=createSyntheticAnchoredCheckpoint(config,f.five);
+ const first=a.applyQuarantine(head,transitionId,barrierId,101);void first.catch(()=>{});await seen;
+ try{
+  assert.ok((await f.anchor.inspect()).pending);assert.equal((await f.witness.inspect()).pending,null);
+  await assert.rejects(b.applyQuarantine(head,uid(31),uid(32),102));
+  assert.deepEqual(f.read(),f.original);
+ }finally{release();}
+ assert.equal((await first).code,'quarantined-frozen-not-dispatchable');
+ assert.equal((await f.anchor.inspect()).head.sequence,1);
+});
+test('anchor drift after execution freeze blocks next changed store and preserves pending witness',async t=>{
+ const f=await fixture(t),head=(await f.witness.inspect()).head,originalAnchor=f.anchorPort.raw();
+ const p=await planSyntheticQuarantine(config,f.original,transitionId,barrierId,101);
+ const execution:AdmissionPersistence={async transaction(work){
+  let changed=false;
+  await f.stores.execution.transaction(tx=>work({read:tx.read,write(v){changed=v!==f.read().execution;tx.write(v);}}));
+  if(changed)await f.anchorPort.store.transaction(tx=>{tx.read();tx.write(originalAnchor);});
+ }};
+ const a=createSyntheticAnchoredCheckpoint(config,{...f.five,execution});
+ await assert.rejects(a.applyQuarantine(head,transitionId,barrierId,101));
+ assert.deepEqual(f.read(),{...f.original,execution:p.successor.execution});
+ assert.ok((await f.witness.inspect()).pending);assert.equal((await f.anchor.inspect()).pending,null);
+ await assert.rejects(createSyntheticAnchoredCheckpoint(config,f.five).inspect());
+ assert.throws(()=>createSyntheticAnchoredCheckpoint(config,{...f.five,anchor:f.five.witness}));
 });
