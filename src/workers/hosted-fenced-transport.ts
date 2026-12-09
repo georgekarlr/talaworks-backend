@@ -15,7 +15,7 @@ type Gate=ReturnType<typeof createHostedDispatchGate>;
 // Close works even for expired leases. No release/reopen permission.
 // A local mutex or separate read checks cannot implement this contract.
 export type HostedFenceCoordinator=Readonly<{
- dispatch:<T>(call:HostedDispatchCall,work:()=>Promise<T>)=>Promise<T>;
+ dispatch:<T>(call:HostedDispatchCall,request:HostedOutboundRequest,signal:AbortSignal,work:()=>Promise<T>)=>Promise<T>;
  close:<T>(scope:ExecutionScope,work:()=>Promise<T>)=>Promise<T>;
 }>;
 export type HostedTransportConfig=Readonly<{
@@ -74,7 +74,7 @@ export function createHostedFencedTransport(config:HostedTransportConfig):Hosted
     fresh(scope,signal);
     let open=true,entered=false,completed:Awaited<ReturnType<HostedFencedTransport['dispatch']>>|undefined;
     try{
-     const result=await coordinator.dispatch(call,async()=>{
+     const result=await coordinator.dispatch(call,request,signal,async()=>{
       if(!open||entered)return fail();entered=true;fresh(scope,signal);
       const gate=await gateFor(scope);
       const claim=await gate.claim(call);
