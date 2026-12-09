@@ -51,3 +51,6 @@ flowchart TD
 References: https://supabase.com/docs/guides/database/functions ; https://supabase.com/docs/guides/api/securing-your-api ; https://supabase.com/docs/guides/platform/backups ; https://supabase.com/docs/guides/observability/advisors . Changelog markdown unavailable; no Supabase implementation change.
 
 H1/H5 partial catalog evidence only, H2–H4 open/blocked, H6 not authorized, H7 not accepted. Existing UI and filename privacy preserved; no user manual change.
+
+### 13D7C — advisory classification and machine identity preparation — 2026-12-09
+13D7B 086b44f3be3e48f82121d890abffeff4f22319ea passed Backend CI 48243804006, Workers 48243803956 and SQL 48243803986. See [hosted advisory classification and machine identity preparation](hosted-machine-migration-review-13d7c.md). Read-only evidence distinguishes private RLS/no-policy findings, one event-trigger helper underlying two warnings, and Auth password protection warning. Source-derived 39 machine signatures (29 transfer, 10 cleanup), 38 direct dependencies, 37 present; candidate predicate absent. Direct dependency SECURITY DEFINER and transitive authorization/ownership need review. Staged migration/rollback requirements only; no live mutation, no migration execution, no advisory remediation or UI/manual change. H1/H5 partial, H2–H7 not accepted.
