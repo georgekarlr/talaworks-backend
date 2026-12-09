@@ -114,7 +114,16 @@ test('independent anchor detects witness plus coordinated operational restore',a
 });
 test('anchor prepare loss blocks witness writes and competing branches after restart',async t=>{
  const f=fixture(t),a=f.anchored,old=(await a.inspect()).head,raw=f.port.raw();
- f.anchorPort.lose('after');await assert.rejects(a.prepare(old,v0,v1,uid(1)));
+ // Arm the fault at the target mutation, after all preflight reads.
+ // Those reads use read/write transactions with identical bytes and
+ // otherwise consume a one-shot fault before prepare is reached.
+ const anchor=f.anchor;
+ let invoked=0;
+ const port={...anchor,async prepare(...args:Parameters<typeof anchor.prepare>){
+  invoked++;f.anchorPort.lose('after');return anchor.prepare(...args);
+ }};
+ await assert.rejects(createAnchoredRecoveryWitness(id,f.witness,port).prepare(old,v0,v1,uid(1)));
+ assert.equal(invoked,1);
  assert.equal(f.port.raw(),raw);const p=(await f.reopenAnchor().inspect()).pending!;
  assert.deepEqual(p.successor.vector,v1);
  await assert.rejects(f.anchored.inspect());
