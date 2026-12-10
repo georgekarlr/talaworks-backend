@@ -87,3 +87,35 @@ test('exact repeated delivery makes one settlement call per delivery, no local r
 test('admission and settlement keys must be distinct',()=>{
  assert.throws(()=>createBillingProviderServing({ingress:{url,publishableKey,merchantReference:'fixture',webhookSecret,ingressKey},admissionKey:ingressKey,edgeLimiter:{async limit(){return {success:true};}},rpcHttp:async()=>Response.json(true)}));
 });
+
+test('oversized body and stale signature cannot reach global admission',async()=>{
+ const {serving,calls}=setup();
+ const large=' '.repeat(262145);
+ await check(await serving.dispatch(request(large)),400,false);
+ const raw=fixture(),t=Math.floor(Date.now()/1000)-301;
+ const sig=createHmac('sha256',webhookSecret).update(t+'.').update(raw).digest('hex');
+ await check(await serving.dispatch(request(raw,{'paymongo-signature':'t='+t+',te=,li='+sig})),400,false);
+ assert.deepEqual(calls,[]);
+});
+test('oversized settlement reply and unknown acknowledgement never succeed or retry',async()=>{
+ const {serving,calls}=setup({response:()=>Response.json('x'.repeat(5000))});
+ await check(await serving.dispatch(request()),503,false);
+ assert.equal(calls.length,2);
+});
+test('abort while awaiting settlement returns unconfirmed without retry',async()=>{
+ const controller=new AbortController();
+ let entered!:()=>void;
+ const started=new Promise<void>(resolve=>{entered=resolve;});
+ const {serving,calls}=setup({fetchHook:async()=>{
+  entered();
+  return new Promise<Response>(()=>{});
+ }});
+ const result=serving.dispatch(new Request(request(),{signal:controller.signal}));
+ await started;controller.abort();
+ const response=await result;
+ // The edge may fail while projecting the aborted ingress response.
+ assert.equal(response.status,503);
+ assert.equal(response.headers.get('cache-control'),'no-store');
+ await response.arrayBuffer();
+ assert.equal(calls.length,2);
+});
