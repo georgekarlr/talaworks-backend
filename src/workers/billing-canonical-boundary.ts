@@ -4,7 +4,8 @@
 import {billingNamespace,billingRoute} from './billing-routes.ts';
 import {API_ORIGIN} from './direct-api-policy.ts';
 
-export const BILLING_RELEASE='canonical-billing-v1';
+import {billingReleaseReviewed} from './billing-release-policy.ts';
+export {BILLING_RELEASE,billingReleaseReviewed} from './billing-release-policy.ts';
 const frontend='https://talaworks.ceintelly.com';
 type Dispatch=(request:Request)=>Promise<Response>;
 type Bindings=Readonly<Record<string,unknown>>;
@@ -14,14 +15,6 @@ type Ports=Readonly<{user:Dispatch;provider:Dispatch}>;
 // family. Delegation preserves existing policy, not a promise of support.
 function legacyPath(path:string){
  return path==='/api/v1/billing'||path==='/api/v1/billing/custom-quote';
-}
-export function billingReleaseReviewed(env:Bindings){
- return env.TALAWORKS_BILLING_RELEASE===BILLING_RELEASE&&
-  env.TALAWORKS_BILLING_INTEGRATION_REVIEWED==='true'&&
-  env.TALAWORKS_WORKER_API_REVIEWED==='true'&&
-  env.TALAWORKS_WORKER_PUBLIC_API_REVIEWED==='true'&&
-  env.TALAWORKS_WORKER_ACCEPTANCE_REVIEWED==='false'&&
-  env.TALAWORKS_WORKER_PROBE_REVIEWED==='false';
 }
 
 function unavailable(request:Request,provider:boolean){
