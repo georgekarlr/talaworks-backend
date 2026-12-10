@@ -28,6 +28,14 @@ function createRuntime(){
 }
 const {server,identity,active,initialization}=createRuntime();
 const handler=httpServerHandler(server);
+// Internal raw base dispatch for the separately composed canonical entry.
+// Public callers still enter the exact existing direct API policy.
+export function compatibilityBaseDispatch(bindings:unknown,ctx:unknown){
+ if(!active||!config)return undefined;
+ const frontend=config.allowedOrigin!;
+ return async(r:Request)=>guardStorageFreeCapabilityResponse(r,frontend,await handler.fetch(r,bindings,ctx));
+}
+
 const response=(status:number,error:string)=>Response.json({error},{status,headers:{'cache-control':'no-store','x-content-type-options':'nosniff'}});
 export default {
  async fetch(request:Request,bindings:unknown,ctx:unknown):Promise<Response>{
