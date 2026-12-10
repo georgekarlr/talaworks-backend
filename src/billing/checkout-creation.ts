@@ -18,7 +18,7 @@ type Ports=Readonly<{
  // Both ports must resolve only after their respective DB transactions commit.
  // claim checks active payer and uses the immutable approved invoice amount.
  claim:(invoiceId:string,payerId:string,merchantReference:string)=>Promise<unknown>;
- finish:(invoiceId:string,claimId:string,merchantReference:string,checkoutId:string)=>Promise<unknown>;
+ finish:(invoiceId:string,claimId:string,payerId:string,merchantReference:string,checkoutId:string)=>Promise<unknown>;
 }>;
 type Config=Readonly<{merchantReference:string;secretKey:string;paymentMethods:readonly Method[]}>;
 function obj(value:unknown):Record<string,unknown>{
@@ -37,7 +37,7 @@ function readCheckout(value:unknown,claim:Claim):Created{
  a.livemode!==true||a.reference_number!=='tw-'+claim.invoiceId||
  !Array.isArray(a.line_items)||a.line_items.length!==1)return fail();
  const item=obj(a.line_items[0]);
- if(item.amount!==claim.payableMinor||item.currency!=='PHP'||item.quantity!==1||a.pass_on_fees===true)return fail();
+ if(item.amount!==claim.payableMinor||item.currency!=='PHP'||item.quantity!==1||(a.pass_on_fees!==undefined&&a.pass_on_fees!==false))return fail();
  if(typeof a.checkout_url!=='string'||a.checkout_url.length>4096||/[\s\x00-\x1f\x7f]/.test(a.checkout_url))return fail();
  const url=new URL(a.checkout_url);
  if(url.origin!=='https://checkout.paymongo.com'||url.username||url.password||url.pathname==='/'||url.href!==a.checkout_url)return fail();
@@ -46,7 +46,7 @@ function readCheckout(value:unknown,claim:Claim):Created{
 
 // HTTP only from a trusted server-owned merchant configuration. No automatic
 // retries; any error after the durable claim requires reconciliation.
-export function createPaymongoCheckoutAdapter(config:Config,http:typeof fetch){
+function createPaymongoCheckoutAdapter(config:Config,http:typeof fetch){
  if(!config||typeof config.merchantReference!=='string'||!merchant.test(config.merchantReference)||
  typeof config.secretKey!=='string'||!/^sk_live_[A-Za-z0-9_-]{8,256}$/.test(config.secretKey)||
  !Array.isArray(config.paymentMethods)||config.paymentMethods.length<1||config.paymentMethods.length>methods.length||
@@ -81,7 +81,7 @@ export function createCheckoutCreation(config:Config,ports:Ports,http:typeof fet
    if(signal.aborted)return fail();
    const result=await create(claim,signal);
    if(signal.aborted)return fail();
-   const bound=await finish(invoiceId,claim.claimId,merchantRef,result.checkoutId);
+   const bound=await finish(invoiceId,claim.claimId,payerId,merchantRef,result.checkoutId);
    if(bound!==invoiceId||signal.aborted)return fail();
    return Object.freeze({invoiceId,checkoutUrl:result.checkoutUrl,status:'checkout-created' as const});
   }catch{return fail();}
