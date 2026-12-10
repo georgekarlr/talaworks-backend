@@ -66,7 +66,7 @@ BEGIN
  ts:=floor(extract(epoch FROM clock_timestamp()))::bigint;
  expires:=(e->>'expiresAt')::bigint; proof_nonce:=(e->>'nonce')::uuid;
  IF expires<=ts OR expires>ts+60 THEN RAISE EXCEPTION 'Billing authorization expired' USING errcode='42501';END IF;
- -- Bounded removal of expired nonces only; no file/attempt/quota release.
+ -- Bounded removal of expired proof nonces only; no billing release.
  DELETE FROM tw_billing_private.billing_proof_nonce n
  WHERE n.nonce IN (SELECT x.nonce FROM tw_billing_private.billing_proof_nonce x
  WHERE x.expires_at<=ts ORDER BY x.expires_at,x.nonce LIMIT 64 FOR UPDATE SKIP LOCKED);
@@ -110,7 +110,7 @@ END $status$;
 -- This row is bounded per principal; no provider GET before commit.
 CREATE FUNCTION public.tw_billing_reconcile_open_v1(p_envelope text,p_signature text)
 RETURNS jsonb LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path='' AS $open$
-DECLARE e jsonb;i tw_billing_private.organization_invoices%rowtype;c tw_billing_private.organization_checkout_binding%rowtype;a uuid:=gen_random_uuid(); t timestamptz:=clock_timestamp();
+DECLARE e jsonb;i tw_billing_private.organization_invoices%rowtype;c tw_billing_private.organization_checkout_binding%rowtype;a uuid:=gen_random_uuid();
 BEGIN
  e:=tw_billing_private.authorize_billing_call_v1('reconcile-open',p_envelope,p_signature);
  IF (SELECT string_agg(x,',' ORDER BY x COLLATE "C") FROM jsonb_object_keys(e->'payload') x) IS DISTINCT FROM 'invoiceId,merchantReference' THEN RAISE EXCEPTION 'Billing scope denied' USING errcode='42501';END IF;
@@ -118,9 +118,9 @@ BEGIN
  IF i.merchant_reference IS DISTINCT FROM e->'payload'->>'merchantReference' OR EXISTS(SELECT 1 FROM tw_billing_private.organization_payment_receipts r WHERE r.invoice_id=i.invoice_id) THEN RAISE EXCEPTION 'Reconciliation unavailable' USING errcode='42501';END IF;
  SELECT * INTO STRICT c FROM tw_billing_private.organization_checkout_binding WHERE invoice_id=i.invoice_id AND merchant_reference=i.merchant_reference;
  INSERT INTO tw_billing_private.reconciliation_admission_v1 AS old(payer_id,invoice_id,session_id,attempt_id,opened_at,consumed)
- VALUES(i.payer_id,i.invoice_id,(e->>'sessionId')::uuid,a,t,false)
- ON CONFLICT(payer_id) DO UPDATE SET invoice_id=excluded.invoice_id,session_id=excluded.session_id,attempt_id=excluded.attempt_id,opened_at=excluded.opened_at,consumed=false
- WHERE old.opened_at<=t-interval '60 seconds';
+ VALUES(i.payer_id,i.invoice_id,(e->>'sessionId')::uuid,a,clock_timestamp(),false)
+ ON CONFLICT(payer_id) DO UPDATE SET invoice_id=excluded.invoice_id,session_id=excluded.session_id,attempt_id=excluded.attempt_id,opened_at=clock_timestamp(),consumed=false
+ WHERE old.opened_at<=clock_timestamp()-interval '60 seconds';
  IF NOT FOUND THEN RAISE EXCEPTION 'Reconciliation throttled' USING errcode='42501';END IF;
  RETURN jsonb_build_object('invoiceId',i.invoice_id,'merchantReference',i.merchant_reference,'checkoutId',c.checkout_id,'payableMinor',i.payable_minor,'currency',i.payable_currency,'createdAt',ceil(extract(epoch FROM i.created_at)*1000)::bigint,'attemptId',a);
 END $open$;
