@@ -44,8 +44,9 @@ export function createUserStorageServing(config:Config){
  const edge=createStorageEdgeDispatcher(frontend,caps,verify,async r=>unavailable(r),admission.edge,'hosted');
  async function fetchStorage(request:Request,bindings:unknown,ctx:unknown){
   const path=new URL(request.url).pathname;
-  // No removal path until positively evidenced cleanup is integrated.
-  if(!storageRoute(path)||path.endsWith('/remove'))return unavailable(request);
+  // Existing remove endpoint is cancellation-only in the current SQL;
+  // attempted uploads remain held. No provider delete capability is exposed.
+  if(!storageRoute(path))return unavailable(request);
   return edge(request,env,async(normalized,actor,lease)=>{
    if(!lease)return unavailable(normalized);
    const scope=admission.bind(lease,normalized,actor);
