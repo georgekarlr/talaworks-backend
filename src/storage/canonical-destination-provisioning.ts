@@ -1,4 +1,4 @@
-// Offline, credential-free preparation for an empty, inactive storage ledger.
+// Offline, credential-free preparation for disabled destination registration.
 // This is not provider evidence, quota purchase, operating-mode acceptance,
 // a runtime secret reader or permission to enable a destination.
 import {destinationFingerprint,type DestinationMode} from './destination-manifest.ts';
@@ -42,40 +42,21 @@ export function createCanonicalDestinationProvisioningPlan(raw:unknown){
  // UUIDs, or escaped literals. Dollar quote the DO block with a delimiter
  // that cannot appear in operator-provided text (reject rather than guess).
  if(ds.some(d=>d.label.includes('$provision$')||d.label.includes('\\')))return fail();
- const insert=ds.map((d,i)=>{
-  const table=d.mode==='byos'?'byos_destination_bindings':'managed_destination_bindings';
-  return [
-   "INSERT INTO tw_identity.attachment_destinations(id,org_id,group_id,mode,label,quota_bytes,enabled,verified_at) VALUES("+[quote(d.destinationId),quote(d.orgId),quote(d.groupId),quote(d.mode),quote(d.label),String(d.quotaBytes),'false','NULL'].join(',')+");",
-   "INSERT INTO tw_identity."+table+"(destination_id,provider,fingerprint) VALUES("+[quote(d.destinationId),"'b2_native_v4'",quote(manifests[i].fingerprint)].join(',')+");",
-   "INSERT INTO tw_identity.storage_destination_budget_v2(destination_id,max_held_attempts,max_held_bytes) VALUES("+[quote(d.destinationId),String(d.budget.maxHeldAttempts),String(d.budget.maxHeldBytes)].join(',')+");"
-  ].join('\n ');
- }).join('\n ');
- const scope=ds.map(d=>'('+quote(d.orgId)+'::uuid,'+quote(d.groupId)+'::uuid)').join(',');
  const sql=[
-  '-- Initial disabled registration only. Execute through the approved project administrator.',
-  '-- Project reference is an operator routing requirement, not a SQL proof of project identity.',
-  'SET LOCAL lock_timeout=\'5s\';',
-  'SET LOCAL statement_timeout=\'30s\';',
-  'DO $provision$',
-  'BEGIN',
-  " IF current_database()<>'postgres' OR current_user<>'postgres' OR session_user<>'postgres' THEN RAISE EXCEPTION 'Unexpected installer';END IF;",
-  ' LOCK TABLE tw_identity.groups IN SHARE MODE;',
-  ' LOCK TABLE tw_attachment_http_private.registry,tw_identity.data_intake_gate,tw_identity.attachment_destinations,tw_identity.managed_destination_bindings,tw_identity.byos_destination_bindings,tw_identity.storage_attempt_budget_v2,tw_identity.storage_destination_budget_v2,tw_identity.storage_retained_capacity_v2,tw_identity.attachment_reservations,tw_identity.approval_output_reservations,tw_identity.attachment_transfer_attempts,tw_identity.multipart_upload_sessions,tw_identity.storage_attempts_v2,tw_identity.storage_dispatch_v2,tw_identity.storage_object_identity_v2,tw_identity.storage_recovery_jobs_v2 IN ACCESS EXCLUSIVE MODE;',
-  " IF EXISTS(SELECT 1 FROM tw_identity.data_intake_gate g CROSS JOIN LATERAL jsonb_each(to_jsonb(g)) j WHERE j.key ~ 'enabled$' AND j.value='true'::jsonb)",
-  " OR EXISTS(SELECT 1 FROM pg_roles r WHERE r.rolname IN ('tw_attachment_http_transfer','tw_attachment_http_cleanup') AND pg_has_role('authenticator',r.oid,'MEMBER'))",
-  " OR EXISTS(SELECT 1 FROM pg_roles r WHERE r.rolname IN ('tw_attachment_api_login','tw_attachment_cleanup_login') AND r.rolcanlogin)",
-  ...['tw_attachment_http_private.registry',...['attachment_destinations','managed_destination_bindings','byos_destination_bindings','storage_attempt_budget_v2','storage_destination_budget_v2','storage_retained_capacity_v2','attachment_reservations','approval_output_reservations','attachment_transfer_attempts','multipart_upload_sessions','storage_attempts_v2','storage_dispatch_v2','storage_object_identity_v2','storage_recovery_jobs_v2'].map(t=>'tw_identity.'+t)].map(t=>' OR EXISTS(SELECT 1 FROM '+t+')'),
-  " THEN RAISE EXCEPTION 'Initial registration requires inactive empty storage';END IF;",
-  " IF EXISTS(SELECT 1 FROM (VALUES "+scope+") v(org_id,group_id) WHERE NOT EXISTS(SELECT 1 FROM tw_identity.groups x WHERE x.org_id=v.org_id AND x.id=v.group_id)) THEN RAISE EXCEPTION 'Destination group scope missing';END IF;",
-  ' INSERT INTO tw_identity.storage_attempt_budget_v2(singleton,max_held_attempts,max_held_bytes) VALUES(true,'+g.maxHeldAttempts+','+g.maxHeldBytes+');',
-  ' '+insert,
-  " IF EXISTS(SELECT 1 FROM tw_identity.attachment_destinations WHERE enabled OR verified_at IS NOT NULL) OR EXISTS(SELECT 1 FROM tw_identity.storage_retained_capacity_v2) THEN RAISE EXCEPTION 'Activation denied';END IF;",
-  'END $provision$;'
+  '-- Disabled registration only. Run as the approved project administrator.',
+  '-- Use one transaction; never pass provider credentials into SQL.',
+  "SET LOCAL lock_timeout='5s';",
+  "SET LOCAL statement_timeout='45s';",
+  ...ds.map((d,i)=>'SELECT tw_identity.register_canonical_destination_v3('+[
+    quote(d.orgId),quote(d.groupId),quote(d.destinationId),quote(d.mode),quote(d.label),
+    String(d.quotaBytes),quote(manifests[i].fingerprint),String(d.budget.maxHeldAttempts),String(d.budget.maxHeldBytes),
+    String(g.maxHeldAttempts),String(g.maxHeldBytes)
+   ].join(',')+');')
  ].join('\n');
- return Object.freeze({version:1,offlineOnly:true,projectRef:p.projectRef,
+ return Object.freeze({version:2,offlineOnly:true,projectRef:p.projectRef,
   globalBudget:g,manifest:Object.freeze(manifests),
   destinations:Object.freeze(ds.map((d,i)=>Object.freeze({destinationId:d.destinationId,orgId:d.orgId,groupId:d.groupId,mode:d.mode,label:d.label,quotaBytes:d.quotaBytes,budget:d.budget,fingerprint:manifests[i].fingerprint,enabled:false,verifiedAt:null}))),
   initialRegistrationSql:sql,
-  pending:Object.freeze(['Confirm exact project and owner-approved capacity limits.','Independently establish private bucket, exact namespace, exclusive writer credentials and historical inventory before binding.','Never place credentials in this descriptor or generated SQL.','Only execute initial registration once, against the empty inactive ledger.','Do not mark verified, enable destinations, seed retention, or enable storage using this plan.'])
+  pending:Object.freeze(['Confirm exact project and owner-approved capacity limits.','Establish private bucket, exact namespace and exclusive writer; run scoped new-namespace preflight before activation.','Never place credentials in this descriptor or generated SQL.','Register only new destination IDs in inactive storage; existing budgets must match.','Do not mark verified, enable destinations, seed retention, or enable storage using this plan.'])
  });
 }
