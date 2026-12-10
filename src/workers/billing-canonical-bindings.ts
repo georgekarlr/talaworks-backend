@@ -24,7 +24,7 @@ const allowed=new Set([
 const knownOtherKeys=['TALAWORKS_AUTH_CHALLENGE_SECRET','TALAWORKS_CANONICAL_INTENT_KEY','TALAWORKS_USER_STORAGE_PROOF_KEY'] as const;
 const allowedMethods=new Set<string>(['qrph','gcash','card','paymaya']);
 function readString(value:unknown,pattern:RegExp):string{
- if(typeof value!=='string'||!pattern.test(value))return fail();
+ if(typeof value!=='string'||pattern.exec(value)?.[0]!==value)return fail();
  return value;
 }
 function keyHex(raw:unknown){
@@ -57,6 +57,7 @@ export function readCanonicalBillingBindings(env:Env):Result|undefined{
   const parsed=readWorkerApiConfig({...env});
   if(!parsed||parsed.allowedOrigin!=='https://talaworks.ceintelly.com'||
    env.TALAWORKS_BILLING_PROJECT_ORIGIN!==parsed.url)return fail();
+  readString(parsed.publishableKey,/^sb_publishable_[A-Za-z0-9_-]+$/);
   // Both lanes receive the single validated public project configuration.
   // Merchant references are deployment assertions, not provider account proof.
   const userMerchant=readString(env.TALAWORKS_BILLING_USER_MERCHANT_REFERENCE,/^[A-Za-z0-9._:-]{1,160}$/);
@@ -70,6 +71,7 @@ export function readCanonicalBillingBindings(env:Env):Result|undefined{
   const webhookSecret=readString(env.TALAWORKS_BILLING_PROVIDER_WEBHOOK_SECRET,/^[!-~]{16,4096}$/);
   if(providerKey===webhookSecret||/^sk_(?:live|test)_/.test(webhookSecret))return fail();
   const secrets=[proof,admission,ingress,providerKey,webhookSecret];
+  if(new Set(secrets).size!==secrets.length)return fail();
   for(const name of knownOtherKeys){
    const other=env[name];
    if(typeof other==='string'&&secrets.includes(other))return fail();
