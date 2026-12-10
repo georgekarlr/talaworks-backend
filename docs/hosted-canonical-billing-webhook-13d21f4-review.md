@@ -56,3 +56,22 @@ References reviewed: https://docs.paymongo.com/docs/developer-tools-webhooks-eve
 Verification limitation: current GitHub Actions workflows are manually triggered; no workflow dispatch action is available in this session, and the local container could not resolve the GitHub host to clone the exact review branch (local Node 22.16.0 is also below repo minimum 22.18). Source/commit readback only. Do not advance to F.5 until focused tests, full backend/Worker and disposable SQL review evidence is available, including actual provider delivery schema and explicit missing-evidence recovery policy. The F.4 factory uses the existing live-event projection only with synthetic inputs; no approved isolated test-mode settlement path yet. Review independent admission/ingress/user billing key separation together at canonical mounting.
 
 No new infrastructure, production route, configuration, provider credential, UI or user manual changes. Preserve existing Capacity & Billing design.
+
+
+## F.4 verification checkpoint — focused offline tests and disposable SQL review preparation
+
+At source head 7ab35a38245af52131f47b6b89fe3662621d2b0e, executed the ten committed provider-serving regression tests in a local offline Node 22.16.0 type-stripping harness: 10 passed, 0 failed, 0 skipped, 0 cancelled. Git blob hashes matched for the seven complete tested source modules and test file:
+- billing-provider-serving cdd0d9516e1498c5e7e30ff4553147efcec15990
+- billing-edge-policy 244edf957aff25a9ffdb5004afd71e5cd3c6390f
+- payment-webhook-ingress 691be5beda7f8e08b7a22ad3f0731730d019350d
+- paymongo-paid-event 6a73a09e939e71ffd8469e9088157caebae0bf42
+- billing-routes beca9cea378576b6dfb8afa94b38771c72e85d62
+- storage-response 2e97aedf6a4e7b0eb953c83716d3a950e4b41564
+- machine-json-response abf83000f2012f2df60104335dda754be1478955
+- billing-provider-serving tests b48e9290768efd3ddee13c2abe9b9cf4ca786c48
+
+The harness replaced the two unrelated transitive module trees with the exact source exports used here (API_ORIGIN and ApiError), not full gateway/direct API modules. No provider/DB requests; RPCs are synthetic. This is narrow local runtime evidence, not supported-version full repository CI, Worker execution, or SQL settlement/idempotency verification. Clone failed due to DNS, local Node is below package minimum 22.18, no PostgreSQL server executable and no accessible workflow-dispatch action.
+
+Added a fresh Unix-socket-only PostgreSQL runner, sequential admission fixture and separate job in the existing manually triggered Backend CI (no trigger or deploy changes). The test fixture checks revoked privileges and RLS, wrong session/role, valid signed admission, same-minute denial, both allowed/denied nonce replay, expired/future proof, cross-purpose HMAC and invalid signature, exact counter state, and rollback of fixture-only grant/key. It creates a disposable database with synthetic roles and key; never uses live Supabase. The runner syntax check passed locally, with committed blob hash matched; SQL and CI job are not executed. This sequential test does not establish concurrent cross-isolate behavior, lock-wait expiry, resource/nonce-cleanup capacity, or settlement idempotency. Review proof lifetime at lock contention and database statement/lock timeout before release. No change to runtime candidate, production schema or grants.
+
+Next: manually run Backend CI against api-first-workers-plan and Workers review; collect actual SQL fixture output, add concurrent and lock/expiry tests, resolve provider schema/evidence and isolated test-mode settlement policy. Keep F.5 pending until these gates are reviewed. No frontend or user guide change.
