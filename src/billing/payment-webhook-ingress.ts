@@ -6,9 +6,12 @@ import {collectStorageResponse} from '../workers/storage-response.ts';
 const fail=():never=>{throw Error('PAYMENT_INGRESS_UNAVAILABLE');};
 export const PAYMENT_WEBHOOK_PATH='/api/v1/webhooks/paymongo';
 type Config=Readonly<{url:string;publishableKey:string;merchantReference:string;webhookSecret:string;ingressKey:Uint8Array}>;
-export function createPaymentWebhookIngress(config:Config,http:typeof fetch){
+type Policy=Readonly<{requireExplicitRefundDisputeEvidence?:boolean;admitAuthenticated?:(signal:AbortSignal)=>Promise<'allowed'|'limited'|'unavailable'>}>;
+export function createPaymentWebhookIngress(config:Config,http:typeof fetch,policy:Policy={}){
+ const strict=policy.requireExplicitRefundDisputeEvidence===true,admit=policy.admitAuthenticated;
+ if(admit!==undefined&&typeof admit!=='function')return fail();
  if(!/^https:\/\/[a-z0-9]+\.supabase\.co$/.test(config.url)||!/^sb_publishable_[A-Za-z0-9_-]+$/.test(config.publishableKey)||!(config.ingressKey instanceof Uint8Array)||config.ingressKey.length!==32||config.ingressKey.every(x=>x===0)||typeof http!=='function')return fail();
- const authenticate=createPaymongoEventAuthenticator({webhookSecret:config.webhookSecret,merchantReference:config.merchantReference,live:true});
+ const authenticate=createPaymongoEventAuthenticator({webhookSecret:config.webhookSecret,merchantReference:config.merchantReference,live:true,requireExplicitRefundDisputeEvidence:strict});
  const copy=new Uint8Array(config.ingressKey),key=crypto.subtle.importKey('raw',copy,{name:'HMAC',hash:'SHA-256'},false,['sign']).finally(()=>copy.fill(0));
  const url=config.url,apikey=config.publishableKey,enc=new TextEncoder();
  return async(request:Request):Promise<Response>=>{
@@ -24,6 +27,8 @@ export function createPaymentWebhookIngress(config:Config,http:typeof fetch){
    evidence=authenticate(raw,signature);
   }catch{return reply(400,false);}
   try{
+   if(signal.aborted)return reply(503,false);
+   if(admit){const decision=await admit(signal);if(signal.aborted||decision==='unavailable')return reply(503,false);if(decision==='limited')return reply(429,false);if(decision!=='allowed')return reply(503,false);}
    const envelope=JSON.stringify({version:4,live:true,expiresAt:Math.floor(Date.now()/1000)+60,...evidence});
    const mac=await crypto.subtle.sign('HMAC',await key,enc.encode('talaworks-payment-ingress-v4\n'+envelope));
    const p_signature=Array.from(new Uint8Array(mac),x=>x.toString(16).padStart(2,'0')).join('');
