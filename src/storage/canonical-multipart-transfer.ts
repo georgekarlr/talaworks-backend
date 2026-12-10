@@ -1,7 +1,7 @@
 // Candidate matching existing multipart HTTP service shape. Each method
 // constructs a fresh machine client; persistent work is read from canonical
 // SQL, never from a client-supplied provider ID or isolate-local session.
-import {createCanonicalMachineRpc} from './canonical-machine-rpc.ts';
+import {createCanonicalMachineRpc,type CanonicalTransferRpc} from './canonical-machine-rpc.ts';
 import {createHostedMachineTokenProvider,type HostedMachineConfig} from './hosted-machine-token-provider.ts';
 import {createCanonicalProviderAttempt,type CanonicalProviderScope,type CanonicalDispatchPort,type CanonicalDispatchIntent} from './canonical-provider-attempt.ts';
 import {buildDestinationManifest,parseScopedByosKeyConfig,type ByosTransferConfig} from './destination-manifest.ts';
@@ -16,17 +16,23 @@ const fail=():never=>{throw Error('CANONICAL_MULTIPART_UNCONFIRMED');};
 const id=(x:unknown):x is string=>typeof x==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(x);
 const opaque=(x:unknown):x is string=>typeof x==='string'&&/^[A-Za-z0-9._-]{1,512}$/.test(x);
 const exact=(x:unknown,k:string)=>!!x&&typeof x==='object'&&!Array.isArray(x)&&Object.keys(x).sort().join(',')===k;
-type Config=Readonly<{machine:HostedMachineConfig;managed:readonly ByosTransferConfig[];byos:readonly ByosTransferConfig[];
- verifyActor:()=>Promise<VerifiedActor>;intentKey:Uint8Array;machineHttp:typeof fetch;providerHttp:typeof fetch}>;
+type Config=Readonly<{managed:readonly ByosTransferConfig[];byos:readonly ByosTransferConfig[];
+ verifyActor:()=>Promise<VerifiedActor>;intentKey:Uint8Array;providerHttp:typeof fetch}>&(Readonly<{rpc:CanonicalTransferRpc}>|Readonly<{machine:HostedMachineConfig;machineHttp:typeof fetch}>);
 export function createCanonicalMultipartTransfer(config:Config){
- if(config.machine.purpose!=='transfer'||!(config.intentKey instanceof Uint8Array)||config.intentKey.byteLength!==32||
- typeof config.verifyActor!=='function'||typeof config.machineHttp!=='function'||typeof config.providerHttp!=='function')return fail();
- const machine=Object.freeze({...config.machine}),managed=config.managed.map(parseScopedByosKeyConfig),byos=config.byos.map(parseScopedByosKeyConfig);
+ if(!(config.intentKey instanceof Uint8Array)||config.intentKey.byteLength!==32||
+ typeof config.verifyActor!=='function'||typeof config.providerHttp!=='function')return fail();
+ const rpcFactory=(()=>{
+  if('rpc' in config){const rpc=config.rpc;if(typeof rpc!=='function')return fail();return ()=>rpc;}
+  if(config.machine.purpose!=='transfer'||typeof config.machineHttp!=='function')return fail();
+  const machine=Object.freeze({...config.machine}),http=config.machineHttp;
+  return ()=>createCanonicalMachineRpc(machine,createHostedMachineTokenProvider(machine,http),http);
+ })();
+ const managed=config.managed.map(parseScopedByosKeyConfig),byos=config.byos.map(parseScopedByosKeyConfig);
  const manifest=Object.freeze(buildDestinationManifest(managed,byos).map(x=>Object.freeze(x)));
  const destinations=new Map([...managed,...byos].map(x=>[x.destinationId,Object.freeze(x)]));
- const key=new Uint8Array(config.intentKey),verify=config.verifyActor,machineHttp=config.machineHttp,providerHttp=config.providerHttp;
+ const key=new Uint8Array(config.intentKey),verify=config.verifyActor,providerHttp=config.providerHttp;
  function context(input:MultipartScope,signal:AbortSignal){
-  const s=Object.freeze(validateMultipartScope(input)),rpc=createCanonicalMachineRpc(machine,createHostedMachineTokenProvider(machine,machineHttp),machineHttp);
+  const s=Object.freeze(validateMultipartScope(input)),rpc=rpcFactory();
   let actor:Readonly<VerifiedActor>|undefined;
   const common={p_manifest:manifest},args={p_submission:s.submissionId,p_draft:s.draftId,p_res:s.reservationId,p_case_revision:s.caseRevision,p_revision:s.revision};
   async function live(){

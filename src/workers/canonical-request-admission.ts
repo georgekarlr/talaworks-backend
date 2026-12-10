@@ -4,6 +4,7 @@
 import {randomUUID} from 'node:crypto';
 import {canonicalDomainRpcAllowed} from '../storage/attachment-http-identity.ts';
 import {canonicalTransferRpcAllowed} from '../storage/canonical-machine-rpc.ts';
+import {userStorageRpcAllowed} from '../storage/user-storage-rpc.ts';
 import {canonicalIdentityRpcAllowed} from './canonical-identity-rpcs.ts';
 import {AdmissionBusy} from './admission-lifecycle.ts';
 import type {StorageEdgeAdmission} from './storage-edge-admission.ts';
@@ -16,7 +17,7 @@ export type CanonicalRequestAdmissionBinding=Readonly<{authorityId:string;fetch:
 // Free-plan external subrequest ceiling is 50. Reserve ten for initial
 // authentication and platform overhead; no assertion of CPU/memory fit.
 export const CANONICAL_OUTBOUND_CALL_LIMIT=40;
-type Lane='identity'|'machine'|'provider';
+type Lane='identity'|'machine'|'user-storage'|'provider';
 const fail=():never=>{throw Error('CANONICAL_REQUEST_ADMISSION_UNAVAILABLE');};
 const uuid=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(v);
 const exact=(v:unknown,k:string)=>!!v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).sort().join(',')===k;
@@ -26,14 +27,14 @@ function responseLimit(project:string,lane:Lane,readOnly:boolean,input:unknown,i
  if(typeof input!=='string'||!init||init.redirect!=='manual'||init.cache!=='no-store')return fail();
  const u=new URL(input),method=init.method??'GET';
  if(u.protocol!=='https:'||u.port||u.username||u.password||u.hash||!['GET','POST'].includes(method))return fail();
- if(lane==='identity'||lane==='machine'){
+ if(lane==='identity'||lane==='machine'||lane==='user-storage'){
   if(u.origin!==project)return fail();
   if(lane==='identity'&&method==='GET'&&u.pathname==='/auth/v1/user'&&!u.search)return MAX_STORAGE_JSON_RESPONSE;
   if(lane==='machine'&&method==='GET'&&u.pathname==='/auth/v1/.well-known/jwks.json'&&!u.search)return 32768;
   if(lane==='machine'&&method==='POST'&&u.pathname==='/auth/v1/token'&&['?grant_type=password','?grant_type=refresh_token'].includes(u.search))return 65536;
   if(method==='POST'&&!u.search&&u.pathname.startsWith('/rest/v1/rpc/')){
    const name=u.pathname.slice('/rest/v1/rpc/'.length);
-   if(lane==='identity'?canonicalIdentityRpcAllowed(name,readOnly):
+   if(lane==='identity'?canonicalIdentityRpcAllowed(name,readOnly):lane==='user-storage'?userStorageRpcAllowed(name,readOnly):
     canonicalDomainRpcAllowed(name,readOnly)||canonicalTransferRpcAllowed(name,readOnly))return MAX_STORAGE_JSON_RESPONSE;
   }
   return fail();
@@ -107,7 +108,7 @@ export function createCanonicalRequestAdmission(binding:CanonicalRequestAdmissio
  }});
  function transport(lease:Readonly<AdmissionLease>,lane:Lane,http:typeof fetch):typeof fetch{
   const s=scopes.get(lease);
-  if(!s||typeof http!=='function'||!['identity','machine','provider'].includes(lane))return fail();
+  if(!s||typeof http!=='function'||!['identity','machine','user-storage','provider'].includes(lane))return fail();
   return async(input,init)=>{
    let response:Response|undefined;
    try{

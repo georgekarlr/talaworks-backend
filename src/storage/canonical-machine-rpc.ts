@@ -1,7 +1,9 @@
 // Fixed v2 transfer-only RPC inventory. No generic path or legacy fallback.
 import {createMachineTransport,type MachineConfig,type MachineTokenProvider} from './attachment-http-identity.ts';
 const fail=():never=>{throw Error('CANONICAL_MACHINE_RPC_UNAVAILABLE');};
-const names={claim:'tw_attachment_http_v2_claim',spend:'tw_attachment_http_v2_spend',observe:'tw_attachment_http_v2_observe_single',unknown:'tw_attachment_http_v2_unknown_single',publish:'tw_attachment_http_v2_publish_single',receipt:'tw_attachment_http_v2_receipt',multipartDiscover:'tw_attachment_http_v2_multipart_discover',multipartWork:'tw_attachment_http_v2_multipart_work',multipartSpend:'tw_attachment_http_v2_multipart_spend',multipartObserve:'tw_attachment_http_v2_multipart_observe',multipartUnknown:'tw_attachment_http_v2_multipart_unknown',multipartPublish:'tw_attachment_http_v2_multipart_publish'} as const;
+export const CANONICAL_TRANSFER_RPC_NAMES={claim:'tw_attachment_http_v2_claim',spend:'tw_attachment_http_v2_spend',observe:'tw_attachment_http_v2_observe_single',unknown:'tw_attachment_http_v2_unknown_single',publish:'tw_attachment_http_v2_publish_single',receipt:'tw_attachment_http_v2_receipt',multipartDiscover:'tw_attachment_http_v2_multipart_discover',multipartWork:'tw_attachment_http_v2_multipart_work',multipartSpend:'tw_attachment_http_v2_multipart_spend',multipartObserve:'tw_attachment_http_v2_multipart_observe',multipartUnknown:'tw_attachment_http_v2_multipart_unknown',multipartPublish:'tw_attachment_http_v2_multipart_publish'} as const;
+const names=CANONICAL_TRANSFER_RPC_NAMES;
+export type CanonicalTransferRpc=(op:keyof typeof CANONICAL_TRANSFER_RPC_NAMES,args:Record<string,unknown>)=>Promise<unknown>;
 export function createCanonicalMachineRpc(config:MachineConfig,token:MachineTokenProvider,http:typeof fetch){
  if(config.purpose!=='transfer')return fail();
  const t=createMachineTransport(config,http);

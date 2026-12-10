@@ -3,6 +3,8 @@
 import {buildDestinationManifest,parseScopedByosKeyConfig,byosTransferAdapterConfig,type ByosTransferConfig} from './destination-manifest.ts';
 import {createHostedMachineTokenProvider, type HostedMachineConfig} from './hosted-machine-token-provider.ts';
 import {createAttachmentMachineClient} from './attachment-http-identity.ts';
+import {createCanonicalMachineRpc} from './canonical-machine-rpc.ts';
+import {createUserStoragePorts,type UserStorageRequestConfig,type CanonicalStoragePorts} from './user-storage-rpc.ts';
 import {createB2PrivateStore} from './b2-private-store.ts';
 import {createHttpTransferRepository} from './http-transfer-repository.ts';
 import {createHttpFileLifecycle} from './http-file-lifecycle-repository.ts';
@@ -29,8 +31,32 @@ const fail=():never=>{throw Error('HTTP_STORAGE_RUNTIME_UNAVAILABLE');};
 const id=(x:unknown):x is string=>typeof x==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(x);
 const keys=['enabled','reviewed','fileLifecycle','staffPages','staffTransfers','releasedPages','releasedDownloads','multipart','staffMultipart'] as const;
 export type CanonicalStorageRuntimeConfig=HttpStorageRuntimeConfig&{intentKey:Uint8Array};
+type SharedRuntimeConfig=Omit<CanonicalStorageRuntimeConfig,'machine'>;
+// Historical candidate retains its original signature. Both paths reuse the
+// same storage orchestration; new user composition does not instantiate it.
 export function createCanonicalStorageRuntime(config:CanonicalStorageRuntimeConfig,machineHttp:typeof fetch,providerHttp:typeof fetch){
- if(!(config.intentKey instanceof Uint8Array)||config.intentKey.byteLength!==32||typeof machineHttp!=='function'||typeof providerHttp!=='function')return fail();
+ return createCanonicalStorageRuntimeWithPorts(config,()=>{
+  if(!config.machine||config.machine.purpose!=='transfer'||typeof machineHttp!=='function')return fail();
+  const machine=Object.freeze({...config.machine});
+  const legacy=createAttachmentMachineClient(machine,createHostedMachineTokenProvider(machine,machineHttp),machineHttp);
+  const client=Object.freeze({
+   transfer:(op:Parameters<typeof legacy.transfer>[0],args:Parameters<typeof legacy.transfer>[1])=>op==='reserve'||op==='downloadTarget'?legacy.transfer(op,args):Promise.reject(Error('LEGACY_MUTATION_DENIED')),
+   outputTransfer:(op:Parameters<typeof legacy.outputTransfer>[0],args:Parameters<typeof legacy.outputTransfer>[1])=>op==='reserve'?legacy.outputTransfer(op,args):Promise.reject(Error('LEGACY_MUTATION_DENIED')),
+   lifecycle:legacy.lifecycle,staffOutput:legacy.staffOutput,releasedOutput:legacy.releasedOutput
+  });
+  return {client,rpc:createCanonicalMachineRpc(machine,createHostedMachineTokenProvider(machine,machineHttp),machineHttp)};
+ },providerHttp);
+}
+export function createUserSessionStorageRuntime(config:SharedRuntimeConfig,request:UserStorageRequestConfig,rpcHttp:typeof fetch,providerHttp:typeof fetch){
+ const actor=Object.freeze({...request.actor}),ports=createUserStoragePorts({...request,actor},rpcHttp);
+ const runtime=createCanonicalStorageRuntimeWithPorts(config,()=>ports,providerHttp);
+ if(!runtime)return null;
+ return Object.freeze({...runtime,forRequest(verify:Verify){
+  return runtime.forRequest(async()=>{const current=await verify();if(request.signal.aborted||current.principalId!==actor.principalId||current.sessionId!==actor.sessionId)return fail();return current;});
+ }});
+}
+function createCanonicalStorageRuntimeWithPorts(config:SharedRuntimeConfig,makePorts:()=>CanonicalStoragePorts,providerHttp:typeof fetch){
+ if(!(config.intentKey instanceof Uint8Array)||config.intentKey.byteLength!==32||typeof makePorts!=='function'||typeof providerHttp!=='function')return fail();
  const intentKey=new Uint8Array(config.intentKey);
  const raw=config?.review;
  if(!raw||typeof raw!=='object'||Array.isArray(raw)||Object.keys(raw).some(k=>!keys.includes(k as typeof keys[number]))||Object.values(raw).some(v=>typeof v!=='boolean'))return fail();
@@ -40,10 +66,6 @@ export function createCanonicalStorageRuntime(config:CanonicalStorageRuntimeConf
   return null;
  }
  if(review.reviewed!==true||review.fileLifecycle!==true||review.staffTransfers&&!review.staffPages||review.releasedDownloads&&!review.releasedPages||review.staffMultipart&&(!review.multipart||!review.staffTransfers))return fail();
- if(!config.machine||config.machine.purpose!=='transfer')return fail();
- const machine=Object.freeze({...config.machine});
- // Validate the machine config without network access or retained token state.
- createHostedMachineTokenProvider(machine,machineHttp);
  if(!Array.isArray(config.managed??[])||!Array.isArray(config.byos??[])||(config.managed?.length??0)+(config.byos?.length??0)>32)return fail();
  const managed=(config.managed??[]).map(parseScopedByosKeyConfig),byos=(config.byos??[]).map(parseScopedByosKeyConfig);
  const manifest=Object.freeze(buildDestinationManifest(managed,byos).map(b=>Object.freeze(b)));
@@ -69,14 +91,7 @@ export function createCanonicalStorageRuntime(config:CanonicalStorageRuntimeConf
  const capabilities=Object.freeze({fileLifecycle:true,attachmentTransfer:true,attachmentDownload:true,staffOutputPages:review.staffPages===true,staffOutputTransfers:review.staffTransfers===true,releasedOutputPages:review.releasedPages===true,approvalOutputDownloads:review.releasedDownloads===true,attachmentMultipart:review.multipart===true,staffMultipart:review.staffMultipart===true});
  function forRequest(verify:Verify){
   if(typeof verify!=='function')return fail();
-  const legacy=createAttachmentMachineClient(machine,createHostedMachineTokenProvider(machine,machineHttp),machineHttp);
-  // No legacy claim, stored marker, commit, multipart or cleanup method is
-  // reachable from the canonical runtime. Existing domain RPCs are retained.
-  const client=Object.freeze({
-   transfer:(op:Parameters<typeof legacy.transfer>[0],args:Parameters<typeof legacy.transfer>[1])=>op==='reserve'||op==='downloadTarget'?legacy.transfer(op,args):Promise.reject(Error('LEGACY_MUTATION_DENIED')),
-   outputTransfer:(op:Parameters<typeof legacy.outputTransfer>[0],args:Parameters<typeof legacy.outputTransfer>[1])=>op==='reserve'?legacy.outputTransfer(op,args):Promise.reject(Error('LEGACY_MUTATION_DENIED')),
-   lifecycle:legacy.lifecycle,staffOutput:legacy.staffOutput,releasedOutput:legacy.releasedOutput
-  });
+  const {client,rpc}=makePorts();
   let actor:VerifiedActor|undefined,active=false;
   const bound=async()=>{
    const a=await verify();
@@ -91,7 +106,7 @@ export function createCanonicalStorageRuntime(config:CanonicalStorageRuntimeConf
   const staff=()=>createHttpStaffOutputPageRepository(client,bound,manifest);
   const released=(submissionId:string)=>createHttpReleasedOutputRepository(client,bound,submissionId,manifest);
   const lifecycle=createHttpFileLifecycle(client,manifest);
-  const canonical={machine,managed,byos,verifyActor:bound,intentKey,machineHttp,providerHttp};
+  const canonical={rpc,managed,byos,verifyActor:bound,intentKey,providerHttp};
   const single=createCanonicalSingleTransfer(canonical);
   async function upload(submissionId:string,draftId:string|null,input:TransferInput,signal:AbortSignal){
    return single.transfer({submissionId,draftId,reservationId:input.reservationId,
