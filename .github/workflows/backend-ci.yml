@@ -48,3 +48,15 @@ jobs:
             ip link set lo up
             exec runuser -u "$1" -- env -i PATH="$2" HOME="$3" CI=true npm test
           ' _ "$(id -un)" "$PATH" "$HOME"
+
+  billing-provider-admission:
+    name: Disposable billing provider admission SQL
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Exercise closed SQL candidate in a fresh Unix-socket-only database
+        run: bash scripts/test-billing-provider-admission.sh
