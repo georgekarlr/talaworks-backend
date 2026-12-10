@@ -2,6 +2,7 @@
 // operation fence. No private DO binding or machine account is required.
 import {canonicalStorageCapabilities} from '../storage/canonical-storage-runtime.ts';
 import {createUserStorageCandidate,type UserStorageCandidateConfig} from './user-storage-candidate.ts';
+import {createRequestDestinationSelector} from './request-destination-selector.ts';
 import {createLedgerRequestAdmission} from './ledger-request-admission.ts';
 import {createStorageEdgeDispatcher} from './storage-edge-policy.ts';
 import {collectStorageResponse,MAX_STORAGE_JSON_RESPONSE} from './storage-response.ts';
@@ -21,7 +22,7 @@ export function createUserStorageServing(config:Config){
  typeof config.identityHttp!=='function'||typeof config.rpcHttp!=='function'||typeof config.providerHttp!=='function')return fail();
  const caps=canonicalStorageCapabilities(config.storage);
  if(!caps)return fail();
- const candidate=createUserStorageCandidate({...config,base});
+ const selectStorage=createRequestDestinationSelector(config.storage,config.proofKey,base);
  const admission=createLedgerRequestAdmission(base.url);
  const {identityHttp,rpcHttp,providerHttp}=config;
  // Fixed, pre-admission session verification only. No arbitrary proxy.
@@ -50,9 +51,12 @@ export function createUserStorageServing(config:Config){
   return edge(request,env,async(normalized,actor,lease)=>{
    if(!lease)return unavailable(normalized);
    const scope=admission.bind(lease,normalized,actor);
+   const rpc=scope.transport('user-storage',rpcHttp);
+   const storage=await selectStorage(normalized,actor,rpc,scope.signal);
+   const candidate=createUserStorageCandidate({base,storage,proofKey:config.proofKey});
    return candidate(normalized,actor,{
     identity:scope.transport('identity',identityHttp),
-    rpc:scope.transport('user-storage',rpcHttp),
+    rpc,
     provider:scope.transport('provider',providerHttp)
    },{bindings,ctx},scope.signal);
   });

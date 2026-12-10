@@ -2,6 +2,7 @@
 // an HTTP route, a token issuer, a database client or an authorization check.
 // Sign only validated arguments built by the backend. No machine login.
 export const USER_STORAGE_OPERATIONS=Object.freeze([
+ "tw_attachment_http_resolve_scope",
  "tw_attachment_http_reserve",
  "tw_attachment_http_read_target",
  "tw_attachment_http_file_control",

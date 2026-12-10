@@ -9,7 +9,7 @@ import type {VerifiedActor} from './transfer-repository.ts';
 const fail=():never=>{throw Error('USER_STORAGE_RPC_UNAVAILABLE');};
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const recordOnly=new Set<UserStorageOperation>(['tw_attachment_http_v2_observe_single','tw_attachment_http_v2_unknown_single','tw_attachment_http_v2_multipart_observe','tw_attachment_http_v2_multipart_unknown']);
-const readOperations=new Set<UserStorageOperation>(['tw_attachment_http_read_target','tw_attachment_http_file_control','tw_attachment_http_file_form','tw_attachment_http_released_output_page','tw_attachment_http_released_output_target','tw_attachment_http_staff_output_page','tw_attachment_http_v2_receipt','tw_attachment_http_v2_multipart_discover','tw_attachment_http_v2_multipart_work']);
+const readOperations=new Set<UserStorageOperation>(['tw_attachment_http_resolve_scope','tw_attachment_http_read_target','tw_attachment_http_file_control','tw_attachment_http_file_form','tw_attachment_http_released_output_page','tw_attachment_http_released_output_target','tw_attachment_http_staff_output_page','tw_attachment_http_v2_receipt','tw_attachment_http_v2_multipart_discover','tw_attachment_http_v2_multipart_work']);
 export function userStorageRpcAllowed(name:string,readOnly=false){
  return (Object.keys(CONTRACT) as UserStorageOperation[]).some(op=>CONTRACT[op].publicRpc===name&&(!readOnly||readOperations.has(op)));
 }
