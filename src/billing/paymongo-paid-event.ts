@@ -5,7 +5,13 @@
 // Event schema: https://docs.paymongo.com/docs/developer-tools-webhooks-events
 import {createHmac,timingSafeEqual} from 'node:crypto';
 const fail=():never=>{throw Error('PAYMENT_EVIDENCE_UNCONFIRMED');};
-const id=(v:unknown,prefix:string):v is string=>typeof v==='string'&&v.startsWith(prefix)&&/^[A-Za-z0-9_-]{1,160}$/.test(v);
+// Keep the projection contract identical to the closed v4 settlement RPC.
+// Prefix characters do not count towards the 1–150 character suffix.
+const id=(v:unknown,prefix:'evt_'|'cs_'|'pay_'):v is string=>{
+ if(typeof v!=='string'||!v.startsWith(prefix))return false;
+ const suffix=v.slice(prefix.length);
+ return suffix.length>=1&&suffix.length<=150&&!/[^A-Za-z0-9_-]/.test(suffix);
+};
 const int=(v:unknown,min:number,max=Number.MAX_SAFE_INTEGER):v is number=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=min&&v<=max;
 function obj(v:unknown):Record<string,unknown>{
  if(!v||typeof v!=='object'||Array.isArray(v))return fail();
