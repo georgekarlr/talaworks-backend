@@ -76,7 +76,8 @@ function createPaymongoCheckoutAdapter(config:Config,http:typeof fetch){
    reference_number:'tw-'+claim.invoiceId,pass_on_fees:false,send_email_receipt:false
   }}};
   const result=await machineJsonRequest(http,endpoint,{method:'POST',headers:{authorization,'content-type':'application/json'},body:JSON.stringify(body)},131072,AbortSignal.any([signal,AbortSignal.timeout(15000)]));
-  if(signal.aborted)return fail();
+  // Once a valid response is available, let the caller preserve its ID
+  // even if cancellation occurs before the observation is committed.
   return readIdentity(result);
  };
  const retrieve=async(claim:Claim,id:string,signal:AbortSignal):Promise<Created>=>{
