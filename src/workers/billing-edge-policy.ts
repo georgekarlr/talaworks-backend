@@ -90,7 +90,7 @@ export function createBillingEdgeDispatcher(ports:Ports){
     // The downstream handler authenticates the original bytes. No JSON
     // parsing, normalization, or browser headers added on this path.
     const response=await handlers.webhook(new Request(request,{signal}));
-    if(![200,400,503].includes(response.status)||response.headers.get('content-type')?.split(';')[0].trim().toLowerCase()!=='application/json'||response.headers.has('content-encoding')){void response.body?.cancel().catch(()=>{});return unavailable();}
+    if(![200,400,429,503].includes(response.status)||response.headers.get('content-type')?.split(';')[0].trim().toLowerCase()!=='application/json'||response.headers.has('content-encoding')){void response.body?.cancel().catch(()=>{});return unavailable();}
     const result=object(JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(await collectStorageResponse(response,1024,null,signal))));
     if(result.accepted!==(response.status===200))return unavailable();
     return Response.json({accepted:result.accepted},{status:response.status,headers:h});
