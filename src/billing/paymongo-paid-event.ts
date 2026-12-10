@@ -17,17 +17,14 @@ export type ApprovedCheckout=Readonly<{
 export type ConfirmedCheckoutPayment=Readonly<{
  invoiceId:string;merchantReference:string;checkoutId:string;paymentId:string;eventId:string;paidMinor:number;currency:'PHP';paidAt:string;
 }>;
-export function createPaymongoPaidEventVerifier(config:Readonly<{webhookSecret:string;merchantReference:string;live:boolean}>,clock=Date.now){
+export function createPaymongoEventAuthenticator(config:Readonly<{webhookSecret:string;merchantReference:string;live:boolean}>,clock=Date.now){
  if(typeof config.webhookSecret!=='string'||!/^[!-~]{16,4096}$/.test(config.webhookSecret)||
  typeof config.merchantReference!=='string'||!/^[A-Za-z0-9._:-]{1,160}$/.test(config.merchantReference)||typeof config.live!=='boolean')return fail();
  const secret=config.webhookSecret,merchant=config.merchantReference,live=config.live;
  // The endpoint secret must belong exclusively to this configured merchant
  // and environment. Never infer merchant identity from browser input.
- return function verify(raw:Uint8Array,header:string,expected:ApprovedCheckout):ConfirmedCheckoutPayment{
+ return function authenticate(raw:Uint8Array,header:string):ConfirmedCheckoutPayment{
   if(!(raw instanceof Uint8Array)||raw.byteLength<2||raw.byteLength>262144||typeof header!=='string'||header.length>256)return fail();
-  if(!expected||expected.merchantReference!==merchant||!id(expected.checkoutId,'cs_')||
-   !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(expected.invoiceId)||
-   expected.currency!=='PHP'||!int(expected.payableMinor,1)||!int(expected.createdAt,1))return fail();
   const fields=new Map<string,string>();
   for(const segment of header.split(',')){
    const m=/^(t|te|li)=([a-f0-9]*)$/.exec(segment.trim());
@@ -44,16 +41,26 @@ export function createPaymongoPaidEventVerifier(config:Readonly<{webhookSecret:s
   // versions without an event ID require reconciliation, never guessing.
   if(event.type!=='event'||!id(event.id,'evt_')||attrs.type!=='checkout_session.payment.paid'||attrs.livemode!==live)return fail();
   const session=obj(attrs.data),checkout=obj(session.attributes);
-  if(session.type!=='checkout_session'||session.id!==expected.checkoutId||checkout.reference_number!=='tw-'+expected.invoiceId||
+  const reference=checkout.reference_number;
+  if(typeof reference!=='string'||!/^tw-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(reference))return fail();
+  if(session.type!=='checkout_session'||!id(session.id,'cs_')||
    checkout.livemode!==undefined&&checkout.livemode!==live||!Array.isArray(checkout.payments)||checkout.payments.length<1||checkout.payments.length>100)return fail();
   const paid=checkout.payments.map(p=>obj(p)).filter(p=>obj(p.attributes).status==='paid');
   if(paid.length!==1)return fail();
   const payment=paid[0],p=obj(payment.attributes);
-  if(!id(payment.id,'pay_')||payment.type!==undefined&&payment.type!=='payment'||p.amount!==expected.payableMinor||p.currency!==expected.currency||
+  if(!id(payment.id,'pay_')||payment.type!==undefined&&payment.type!=='payment'||!int(p.amount,1)||p.currency!=='PHP'||
    p.livemode!==undefined&&p.livemode!==live||p.disputed===true||p.refunds!==undefined&&(!Array.isArray(p.refunds)||p.refunds.length!==0)||
-   !int(p.paid_at,1)||p.paid_at*1000<expected.createdAt||p.paid_at*1000>now)return fail();
-  return Object.freeze({invoiceId:expected.invoiceId,merchantReference:merchant,checkoutId:expected.checkoutId,
-   paymentId:payment.id,eventId:event.id,paidMinor:expected.payableMinor,currency:'PHP',paidAt:new Date(p.paid_at*1000).toISOString()});
+   !int(p.paid_at,1)||p.paid_at*1000>now)return fail();
+  return Object.freeze({invoiceId:reference.slice(3),merchantReference:merchant,checkoutId:session.id,
+   paymentId:payment.id,eventId:event.id,paidMinor:p.amount,currency:'PHP',paidAt:new Date(p.paid_at*1000).toISOString()});
+ };
+}
+export function createPaymongoPaidEventVerifier(config:Parameters<typeof createPaymongoEventAuthenticator>[0],clock=Date.now){
+ const authenticate=createPaymongoEventAuthenticator(config,clock);
+ return (raw:Uint8Array,header:string,expected:ApprovedCheckout):ConfirmedCheckoutPayment=>{
+  const evidence=authenticate(raw,header);
+  if(!expected||evidence.invoiceId!==expected.invoiceId||evidence.merchantReference!==expected.merchantReference||evidence.checkoutId!==expected.checkoutId||evidence.paidMinor!==expected.payableMinor||evidence.currency!==expected.currency||!int(expected.createdAt,1)||Date.parse(evidence.paidAt)<expected.createdAt)return fail();
+  return evidence;
  };
 }
 // The injected settlement port must be server-owned and transactional. The
