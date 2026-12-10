@@ -30,7 +30,7 @@ BEGIN
  OR auth.jwt()->>'iss' IS DISTINCT FROM 'https://aqrhqluszkaljzcfogdo.supabase.co/auth/v1'
  OR auth.jwt()->'aud' IS DISTINCT FROM '"authenticated"'::jsonb
  OR auth.jwt()->'is_anonymous' IS DISTINCT FROM 'false'::jsonb
- OR p_expected_operation IS NULL OR NOT p_expected_operation=ANY(ARRAY['status','reconcile-open','reconcile-settle'])
+ OR p_expected_operation IS NULL OR NOT p_expected_operation=ANY(ARRAY['status','reconcile-open','reconcile-settle','checkout-claim','checkout-observe','checkout-resume','checkout-finish'])
  OR p_envelope IS NULL OR octet_length(p_envelope) NOT BETWEEN 1 AND 4096
  OR p_signature IS NULL OR p_signature!~'^[a-f0-9]{64}$'
  THEN RAISE EXCEPTION 'Billing authorization denied' USING errcode='42501';END IF;
