@@ -1,0 +1,89 @@
+// Inactive server-only checkout creation candidate.
+// No route, merchant configuration, database grants or provider call on import.
+// A durable administrator-owned claim must commit before the one POST.
+import {machineJsonRequest} from '../storage/machine-json-response.ts';
+
+const fail=():never=>{throw Error('CHECKOUT_CREATION_UNCONFIRMED');};
+const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const merchant=/^[A-Za-z0-9._:-]{1,160}$/;
+const checkoutId=/^cs_[A-Za-z0-9_-]{1,150}$/;
+const methods=['qrph','gcash','card','paymaya'] as const;
+type Method=typeof methods[number];
+const returnUrl='https://talaworks.ceintelly.com/';
+const endpoint='https://api.paymongo.com/v2/checkout_sessions';
+
+type Claim=Readonly<{invoiceId:string;claimId:string;merchantReference:string;payableMinor:number;currency:'PHP'}>;
+type Created=Readonly<{checkoutId:string;checkoutUrl:string}>;
+type Ports=Readonly<{
+ // Both ports must resolve only after their respective DB transactions commit.
+ // claim checks active payer and uses the immutable approved invoice amount.
+ claim:(invoiceId:string,payerId:string,merchantReference:string)=>Promise<unknown>;
+ finish:(invoiceId:string,claimId:string,merchantReference:string,checkoutId:string)=>Promise<unknown>;
+}>;
+type Config=Readonly<{merchantReference:string;secretKey:string;paymentMethods:readonly Method[]}>;
+function obj(value:unknown):Record<string,unknown>{
+ if(!value||typeof value!=='object'||Array.isArray(value))return fail();
+ return value as Record<string,unknown>;
+}
+function readClaim(value:unknown,invoiceId:string,merchantReference:string):Claim{
+ const v=obj(value);
+ if(v.invoiceId!==invoiceId||v.merchantReference!==merchantReference||typeof v.claimId!=='string'||!uuid.test(v.claimId)||
+ typeof v.payableMinor!=='number'||!Number.isSafeInteger(v.payableMinor)||v.payableMinor<1||v.currency!=='PHP')return fail();
+ return Object.freeze({invoiceId,claimId:v.claimId,merchantReference,payableMinor:v.payableMinor,currency:'PHP'});
+}
+function readCheckout(value:unknown,claim:Claim):Created{
+ const data=obj(obj(value).data),a=obj(data.attributes);
+ if(data.type!=='checkout_session'||typeof data.id!=='string'||!checkoutId.test(data.id)||
+ a.livemode!==true||a.reference_number!=='tw-'+claim.invoiceId||
+ !Array.isArray(a.line_items)||a.line_items.length!==1)return fail();
+ const item=obj(a.line_items[0]);
+ if(item.amount!==claim.payableMinor||item.currency!=='PHP'||item.quantity!==1||a.pass_on_fees===true)return fail();
+ if(typeof a.checkout_url!=='string'||a.checkout_url.length>4096||/[\s\x00-\x1f\x7f]/.test(a.checkout_url))return fail();
+ const url=new URL(a.checkout_url);
+ if(url.origin!=='https://checkout.paymongo.com'||url.username||url.password||url.pathname==='/'||url.href!==a.checkout_url)return fail();
+ return Object.freeze({checkoutId:data.id,checkoutUrl:a.checkout_url});
+}
+
+// HTTP only from a trusted server-owned merchant configuration. No automatic
+// retries; any error after the durable claim requires reconciliation.
+export function createPaymongoCheckoutAdapter(config:Config,http:typeof fetch){
+ if(!config||typeof config.merchantReference!=='string'||!merchant.test(config.merchantReference)||
+ typeof config.secretKey!=='string'||!/^sk_live_[A-Za-z0-9_-]{8,256}$/.test(config.secretKey)||
+ !Array.isArray(config.paymentMethods)||config.paymentMethods.length<1||config.paymentMethods.length>methods.length||
+ new Set(config.paymentMethods).size!==config.paymentMethods.length||
+ config.paymentMethods.some(m=>!methods.includes(m))||typeof http!=='function')return fail();
+ const selected=Object.freeze([...config.paymentMethods]),merchantRef=config.merchantReference;
+ const authorization='Basic '+btoa(config.secretKey+':');
+ return async(claim:Claim,signal:AbortSignal):Promise<Created>=>{
+  if(signal.aborted||claim.merchantReference!==merchantRef)return fail();
+  const body={data:{attributes:{
+   line_items:[{name:'TalaWorks Organization subscription',amount:claim.payableMinor,currency:'PHP',quantity:1}],
+   payment_method_types:selected,success_url:returnUrl,cancel_url:returnUrl,
+   reference_number:'tw-'+claim.invoiceId,pass_on_fees:false,send_email_receipt:false
+  }}};
+  const result=await machineJsonRequest(http,endpoint,{method:'POST',headers:{authorization,'content-type':'application/json'},body:JSON.stringify(body)},131072,AbortSignal.any([signal,AbortSignal.timeout(15000)]));
+  if(signal.aborted)return fail();
+  return readCheckout(result,claim);
+ };
+}
+
+// payerId is a verified live user identity supplied by a future trusted
+// authorization boundary, never a value selected by a browser. No transport
+// to the admin-only SQL is supplied here, and no provider URL is stored.
+export function createCheckoutCreation(config:Config,ports:Ports,http:typeof fetch){
+ if(!ports||typeof ports.claim!=='function'||typeof ports.finish!=='function')return fail();
+ const create=createPaymongoCheckoutAdapter(config,http),merchantRef=config.merchantReference;
+ const reserve=ports.claim,finish=ports.finish;
+ return async(invoiceId:string,payerId:string,signal:AbortSignal)=>{
+  try{
+   if(!uuid.test(invoiceId)||!uuid.test(payerId)||signal.aborted)return fail();
+   const claim=readClaim(await reserve(invoiceId,payerId,merchantRef),invoiceId,merchantRef);
+   if(signal.aborted)return fail();
+   const result=await create(claim,signal);
+   if(signal.aborted)return fail();
+   const bound=await finish(invoiceId,claim.claimId,merchantRef,result.checkoutId);
+   if(bound!==invoiceId||signal.aborted)return fail();
+   return Object.freeze({invoiceId,checkoutUrl:result.checkoutUrl,status:'checkout-created' as const});
+  }catch{return fail();}
+ };
+}
