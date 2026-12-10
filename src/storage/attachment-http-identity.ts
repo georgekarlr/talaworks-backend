@@ -169,3 +169,13 @@ export function machineOperationalRpcAllowed(purpose:MachinePurpose,name:string)
  const groups=purpose==='transfer'?[transferOperations,lifecycleOperations,multipartOperations,staffMultipartOperations,releasedOutputOperations,staffOutputOperations,outputTransferOperations]:purpose==='cleanup'?[cleanupOperations,multipartCleanupOperations]:[];
  return groups.some(g=>Object.values(g).some(v=>v===name));
 }
+
+// Only the retained canonical domain operations, not the retired direct
+// claim/record/commit, multipart, probe or cleanup interfaces.
+export function canonicalDomainRpcAllowed(name:string,readOnly=false):boolean{
+ const reads=[transferOperations.downloadTarget,lifecycleOperations.control,lifecycleOperations.form,
+  staffOutputOperations.page,releasedOutputOperations.page,releasedOutputOperations.target];
+ const writes=[transferOperations.reserve,outputTransferOperations.reserve,lifecycleOperations.open,
+  lifecycleOperations.create,lifecycleOperations.command,staffOutputOperations.command];
+ return reads.some(v=>v===name)||!readOnly&&writes.some(v=>v===name);
+}

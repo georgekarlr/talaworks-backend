@@ -37,11 +37,11 @@ export async function boundedJson(r:Response){
  }finally{await reader.cancel().catch(()=>{});reader.releaseLock();}
 }
 // Internal server-only access shared by the multipart candidate; never pass to a browser.
-export function createB2Access(config:B2Config,http:Fetch,cleanup:boolean,requireList=false,multipartCleanup=false){
+export function createB2Access(config:B2Config,http:Fetch,cleanup:boolean,requireList=false,multipartCleanup=false,inspection=false){
  const {destinationId,bucketId,keyId,applicationKey,prefix,expectedAccountId}=config;
- if(multipartCleanup&&!cleanup)return fail();
- const required=multipartCleanup?['listFiles','deleteFiles','listBuckets','writeFiles']:cleanup?['listFiles','deleteFiles','listBuckets']:['readFiles','writeFiles','listBuckets',...(requireList?['listFiles']:[])];
- const permitted=[...required,'listAllBucketNames',...(!cleanup&&!requireList?['listFiles']:[])];
+ if(multipartCleanup&&!cleanup||inspection&&(cleanup||requireList||multipartCleanup))return fail();
+ const required=inspection?['listFiles','listBuckets']:multipartCleanup?['listFiles','deleteFiles','listBuckets','writeFiles']:cleanup?['listFiles','deleteFiles','listBuckets']:['readFiles','writeFiles','listBuckets',...(requireList?['listFiles']:[])];
+ const permitted=[...required,'listAllBucketNames',...(!inspection&&!cleanup&&!requireList?['listFiles']:[])];
  if((expectedAccountId!==undefined&&!opaque.test(expectedAccountId))||!uuid.test(destinationId)||!opaque.test(bucketId)||!opaque.test(keyId)||!token(applicationKey)||!/^[a-z0-9-]{1,40}\/$/.test(prefix))fail();
  const objectName=(id:string)=>{if(!uuid.test(id))return fail();return prefix+destinationId+'/'+id;};
  async function request(url:string,init:RequestInit,signal:AbortSignal){

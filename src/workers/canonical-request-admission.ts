@@ -2,6 +2,9 @@
 // per-request outbound transports. Canonical SQL retains all mutation and
 // physical quota holds independently. Not a remote termination verifier.
 import {randomUUID} from 'node:crypto';
+import {canonicalDomainRpcAllowed} from '../storage/attachment-http-identity.ts';
+import {canonicalTransferRpcAllowed} from '../storage/canonical-machine-rpc.ts';
+import {canonicalIdentityRpcAllowed} from './canonical-identity-rpcs.ts';
 import {AdmissionBusy} from './admission-lifecycle.ts';
 import type {StorageEdgeAdmission} from './storage-edge-admission.ts';
 import type {AdmissionLease} from './distributed-storage-admission.ts';
@@ -19,16 +22,7 @@ const uuid=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{8}-[a-f0-9]{
 const exact=(v:unknown,k:string)=>!!v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).sort().join(',')===k;
 const same=(a:VerifiedActor,b:VerifiedActor)=>a?.principalId===b.principalId&&a?.sessionId===b.sessionId;
 const leaseKeys='expiresAt,fence,kind,leaseId,phase,principalId,sessionId';
-const ordinary=new Set(['tw_c2_session','tw_d2_my_attachment_page','tw_d2_my_attachment_status','tw_d2_submitted_attachment_page','tw_d2_request_attachment_removal']);
-const machine=new Set([
- 'tw_attachment_http_reserve','tw_attachment_http_read_target','tw_attachment_http_output_reserve','tw_attachment_http_file_control',
- 'tw_attachment_http_file_open','tw_attachment_http_file_form','tw_attachment_http_file_create','tw_attachment_http_file_command',
- 'tw_attachment_http_staff_output_page','tw_attachment_http_staff_output_command','tw_attachment_http_released_output_page','tw_attachment_http_released_output_target',
- 'tw_attachment_http_v2_claim','tw_attachment_http_v2_spend','tw_attachment_http_v2_observe_single','tw_attachment_http_v2_unknown_single',
- 'tw_attachment_http_v2_publish_single','tw_attachment_http_v2_multipart_work','tw_attachment_http_v2_multipart_spend','tw_attachment_http_v2_multipart_observe',
- 'tw_attachment_http_v2_multipart_unknown','tw_attachment_http_v2_multipart_publish','tw_attachment_http_v2_receipt','tw_attachment_http_v2_multipart_discover'
-]);
-function responseLimit(project:string,lane:Lane,input:unknown,init:RequestInit|undefined){
+function responseLimit(project:string,lane:Lane,readOnly:boolean,input:unknown,init:RequestInit|undefined){
  if(typeof input!=='string'||!init||init.redirect!=='manual'||init.cache!=='no-store')return fail();
  const u=new URL(input),method=init.method??'GET';
  if(u.protocol!=='https:'||u.port||u.username||u.password||u.hash||!['GET','POST'].includes(method))return fail();
@@ -37,7 +31,11 @@ function responseLimit(project:string,lane:Lane,input:unknown,init:RequestInit|u
   if(lane==='identity'&&method==='GET'&&u.pathname==='/auth/v1/user'&&!u.search)return MAX_STORAGE_JSON_RESPONSE;
   if(lane==='machine'&&method==='GET'&&u.pathname==='/auth/v1/.well-known/jwks.json'&&!u.search)return 32768;
   if(lane==='machine'&&method==='POST'&&u.pathname==='/auth/v1/token'&&['?grant_type=password','?grant_type=refresh_token'].includes(u.search))return 65536;
-  if(method==='POST'&&!u.search&&u.pathname.startsWith('/rest/v1/rpc/')&&(lane==='identity'?ordinary:machine).has(u.pathname.slice('/rest/v1/rpc/'.length)))return MAX_STORAGE_JSON_RESPONSE;
+  if(method==='POST'&&!u.search&&u.pathname.startsWith('/rest/v1/rpc/')){
+   const name=u.pathname.slice('/rest/v1/rpc/'.length);
+   if(lane==='identity'?canonicalIdentityRpcAllowed(name,readOnly):
+    canonicalDomainRpcAllowed(name,readOnly)||canonicalTransferRpcAllowed(name,readOnly))return MAX_STORAGE_JSON_RESPONSE;
+  }
   return fail();
  }
  if(u.hostname==='api.backblazeb2.com'&&method==='GET'&&u.pathname==='/b2api/v4/b2_authorize_account'&&!u.search)return 65536;
@@ -45,8 +43,8 @@ function responseLimit(project:string,lane:Lane,input:unknown,init:RequestInit|u
   [...u.searchParams.keys()].join(',')==='fileId'&&/^[A-Za-z0-9._-]{1,512}$/.test(u.searchParams.get('fileId')??''))return MAX_STAGED_BYTES;
  const p=u.pathname.split('/');
  if(method==='POST'&&/^api[0-9]+\.backblazeb2\.com$/.test(u.hostname)&&!u.search&&p.length===4&&p[1]==='b2api'&&p[2]==='v4'&&
- ['b2_list_buckets','b2_list_file_versions','b2_list_unfinished_large_files','b2_list_parts','b2_get_upload_url','b2_get_upload_part_url','b2_start_large_file','b2_finish_large_file'].includes(p[3]))return 65536;
- if(method==='POST'&&/^pod-[a-z0-9-]+\.backblaze\.com$/.test(u.hostname)&&p[1]==='b2api'&&p[2]==='v4'){
+ (p[3]==='b2_list_buckets'||!readOnly&&['b2_list_file_versions','b2_list_unfinished_large_files','b2_list_parts','b2_get_upload_url','b2_get_upload_part_url','b2_start_large_file','b2_finish_large_file'].includes(p[3])))return 65536;
+ if(!readOnly&&method==='POST'&&/^pod-[a-z0-9-]+\.backblaze\.com$/.test(u.hostname)&&p[1]==='b2api'&&p[2]==='v4'){
   const opaque=/^[A-Za-z0-9._-]{1,512}$/;
   if(['b2_upload_file','b2_upload_part'].includes(p[3])&&p.length===6&&!u.search&&opaque.test(p[4])&&opaque.test(p[5]))return 65536;
   if(p[3]==='b2_upload_file'&&p.length===4&&[...u.searchParams.keys()].sort().join(',')==='bucket,cvt'&&opaque.test(u.searchParams.get('bucket')??'')&&opaque.test(u.searchParams.get('cvt')??''))return 65536;
@@ -114,7 +112,7 @@ export function createCanonicalRequestAdmission(binding:CanonicalRequestAdmissio
    let response:Response|undefined;
    try{
     live(s);if(s.pending!==0||++s.calls>CANONICAL_OUTBOUND_CALL_LIMIT)return fail();s.pending++;
-    const max=responseLimit(project,lane,input,init);
+    const max=responseLimit(project,lane,lease.kind==='read',input,init);
     active(await rpc({action:'observe',lease}),{leaseId:lease.leaseId,principalId:lease.principalId,sessionId:lease.sessionId,kind:lease.kind as 'read'|'write'},lease);
     live(s);
     const deadline=AbortSignal.any([s.signal,...(init?.signal?[init.signal]:[])]);

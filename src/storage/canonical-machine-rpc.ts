@@ -13,3 +13,10 @@ export function createCanonicalMachineRpc(config:MachineConfig,token:MachineToke
   return t.request('/rest/v1/rpc/'+names[op],{method:'POST',headers:{apikey:t.publishableKey,authorization:'Bearer '+bearer,'content-type':'application/json'},body},65536);
  };
 }
+
+// The same inventory used by the client, with the read-side subset.
+export function canonicalTransferRpcAllowed(name:string,readOnly=false):boolean{
+ return readOnly
+  ? name===names.multipartWork||name===names.multipartDiscover||name===names.receipt
+  : Object.values(names).some(v=>v===name);
+}

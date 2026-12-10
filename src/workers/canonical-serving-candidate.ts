@@ -4,6 +4,7 @@
 import {createCanonicalStorageRuntime,type CanonicalStorageRuntimeConfig} from '../storage/canonical-storage-runtime.ts';
 import {createStorageEdgeDispatcher} from './storage-edge-policy.ts';
 import {createCanonicalRequestAdmission} from './canonical-request-admission.ts';
+import {canonicalIdentityRpcAllowed} from './canonical-identity-rpcs.ts';
 import {readCanonicalRequestAdmissionBinding} from './canonical-admission-bindings.ts';
 import {collectStorageResponse,MAX_STORAGE_JSON_RESPONSE} from './storage-response.ts';
 import {hostedApplicationBridge} from './hosted-application-bridge.ts';
@@ -49,7 +50,7 @@ export function createCanonicalServingCandidate(config:Config){
    const raw=r.headers.get('content-length');
    if(raw!==null&&(!/^(0|[1-9][0-9]{0,8})$/.test(raw)||Number(raw)>MAX_STORAGE_JSON_RESPONSE))return fail();
    const bytes=await collectStorageResponse(r,MAX_STORAGE_JSON_RESPONSE,raw===null?null:Number(raw),signal);
-   return new Response(bytes,{status:r.status,headers:r.headers});
+   return new Response(r.status===204||r.status===205?null:bytes,{status:r.status,headers:r.headers});
   }finally{if(r.body&&!r.body.locked)void r.body.cancel().catch(()=>{});}
  };
  const verify=createGateway(base,authHttp).verifiedTransferActor;
@@ -57,7 +58,6 @@ export function createCanonicalServingCandidate(config:Config){
  const edge=createStorageEdgeDispatcher(frontend,runtime.capabilities,verify,async()=>unavailable(),admission.edge,'hosted');
  // User identity and existing domain page/removal RPCs only. Machine
  // credentials and B2 credentials cannot enter the application bridge.
- const ordinary=new Set(['tw_c2_session','tw_d2_my_attachment_page','tw_d2_my_attachment_status','tw_d2_submitted_attachment_page','tw_d2_request_attachment_removal']);
  async function fetchStorage(request:Request,bindings:unknown,ctx:unknown){
   const path=new URL(request.url).pathname;
   if(!storageRoute(path))return unavailable();
@@ -76,7 +76,7 @@ export function createCanonicalServingCandidate(config:Config){
     if(!open||normalized.signal.aborted||Date.now()>=lease.expiresAt||typeof input!=='string')return fail();
     const target=new URL(input),method=init?.method??'GET';
     if(target.origin!==machine.url||target.username||target.password||target.hash||target.search||
-     !(method==='GET'&&target.pathname==='/auth/v1/user'||method==='POST'&&target.pathname.startsWith('/rest/v1/rpc/')&&ordinary.has(target.pathname.slice('/rest/v1/rpc/'.length))))return fail();
+     !(method==='GET'&&target.pathname==='/auth/v1/user'||method==='POST'&&target.pathname.startsWith('/rest/v1/rpc/')&&canonicalIdentityRpcAllowed(target.pathname.slice('/rest/v1/rpc/'.length),kind==='read')))return fail();
     const signal=AbortSignal.any([normalized.signal,AbortSignal.timeout(Math.max(1,lease.expiresAt-Date.now())),...(init?.signal?[init.signal]:[])]);
     const response=await scopedIdentity(input,{...init,signal,redirect:'manual',cache:'no-store'});
     if(!open||signal.aborted||response.status>=300&&response.status<400){void response.body?.cancel().catch(()=>{});return fail();}
