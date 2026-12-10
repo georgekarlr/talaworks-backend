@@ -21,11 +21,12 @@ function stores(raw:unknown){
 function manifestKey(entries:readonly RuntimeDestination[]){
  return JSON.stringify(entries.map(x=>[x.destinationId,x.mode,x.fingerprint]).sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:0));
 }
-export function readCanonicalServingBindings(env:Env):Readonly<{base:NonNullable<ReturnType<typeof readWorkerApiConfig>>;storage:Omit<CanonicalStorageRuntimeConfig,'machine'>}>{
+type ServingBindings=Readonly<{base:NonNullable<ReturnType<typeof readWorkerApiConfig>>;storage:Omit<CanonicalStorageRuntimeConfig,'machine'>}>;
+function readSharedStorageBindings(env:Env):ServingBindings{
  if(env.TALAWORKS_WORKER_PUBLIC_API_REVIEWED!=='true'||env.TALAWORKS_WORKER_STORAGE_ROUTES_REVIEWED!=='true'||
   env.TALAWORKS_WORKER_ACCEPTANCE_REVIEWED!=='false'||env.TALAWORKS_WORKER_PROBE_REVIEWED!=='false')return fail();
- const base=readWorkerApiConfig({...env}),machine=readWorkerMachineConfig(env,'transfer');
- if(!base||!machine||base.url!==machine.url||base.publishableKey!==machine.publishableKey||
+ const base=readWorkerApiConfig({...env});
+ if(!base||
   !base.groupDirectoryEnabled||!base.groupIntakeSettingsEnabled||!base.dataIntakeEnabled||!base.dataProcessingEnabled||!base.attachmentPlanningEnabled)return fail();
  // No cleanup credentials in this composition. Machine config also
  // rejects the opposite-purpose identity, even if its review flags are off.
@@ -34,7 +35,6 @@ export function readCanonicalServingBindings(env:Env):Readonly<{base:NonNullable
  }
  const limiter=env.TALAWORKS_STORAGE_RATE_LIMITER as {limit?:unknown}|undefined;
  if(typeof limiter?.limit!=='function')return fail();
- readCanonicalRequestAdmissionBinding(env);
  const raw=json(env.TALAWORKS_CANONICAL_STORAGE_REVIEW,4096);
  if(!exact(raw,'enabled,fileLifecycle,multipart,releasedDownloads,releasedPages,reviewed,staffMultipart,staffPages,staffTransfers')||
   Object.values(raw as Record<string,unknown>).some(v=>typeof v!=='boolean'))return fail();
@@ -53,4 +53,17 @@ export function readCanonicalServingBindings(env:Env):Readonly<{base:NonNullable
  if(typeof rawKey!=='string'||! /^[0-9a-f]{64}$/.test(rawKey)||/^0{64}$/.test(rawKey))return fail();
  const intentKey=Uint8Array.from(rawKey.match(/../g)!.map(x=>parseInt(x,16)));
  return Object.freeze({base:Object.freeze(base),storage:Object.freeze({review,managed,byos,intentKey})});
+}
+
+// Historical candidate only. New user-session serving has no machine or DO binding.
+export function readCanonicalServingBindings(env:Env):ServingBindings{
+ const configured=readSharedStorageBindings(env),machine=readWorkerMachineConfig(env,'transfer');
+ if(!machine||machine.url!==configured.base.url||machine.publishableKey!==configured.base.publishableKey)return fail();
+ readCanonicalRequestAdmissionBinding(env);
+ return configured;
+}
+export function readUserStorageServingBindings(env:Env):ServingBindings&Readonly<{proofKey:Uint8Array}>{
+ const configured=readSharedStorageBindings(env),raw=env.TALAWORKS_USER_STORAGE_PROOF_KEY;
+ if(typeof raw!=='string'||! /^[0-9a-f]{64}$/.test(raw)||/^0{64}$/.test(raw)||raw===env.TALAWORKS_CANONICAL_INTENT_KEY)return fail();
+ return Object.freeze({...configured,proofKey:Uint8Array.from(raw.match(/../g)!.map(x=>parseInt(x,16)))});
 }

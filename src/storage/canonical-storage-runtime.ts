@@ -55,9 +55,8 @@ export function createUserSessionStorageRuntime(config:SharedRuntimeConfig,reque
   return runtime.forRequest(async()=>{const current=await verify();if(request.signal.aborted||current.principalId!==actor.principalId||current.sessionId!==actor.sessionId)return fail();return current;});
  }});
 }
-function createCanonicalStorageRuntimeWithPorts(config:SharedRuntimeConfig,makePorts:()=>CanonicalStoragePorts,providerHttp:typeof fetch){
- if(!(config.intentKey instanceof Uint8Array)||config.intentKey.byteLength!==32||typeof makePorts!=='function'||typeof providerHttp!=='function')return fail();
- const intentKey=new Uint8Array(config.intentKey);
+// Pure capability calculation, not production readiness or authorization.
+export function canonicalStorageCapabilities(config:SharedRuntimeConfig){
  const raw=config?.review;
  if(!raw||typeof raw!=='object'||Array.isArray(raw)||Object.keys(raw).some(k=>!keys.includes(k as typeof keys[number]))||Object.values(raw).some(v=>typeof v!=='boolean'))return fail();
  const review=Object.freeze({...raw});
@@ -66,6 +65,14 @@ function createCanonicalStorageRuntimeWithPorts(config:SharedRuntimeConfig,makeP
   return null;
  }
  if(review.reviewed!==true||review.fileLifecycle!==true||review.staffTransfers&&!review.staffPages||review.releasedDownloads&&!review.releasedPages||review.staffMultipart&&(!review.multipart||!review.staffTransfers))return fail();
+ const capabilities=Object.freeze({fileLifecycle:true,attachmentTransfer:true,attachmentDownload:true,staffOutputPages:review.staffPages===true,staffOutputTransfers:review.staffTransfers===true,releasedOutputPages:review.releasedPages===true,approvalOutputDownloads:review.releasedDownloads===true,attachmentMultipart:review.multipart===true,staffMultipart:review.staffMultipart===true});
+ return capabilities;
+}
+function createCanonicalStorageRuntimeWithPorts(config:SharedRuntimeConfig,makePorts:()=>CanonicalStoragePorts,providerHttp:typeof fetch){
+ if(!(config.intentKey instanceof Uint8Array)||config.intentKey.byteLength!==32||typeof makePorts!=='function'||typeof providerHttp!=='function')return fail();
+ const intentKey=new Uint8Array(config.intentKey);
+ const capabilities=canonicalStorageCapabilities(config);
+ if(!capabilities)return null;
  if(!Array.isArray(config.managed??[])||!Array.isArray(config.byos??[])||(config.managed?.length??0)+(config.byos?.length??0)>32)return fail();
  const managed=(config.managed??[]).map(parseScopedByosKeyConfig),byos=(config.byos??[]).map(parseScopedByosKeyConfig);
  const manifest=Object.freeze(buildDestinationManifest(managed,byos).map(b=>Object.freeze(b)));
@@ -88,7 +95,7 @@ function createCanonicalStorageRuntimeWithPorts(config:SharedRuntimeConfig,makeP
  const resolve=(destinationId:string)=>stores.get(destinationId);
  // Local composition capabilities only, NOT hosted readiness or public API
  // capabilities. Never publish these flags until consolidated acceptance.
- const capabilities=Object.freeze({fileLifecycle:true,attachmentTransfer:true,attachmentDownload:true,staffOutputPages:review.staffPages===true,staffOutputTransfers:review.staffTransfers===true,releasedOutputPages:review.releasedPages===true,approvalOutputDownloads:review.releasedDownloads===true,attachmentMultipart:review.multipart===true,staffMultipart:review.staffMultipart===true});
+
  function forRequest(verify:Verify){
   if(typeof verify!=='function')return fail();
   const {client,rpc}=makePorts();

@@ -23,7 +23,7 @@ const uuid=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{8}-[a-f0-9]{
 const exact=(v:unknown,k:string)=>!!v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).sort().join(',')===k;
 const same=(a:VerifiedActor,b:VerifiedActor)=>a?.principalId===b.principalId&&a?.sessionId===b.sessionId;
 const leaseKeys='expiresAt,fence,kind,leaseId,phase,principalId,sessionId';
-function responseLimit(project:string,lane:Lane,readOnly:boolean,input:unknown,init:RequestInit|undefined){
+export function responseLimit(project:string,lane:Lane,readOnly:boolean,input:unknown,init:RequestInit|undefined){
  if(typeof input!=='string'||!init||init.redirect!=='manual'||init.cache!=='no-store')return fail();
  const u=new URL(input),method=init.method??'GET';
  if(u.protocol!=='https:'||u.port||u.username||u.password||u.hash||!['GET','POST'].includes(method))return fail();
