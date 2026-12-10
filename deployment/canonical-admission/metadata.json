@@ -1,0 +1,29 @@
+{
+  "main_module": "canonical-admission-private-entry.js",
+  "compatibility_date": "2026-07-30",
+  "compatibility_flags": [],
+  "bindings": [
+    {
+      "type": "plain_text",
+      "name": "TALAWORKS_CANONICAL_ADMISSION_LIMIT",
+      "text": "1"
+    },
+    {
+      "type": "plain_text",
+      "name": "TALAWORKS_CANONICAL_ADMISSION_LEASE_MS",
+      "text": "120000"
+    }
+  ],
+  "migrations": {
+    "new_tag": "canonical-admission-v1",
+    "new_sqlite_classes": [
+      "CanonicalRequestAdmissionObject"
+    ]
+  },
+  "observability": {
+    "enabled": false
+  },
+  "tags": [
+    "talaworks-private-admission"
+  ]
+}
