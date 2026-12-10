@@ -8,7 +8,7 @@
 # No timing-only success criteria; an absent lock or unexpected SQLSTATE fails.
 disposable_race() (
   set -euo pipefail
-  local label="$1" first="$2" second="$3" expected="$4" expected_message="$5"
+  local label="$1" first="$2" second="$3" expected="$4" expected_message="$5" before_release="${6:-}"
   local dir="$work/race-$label" fd first_pid="" second_pid="" ready=false blocked=false status=0 i
   mkdir -m 700 "$dir"
   mkfifo -m 600 "$dir/input"
@@ -40,6 +40,8 @@ disposable_race() (
     sleep 0.05
   done
   if ! $blocked; then cat "$dir/second.log" >&2; echo "$label: no observed lock contention" >&2; exit 1; fi
+  # Optional fixture hook runs only after the lock wait was observed.
+  if [[ -n "$before_release" ]]; then "$before_release"; fi
   printf '%s\n' 'commit;' '\q' >&"$fd"
   wait "$first_pid" || { cat "$dir/first.log" >&2; exit 1; }
   first_pid=""
