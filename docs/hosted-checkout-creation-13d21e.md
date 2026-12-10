@@ -48,3 +48,32 @@ Provider documentation: https://docs.paymongo.com/docs/payment-channels-hosted-c
 - Test-mode end-to-end coverage with separately isolated configuration is required before live activation. Current source is live-only and inactive; test configuration/ledger isolation and complete return-to-invoice status routes remain missing. No merchant keys, actual provider requests, schema installation or live activation performed.
 
 Follow-up priority: finish sparse-response identity persistence and retrieval/reconciliation before mounting any webhook or checkout route. Then implement verified owner/session transport, status and resume flow, and exact paid receipt handling. Retain no-store/redacted responses and do not reuse merchant credentials, webhook secrets, database rows or checkout objects between products.
+
+## 13D21E.1–E.2 — immutable observation, retrieval and resume
+
+### Goal, cause and before/after
+The v2 create response is sparse (official quick start). Previously full projection ran immediately and discarded the session ID on missing details. Now the private provider adapter validates only the returned live session identity after the single create POST, commits the ID in a separate immutable observation row, then retrieves and validates that same session. Resume reads the recorded ID from the authorized invoice/claim and never creates a new session. The final binding additionally requires the recorded observation and checks current payer/term/receipt. An exact repeated observation is idempotent; a different ID or merchant is rejected. No URL or raw provider payload is stored. No payment settlement or entitlement is triggered by create or resume.
+
+### Architecture
+```mermaid
+flowchart LR
+ A[Committed one-use claim] --> P[POST v2 checkout]
+ P --> O[Immutable observed session ID]
+ O --> G[GET v1 same session]
+ R[Authorized resume] --> O
+ G --> V[Verify identity amount reference active state]
+ V --> B[Recheck payer and commit binding]
+ B --> U[Return verified hosted URL]
+ G -->|Uncertain or paid| H[Hold for reconciliation]
+ P -->|No known ID| H
+```
+
+### Specific logic and sequence
+1. Extend the **uninstalled** E SQL candidate with an RLS-protected observation ledger and private administrator-only record/resume functions; revoke external execution. Preserve a known provider identity even when payer or term changes; disclosure remains separately denied. Conflicting IDs cannot be overwritten. Do not apply this review SQL yet.
+2. Official endpoint reference: https://docs.paymongo.com/reference/get_checkout_sessions explicitly documents GET /v1/checkout_sessions/{id}; creation remains POST /v2/checkout_sessions. Resource and quick start: https://docs.paymongo.com/reference/checkout-session-resource and https://docs.paymongo.com/docs/payment-channels-hosted-checkout-quick-start .
+3. A retrieval must match exact session ID, live mode, stable invoice reference, active status, approved single PHP line item/quantity and hosted HTTPS origin; payments must be an explicit bounded array of failed attempts or empty. Paid, pending, processing, unknown or malformed attempts are withheld from URL release, pending status/reconciliation integration. Merchant identity depends on exclusive server-owned credential configuration, not an independently verified merchant field in the response. Pass-on-fees true or another nonboolean value is denied; absent field is accepted under the server's requested false setting, subject to provider acceptance verification.
+4. Both create and resume reuse the same retrieval and binding logic. The private adapter still has no database transport or public route. A cancellation after the identity is available does not intentionally skip the observation write. If creation succeeds but the HTTP response is lost/invalid or the observation commit cannot be confirmed, the one-use claim remains held; no automatic creation, lookup by guessed ID, or release. Resume recovers a lost binding acknowledgement only if the observation was actually committed.
+5. At consolidated acceptance verify sparse create plus full retrieve, conflicting observation, concurrent claims, timeout before/after observation, retry of exact binding, payer revocation, merchant mismatch, paid/processing/expired state, unsafe hosted URLs and amount mismatch. Verify the real v2-created resource's GET response shape and status values with authorized isolated test fixtures. Source/SQL runtime and provider compatibility remain untested. No merchant access, live payment, database mutation, build, CI or deployment.
+
+### UI and remaining work
+Keep existing Capacity & Billing design and user manual unchanged. No new user-accessible route. Next E.3: authenticated provider paid read-back and idempotent receipt reconciliation, including separate provenance for read-back without inventing webhook event IDs. Trusted actor/session transport, lost-ID recovery, verified expiry policy, isolated test-mode configuration and authorized merchant approval remain release blockers.
