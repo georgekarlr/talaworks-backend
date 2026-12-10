@@ -26,3 +26,9 @@ pg initdb -D "$work/data" -U fixture --auth-local=trust --auth-host=reject --no-
 pg pg_ctl -D "$work/data" -l "$work/server.log" -o "-h '' -k '$work/socket' -p 55432 -c statement_timeout=20000" -w start
 pg createdb -h "$work/socket" -p 55432 -U fixture talaworks_billing_provider_fixture
 pg psql -X -v ON_ERROR_STOP=1 -h "$work/socket" -p 55432 -U fixture -d talaworks_billing_provider_fixture -f tests/sql/billing-provider-admission-regression.sql
+
+# Reuse observed-lock test orchestration against this same disposable DB.
+admin() { pg psql -X -q -v ON_ERROR_STOP=1 -h "$work/socket" -p 55432 -U fixture -d talaworks_billing_provider_fixture "$@"; }
+source scripts/disposable-concurrency.sh
+source scripts/disposable-billing-provider-concurrency.sh
+run_billing_provider_concurrency
