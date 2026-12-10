@@ -20,7 +20,7 @@ const int=(x:unknown,min:number,max=Number.MAX_SAFE_INTEGER):x is number=>typeof
 const exact=(x:unknown,k:string)=>!!x&&typeof x==='object'&&!Array.isArray(x)&&Object.keys(x).sort().join(',')===k;
 const digest=(algorithm:string,b:Uint8Array)=>createHash(algorithm).update(b).digest('hex');
 export type CanonicalProviderScope=Readonly<{
- claim:TransferClaim;actor:VerifiedActor;submissionId:string;draftId:string|null;caseRevision:number;
+ claim:TransferClaim;actor:VerifiedActor;submissionId:string;draftId:string|null;caseRevision:number;slotId:string;
  mode:DestinationMode;fingerprint:string;transferKind:'single'|'multipart';partBytes:number|null;partCount:number|null;
 }>;
 export type CanonicalDispatchIntent=Readonly<{
@@ -41,8 +41,8 @@ export type CanonicalDispatchPort=Readonly<{
 }>;
 type Input=Readonly<{scope:CanonicalProviderScope;destination:ByosTransferConfig;intentKey:Uint8Array;port:CanonicalDispatchPort;http:typeof fetch;clock?:()=>number;stored?:ObjectGeneration}>;
 function pin(s:CanonicalProviderScope):CanonicalProviderScope{
- if(!exact(s,'actor,caseRevision,claim,draftId,fingerprint,mode,partBytes,partCount,submissionId,transferKind')||
- !exact(s.actor,'principalId,sessionId')||!uuid(s.actor.principalId)||!uuid(s.actor.sessionId)||!uuid(s.submissionId)||
+ if(!exact(s,'actor,caseRevision,claim,draftId,fingerprint,mode,partBytes,partCount,slotId,submissionId,transferKind')||
+ !exact(s.actor,'principalId,sessionId')||!uuid(s.actor.principalId)||!uuid(s.actor.sessionId)||!uuid(s.submissionId)||!uuid(s.slotId)||
  !(s.draftId===null||uuid(s.draftId))||!int(s.caseRevision,1,2147483646)||!hash(s.fingerprint)||
  !['byos','talaworks_managed'].includes(s.mode)||!['single','multipart'].includes(s.transferKind))return fail();
  const c=s.claim;
@@ -69,8 +69,8 @@ export function createCanonicalProviderAttempt(input:Input){
  const spend=port.spend.bind(port),observe=port.observe.bind(port),unknown=port.unknown.bind(port);
  const cfg=byosTransferAdapterConfig(d),name=d.prefix+d.destinationId+'/'+c.objectId;
  const mac=(value:unknown)=>createHmac('sha256',key).update(JSON.stringify(value)).digest('hex');
- const scopeDigest=mac(['tw-canonical-attempt-scope-v1',scope.actor.principalId,scope.actor.sessionId,scope.submissionId,scope.draftId,
-  scope.caseRevision,c.reservationId,c.attemptId,c.objectId,c.destinationId,scope.mode,scope.fingerprint,c.draftRevision,
+ const scopeDigest=mac(['tw-canonical-attempt-scope-v2',scope.actor.principalId,scope.actor.sessionId,scope.submissionId,scope.draftId,
+  scope.caseRevision,scope.slotId,c.reservationId,c.attemptId,c.objectId,c.destinationId,scope.mode,scope.fingerprint,c.draftRevision,
   c.expectedBytes,c.expectedSha256,c.expectedMime,c.expiresAt,scope.transferKind,scope.partBytes,scope.partCount]);
  let spentLocally=false,verifiedRef:ObjectGeneration|undefined,reading=false;
  // Read-only continuation: supplied exclusively from a freshly authorized
@@ -151,8 +151,9 @@ export function createCanonicalProviderAttempt(input:Input){
  async function mutate<T>(m:Mutation,sequence:number,signal:AbortSignal,work:(fetcher:typeof fetch)=>Promise<T>,
   project:(value:T)=>{providerId:string;fact:unknown;ref?:ObjectGeneration}):Promise<T>{
   if(spentLocally)return fail();spentLocally=true;fresh(signal);
-  const operation=Object.freeze({attemptId:c.attemptId,operationId:randomUUID(),sequence,action:m.action,
-   intentDigest:mac(['tw-canonical-provider-operation-v1',scopeDigest,sequence,m.action,m.providerId,m.part,
+  const operationId=randomUUID();
+  const operation=Object.freeze({attemptId:c.attemptId,operationId,sequence,action:m.action,
+   intentDigest:mac(['tw-canonical-provider-operation-v2',scopeDigest,operationId,sequence,m.action,m.providerId,m.part,
     m.body?digest('sha256',m.body):null,m.parts]),
    partNumber:m.part?.partNumber??null,partLength:m.part?.bytes??null,partSha1:m.part?.sha1??null,partSha256:m.part?.sha256??null,providerId:m.providerId,finishParts:m.parts});
   // Never dispatch on a false, failed or lost spend acknowledgment.
@@ -163,7 +164,7 @@ export function createCanonicalProviderAttempt(input:Input){
    const value=await work(transport.fetcher),p=project(value);
    if(!transport.forwarded()||!opaque(p.providerId))return fail();
    const observation=Object.freeze({operation,providerId:p.providerId,
-    resultDigest:mac(['tw-canonical-provider-result-v1',scopeDigest,operation.operationId,operation.intentDigest,p.providerId,p.fact])});
+    resultDigest:mac(['tw-canonical-provider-result-v2',scopeDigest,operation.operationId,operation.intentDigest,p.providerId,p.fact])});
    // Record positive evidence even if the request was canceled after the
    // provider response; never publish via this boundary.
    if(await observe(scope,observation)!==true)return fail();

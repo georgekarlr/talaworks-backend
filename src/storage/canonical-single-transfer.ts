@@ -66,7 +66,7 @@ export function createCanonicalSingleTransfer(config:Config){
     body.byteLength!==claim.expectedBytes||createHash('sha256').update(body).digest('hex')!==claim.expectedSha256||
     signal.aborted||Date.now()>=claim.expiresAt)return fail();
    const scope:CanonicalProviderScope=Object.freeze({claim:Object.freeze({...claim,allowedMimeTypes:Object.freeze([...claim.allowedMimeTypes])}),
-    actor,submissionId,draftId,caseRevision:p.caseRevision,mode:binding.mode,fingerprint:binding.fingerprint,transferKind:'single',partBytes:null,partCount:null});
+    actor,submissionId,draftId,caseRevision:p.caseRevision,slotId:p.slotId,mode:binding.mode,fingerprint:binding.fingerprint,transferKind:'single',partBytes:null,partCount:null});
    let operation:CanonicalDispatchIntent|undefined,observed=false,marked=false;
    const assert=(s:CanonicalProviderScope,i:CanonicalDispatchIntent)=>{
     if(JSON.stringify(s)!==JSON.stringify(scope)||i.attemptId!==claim.attemptId||i.sequence!==1||i.action!=='put'||

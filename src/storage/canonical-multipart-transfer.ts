@@ -52,7 +52,7 @@ export function createCanonicalMultipartTransfer(config:Config){
     (w.generation!==w.providerId||progress.state!=='finalize_pending'||progress.confirmedParts!==g.partCount||w.dispatchable)||
     w.dispatchable&&progress.pendingPart!==null)return fail();
    const scope:CanonicalProviderScope=Object.freeze({claim:Object.freeze({...claim,allowedMimeTypes:Object.freeze([...claim.allowedMimeTypes])}),
-    actor,submissionId:s.submissionId,draftId:s.draftId,caseRevision:s.caseRevision,mode:binding.mode,fingerprint:binding.fingerprint,
+    actor,submissionId:s.submissionId,draftId:s.draftId,caseRevision:s.caseRevision,slotId:w.slotId,mode:binding.mode,fingerprint:binding.fingerprint,
     transferKind:'multipart',partBytes:g.partBytes,partCount:g.partCount});
    return Object.freeze({scope,destination,slotId:w.slotId,progress:Object.freeze(progress),providerId:w.providerId,generation:w.generation,parts,dispatchable:w.dispatchable});
   }
