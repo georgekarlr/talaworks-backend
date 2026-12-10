@@ -23,10 +23,10 @@ export type ApprovedCheckout=Readonly<{
 export type ConfirmedCheckoutPayment=Readonly<{
  invoiceId:string;merchantReference:string;checkoutId:string;paymentId:string;eventId:string;paidMinor:number;currency:'PHP';paidAt:string;
 }>;
-export function createPaymongoEventAuthenticator(config:Readonly<{webhookSecret:string;merchantReference:string;live:boolean}>,clock=Date.now){
+export function createPaymongoEventAuthenticator(config:Readonly<{webhookSecret:string;merchantReference:string;live:boolean;requireExplicitRefundDisputeEvidence?:boolean}>,clock=Date.now){
  if(typeof config.webhookSecret!=='string'||!/^[!-~]{16,4096}$/.test(config.webhookSecret)||
  typeof config.merchantReference!=='string'||!/^[A-Za-z0-9._:-]{1,160}$/.test(config.merchantReference)||typeof config.live!=='boolean')return fail();
- const secret=config.webhookSecret,merchant=config.merchantReference,live=config.live;
+ const secret=config.webhookSecret,merchant=config.merchantReference,live=config.live,strict=config.requireExplicitRefundDisputeEvidence===true;
  // The endpoint secret must belong exclusively to this configured merchant
  // and environment. Never infer merchant identity from browser input.
  return function authenticate(raw:Uint8Array,header:string):ConfirmedCheckoutPayment{
@@ -54,6 +54,7 @@ export function createPaymongoEventAuthenticator(config:Readonly<{webhookSecret:
   const paid=checkout.payments.map(p=>obj(p)).filter(p=>obj(p.attributes).status==='paid');
   if(paid.length!==1)return fail();
   const payment=paid[0],p=obj(payment.attributes);
+  if(strict&&(p.disputed!==false||!Array.isArray(p.refunds)||p.refunds.length!==0))return fail();
   if(!id(payment.id,'pay_')||payment.type!==undefined&&payment.type!=='payment'||!int(p.amount,1)||p.currency!=='PHP'||
    p.livemode!==undefined&&p.livemode!==live||p.disputed===true||p.refunds!==undefined&&(!Array.isArray(p.refunds)||p.refunds.length!==0)||
    !int(p.paid_at,1)||p.paid_at*1000>now)return fail();
