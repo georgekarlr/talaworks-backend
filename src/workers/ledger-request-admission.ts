@@ -9,6 +9,7 @@ import {MAX_STAGED_BYTES} from '../storage/staged-object-verifier.ts';
 import {storageRoute,hostedStorageAdmission} from './storage-routes.ts';
 import {workflowAttachmentRoute,workflowOutboundResponseLimit} from './workflow-storage-route.ts';
 import {workflowRecoveryRoute,workflowRecoveryOutboundLimit,type WorkflowRecoverySurface} from './workflow-recovery-route.ts';
+import {OWNER_DETAIL_BYTES} from '../storage/workflow-owner-limits.ts';
 import {collectStorageResponse,MAX_STORAGE_JSON_RESPONSE} from './storage-response.ts';
 import {storageOutboundResponseLimit,type StorageOutboundLane} from './user-storage-outbound-policy.ts';
 // Application work bounds inherited from the historical source. They are
@@ -115,7 +116,7 @@ export function createLedgerRequestAdmission(project:string,apiOrigin:string,opt
     live();if(pending)return fail();
     // Stop further transport use before consuming the application response.
     open=false;
-    const max=recovery?(recovery.kind==='recoveryJobs'?8192:4096):route.path.endsWith('/download')&&result.status===200?MAX_STAGED_BYTES:MAX_STORAGE_JSON_RESPONSE;
+    const max=recovery?(recovery.kind==='ownerVersionDetail'?OWNER_DETAIL_BYTES:recovery.kind==='recoveryJobs'||recovery.kind==='ownerRouteTargets'||recovery.kind==='ownerAllIncomingRoutes'?8192:4096):route.path.endsWith('/download')&&result.status===200?MAX_STAGED_BYTES:MAX_STORAGE_JSON_RESPONSE;
     const output=await buffered(result,max,signal);
     if(failed||pending||signal.aborted)return fail();
     return output;

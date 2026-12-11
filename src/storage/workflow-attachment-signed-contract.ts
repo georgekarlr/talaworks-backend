@@ -10,7 +10,11 @@ import {parseRecoveryContinuationCommand} from './workflow-attachment-recovery-c
 import {parseWorkflowDetach,parseClosedRetirement,parseClosedReservationPageInput} from './workflow-attachment-retirement-contract.ts';
 import {parseOwnerAdmissionCommand} from './workflow-owner-admission-contract.ts';
 import {isOwnerOperation,parseOwnerCommand} from './workflow-owner-command-contract.ts';
+import {workflowEnvelopeLimit} from './workflow-owner-limits.ts';
 export const WORKFLOW_SIGNED_FIELDS={
+ ownerVersionDetail:['p_request'],
+ ownerRouteTargets:['p_request'],
+ ownerAllIncomingRoutes:['p_request'],
  ownerVersions:['p_request'],
  ownerDestinations:['p_request'],
  ownerIncomingRoutes:['p_request'],
@@ -160,7 +164,7 @@ export function createWorkflowProofSigner(key:Uint8Array,clock=Date.now){
   if(!Number.isSafeInteger(now)||now<1||now>999999999900)return fail();
   const operation='workflow.'+op;
   const p_envelope=JSON.stringify({version:1,actorId:actor.principalId,sessionId:actor.sessionId,operation,expiresAt:now+60,nonce:crypto.randomUUID(),payload});
-  if(encoder.encode(p_envelope).byteLength>16384)return fail();
+  if(encoder.encode(p_envelope).byteLength>workflowEnvelopeLimit(operation))return fail();
   const bytes=new Uint8Array(await crypto.subtle.sign('HMAC',await cryptoKey,encoder.encode('talaworks-workflow-storage-proof-v1\n'+p_envelope)));
   return Object.freeze({operation,p_envelope,p_signature:Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('')});
  };

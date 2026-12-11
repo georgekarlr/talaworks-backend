@@ -4,7 +4,14 @@ const fail=():never=>{throw Error('STORAGE_RPC_RESPONSE_UNAVAILABLE');};
 const cancel=(body:ReadableStream<Uint8Array>|null)=>{if(body)void body.cancel().catch(()=>{});};
 // One deadline covers fetch and consumption, including injected fetchers
 // that ignore AbortSignal. Late responses are discarded, never retried.
-export async function storageJsonRequest(http:typeof fetch,url:string,init:RequestInit,limit:number,signal:AbortSignal):Promise<unknown>{
+export function storageJsonRequest(http:typeof fetch,url:string,init:RequestInit,limit:number,signal:AbortSignal):Promise<unknown>{
+ return boundedJsonRequest(http,url,init,limit,131072,signal);
+}
+// Dedicated large owner detail reader; ordinary JSON response ceilings unchanged.
+export function workflowOwnerDetailJsonRequest(http:typeof fetch,url:string,init:RequestInit,limit:number,signal:AbortSignal):Promise<unknown>{
+ return boundedJsonRequest(http,url,init,limit,1048576,signal);
+}
+async function boundedJsonRequest(http:typeof fetch,url:string,init:RequestInit,limit:number,ceiling:number,signal:AbortSignal):Promise<unknown>{
  if(signal.aborted)return fail();
  let rejectAbort=()=>{};
  const abort=new Promise<never>((_,reject)=>{rejectAbort=()=>reject(Error('STORAGE_RPC_RESPONSE_UNAVAILABLE'));});
@@ -16,14 +23,14 @@ export async function storageJsonRequest(http:typeof fetch,url:string,init:Reque
    return http(url,{...init,redirect:'manual',cache:'no-store',signal});
   }).then(response=>{if(signal.aborted){cancel(response.body);return fail();}return response;});
   const response=await Promise.race([pending,abort]);
-  return await readStorageJson(response,limit,signal,abort);
+  return await readStorageJson(response,limit,ceiling,signal,abort);
  }catch{return fail();}
  finally{signal.removeEventListener('abort',rejectAbort);}
 }
-async function readStorageJson(response:Response,limit:number,signal:AbortSignal,abort:Promise<never>){
+async function readStorageJson(response:Response,limit:number,ceiling:number,signal:AbortSignal,abort:Promise<never>){
  const raw=response.headers.get('content-length');
  const exact=raw===null?null:Number(raw);
- if(signal.aborted||!Number.isSafeInteger(limit)||limit<1||limit>131072||!response.ok||!response.body||
+ if(signal.aborted||!Number.isSafeInteger(limit)||limit<1||limit>ceiling||!response.ok||!response.body||
   response.headers.get('content-type')?.split(';')[0].trim().toLowerCase()!=='application/json'||
   raw!==null&&(!/^(0|[1-9][0-9]*)$/.test(raw)||!Number.isSafeInteger(exact)||exact!<0||exact!>limit)){
   cancel(response.body);return fail();

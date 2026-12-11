@@ -1,6 +1,7 @@
 // Unmounted fixed D3 transport. No login, service-role token, arbitrary RPC
 // name, credential discovery, retries, or change to the D2 outbound allowlist.
-import {storageJsonRequest} from './storage-json-response.ts';
+import {workflowEnvelopeLimit,OWNER_DETAIL_BYTES} from './workflow-owner-limits.ts';
+import {storageJsonRequest,workflowOwnerDetailJsonRequest} from './storage-json-response.ts';
 import {WORKFLOW_SIGNED_FIELDS,type WorkflowSignedCall} from './workflow-attachment-signed-contract.ts';
 import {storageId} from './user-storage-repository-scope.ts';
 import type {VerifiedActor} from './transfer-repository.ts';
@@ -22,15 +23,16 @@ export function createWorkflowPrivateTransport(config:Readonly<{
   try{
    if(!call||Object.keys(call).sort().join(',')!=='operation,p_envelope,p_signature'||typeof call.operation!=='string'||
     !call.operation.startsWith('workflow.')||!Object.hasOwn(WORKFLOW_SIGNED_FIELDS,call.operation.slice(9))||
-    typeof call.p_envelope!=='string'||new TextEncoder().encode(call.p_envelope).byteLength>16384||
+    typeof call.p_envelope!=='string'||new TextEncoder().encode(call.p_envelope).byteLength>workflowEnvelopeLimit(call.operation)||
     typeof call.p_signature!=='string'||!/^[a-f0-9]{64}$/.test(call.p_signature))return fail();
    const envelope=JSON.parse(call.p_envelope);
    if(!envelope||envelope.operation!==call.operation||envelope.actorId!==actor.principalId||envelope.sessionId!==actor.sessionId)return fail();
    const deadline=AbortSignal.any([signal,requestSignal,AbortSignal.timeout(10000)]);
-   return await storageJsonRequest(http,project+'/rest/v1/rpc/'+WORKFLOW_PRIVATE_RPC,{
+   const read=call.operation==='workflow.ownerVersionDetail'?workflowOwnerDetailJsonRequest:storageJsonRequest;
+   return await read(http,project+'/rest/v1/rpc/'+WORKFLOW_PRIVATE_RPC,{
     method:'POST',headers:{apikey:publishableKey,authorization,'content-type':'application/json'},
     body:JSON.stringify({p_operation:call.operation,p_envelope:call.p_envelope,p_signature:call.p_signature})
-   },65536,deadline);
+   },call.operation==='workflow.ownerVersionDetail'?OWNER_DETAIL_BYTES:65536,deadline);
   }catch{failed=true;return fail();}finally{busy=false;}
  };
 }
