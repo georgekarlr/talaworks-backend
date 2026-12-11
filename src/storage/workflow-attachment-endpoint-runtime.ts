@@ -1,5 +1,6 @@
 // Closed metadata/read operations. Provider credentials and raw targets
 // stay in trusted server composition. No provider mutation from this module.
+import {parseWorkflowDetach,parseWorkflowDetachReceipt} from './workflow-attachment-retirement-contract.ts';
 import {parseWorkflowCancellationInput,parseWorkflowCancellationReceipt,parseWorkflowReservationPage} from './workflow-attachment-cancellation-contract.ts';
 import {parseWorkflowAttachmentScope} from './workflow-attachment-contract.ts';
 import {storageId} from './user-storage-repository-scope.ts';
@@ -22,6 +23,7 @@ export function createWorkflowAttachmentEndpoints(config:Config){
  async function call(op:WorkflowSignedOperation,payload:unknown){await recheck();const proof=await sign(op,actor,payload);if(signal.aborted||proof.operation!=='workflow.'+op)return fail();const raw=await transport(proof,signal);await recheck();return raw;}
  async function once<T>(fn:()=>Promise<T>){if(used||signal.aborted)return fail();used=true;return fn();}
  return Object.freeze({
+  detach:(raw:unknown)=>once(async()=>{const q=parseWorkflowDetach(raw);return parseWorkflowDetachReceipt(await call('detach',{p_request:q}),q);}),
   cancel:(raw:unknown)=>once(async()=>{const q=parseWorkflowCancellationInput(raw);return parseWorkflowCancellationReceipt(await call('cancel',{p_request:q}),q);}),
   reservationPage:(raw:unknown,after:string|null,limit:number)=>once(async()=>{const q=parseWorkflowAttachmentScope(raw);return parseWorkflowReservationPage(await call('reservationPage',{p_request:q,p_after:after,p_limit:limit}),q,after,limit);}),
   reserve:(raw:unknown)=>once(async()=>{const q=parseWorkflowReservationInput(raw);return parseWorkflowReservationReceipt(await call('reserve',{p_request:q}),q);}),

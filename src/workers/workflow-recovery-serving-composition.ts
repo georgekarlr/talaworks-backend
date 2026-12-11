@@ -9,6 +9,7 @@ import {createWorkflowProofSigner} from '../storage/workflow-attachment-signed-c
 import {createWorkflowPrivateTransport} from '../storage/workflow-attachment-private-transport.ts';
 import {createWorkflowRecoveryInspection} from '../storage/workflow-attachment-recovery-inspection.ts';
 import {createWorkflowSignedRemovalRuntime} from '../storage/workflow-attachment-signed-removal-runtime.ts';
+import {parseClosedRetirement,parseClosedRetirementReceipt} from '../storage/workflow-attachment-retirement-contract.ts';
 import {parseRecoveryPageInput,parseRecoveryJobsPage,parseRecoveryRenewReceipt} from '../storage/workflow-attachment-recovery-continuation.ts';
 import {parseWorkflowRecoveryCommand} from '../storage/workflow-attachment-recovery-contract.ts';
 import {createLedgerRequestAdmission,withinStorageDeadline,type LedgerRequestContext} from './ledger-request-admission.ts';
@@ -75,7 +76,7 @@ function serving(config:Common,surface:WorkflowRecoverySurface,action:Action){
    const result=await admission.run(request,actor,verify,async context=>{
     const normalized=await normalizeStorageRequest(request,plan.body,undefined,context.signal);
     let raw:unknown;try{raw=await normalized.json();}catch{throw new ApiError(400,'INVALID_REQUEST');}
-    if(route.kind!=='recoveryApprove'&&route.kind!=='recoveryJobs')confirmation(raw);
+    if(route.kind!=='recoveryApprove'&&route.kind!=='recoveryJobs'&&route.kind!=='retireClosed')confirmation(raw);
     const proof=proofSecrets(context),sign=createWorkflowProofSigner(proof.proofKey);
     const transport=createWorkflowPrivateTransport({project,publishableKey:proof.publishableKey,authorization,actor:context.actor,signal:context.signal,http:context.transport('user-storage',http)});
     const value=await action(route.kind,route.jobId,raw,context,sign,transport);
@@ -93,6 +94,11 @@ function serving(config:Common,surface:WorkflowRecoverySurface,action:Action){
 export function createWorkflowInspectionServingCandidate(c:WorkflowInspectionServingConfig){
  if(typeof c.inspectionSecrets!=='function')return fail();
  return serving(c,'inspection',async(kind,jobId,raw,context,sign,transport)=>{
+  if(kind==='retireClosed'){
+   let q;try{q=parseClosedRetirement(raw);}catch{throw new ApiError(400,'INVALID_REQUEST');}
+   const proof=await sign('retireClosed',context.actor,{p_request:q});
+   const v=parseClosedRetirementReceipt(await transport(proof,context.signal),q);await context.verify();return v;
+  }
   if(kind==='recoveryJobs'){
    let q;try{q=parseRecoveryPageInput(raw);}catch{throw new ApiError(400,'INVALID_REQUEST');}
    const proof=await sign('recoveryJobs',context.actor,{p_request:q});

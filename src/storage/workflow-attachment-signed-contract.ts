@@ -7,7 +7,10 @@ import {parseWorkflowAttachmentReadScope} from './workflow-attachment-read-contr
 import {WORKFLOW_SINGLE_LIMIT} from './workflow-attachment-transaction-contract.ts';
 import {parseWorkflowRemovalCommand} from './workflow-attachment-removal-command.ts';
 import {parseRecoveryContinuationCommand} from './workflow-attachment-recovery-continuation.ts';
+import {parseWorkflowDetach,parseClosedRetirement} from './workflow-attachment-retirement-contract.ts';
 export const WORKFLOW_SIGNED_FIELDS={
+ detach:['p_request'],
+ retireClosed:['p_request'],
  recoveryRecheckApprove:['p_request'],
  recoveryRecheckOpen:['p_request'],
  recoveryRecheckObserve:['p_request'],
@@ -100,6 +103,7 @@ export function workflowSignedPayload(op:WorkflowSignedOperation,raw:unknown){
  const p=raw as Record<string,unknown>;
  const keys=WORKFLOW_SIGNED_FIELDS[op] as readonly string[];
  if(Object.keys(p).sort().join(',')!==keys.join(','))return fail();
+ if(op==='detach'||op==='retireClosed')return Object.freeze({p_request:op==='detach'?parseWorkflowDetach(p.p_request):parseClosedRetirement(p.p_request)});
  if(op==='recoveryRecheckApprove'||op==='removalSettle')return Object.freeze({p_request:parseRecoveryContinuationCommand('recoveryRenew',p.p_request)});
  if(op==='recoveryRecheckOpen')return Object.freeze({p_request:parseWorkflowRemovalCommand('removalTarget',p.p_request)});
  if(op==='recoveryRecheckObserve')return Object.freeze({p_request:parseWorkflowRecoveryCommand('recoveryObserve',p.p_request)});
