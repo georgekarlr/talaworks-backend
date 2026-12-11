@@ -24,17 +24,7 @@ jobs:
           "$d/node_modules/.bin/esbuild" src/workers/compatibility-entry.ts --bundle --platform=node --format=esm --external:cloudflare:* --outfile="$d/worker.mjs" --metafile="$d/compatibility-meta.json"
           # Bundle graph checks only; the canonical entry remains unmounted.
           "$d/node_modules/.bin/esbuild" src/workers/canonical-production-entry.ts --bundle --platform=node --format=esm --external:cloudflare:* --outfile="$d/canonical-review-only.mjs" --metafile="$d/canonical-review-meta.json"
-          node --input-type=module - "$d/compatibility-meta.json" "$d/canonical-review-meta.json" <<'JS'
-          import {readFileSync} from 'node:fs';
-          import assert from 'node:assert/strict';
-          for (const path of process.argv.slice(2)) {
-            const {inputs}=JSON.parse(readFileSync(path,'utf8'));
-            assert.ok(inputs && Object.keys(inputs).length>0);
-            for (const source of Object.keys(inputs)) {
-              assert.doesNotMatch(source,/(?:^|\/)src\/workers\/(?:billing-canonical-[^/]+|billing-(?:provider-)?serving|billing-release-policy)\.ts$/);
-            }
-          }
-          JS
+          node scripts/check-inactive-billing-bundle.mjs "$d/compatibility-meta.json" "$d/canonical-review-meta.json"
           "$d/node_modules/.bin/esbuild" tests/workers/b2-probe-entry.ts --bundle --platform=node --format=esm --external:cloudflare:* --outfile="$d/b2-probe-test.mjs"
           "$d/node_modules/.bin/esbuild" tests/workers/machine-identity-entry.ts --bundle --platform=node --format=esm --external:cloudflare:* --outfile="$d/machine-identity-test.mjs"
           "$d/node_modules/.bin/esbuild" tests/workers/storage-edge-entry.ts --bundle --platform=node --format=esm --external:cloudflare:* --outfile="$d/storage-edge-test.mjs"
