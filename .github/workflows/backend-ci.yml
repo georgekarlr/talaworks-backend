@@ -58,5 +58,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: Verify disposable race shell hook ordering
+        run: bash scripts/test-disposable-race-hooks.sh
       - name: Exercise closed SQL candidate in a fresh Unix-socket-only database
         run: bash scripts/test-billing-provider-admission.sh
