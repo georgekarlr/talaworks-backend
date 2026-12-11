@@ -9,6 +9,7 @@ import {createWorkflowProofSigner} from '../storage/workflow-attachment-signed-c
 import {createWorkflowPrivateTransport} from '../storage/workflow-attachment-private-transport.ts';
 import {createWorkflowRecoveryInspection} from '../storage/workflow-attachment-recovery-inspection.ts';
 import {createWorkflowSignedRemovalRuntime} from '../storage/workflow-attachment-signed-removal-runtime.ts';
+import {isConversationOperation,isAssignmentOperation,parseConversationCommand,parseConversationResult,parseAssignmentCommand,parseAssignmentResult} from '../storage/workflow-conversation-assignment-contract.ts';
 import {isStaffOperation,parseStaffCommand,parseStaffResult} from '../storage/workflow-staff-contract.ts';
 import {isApplicantOperation,parseApplicantCommand,parseApplicantResult} from '../storage/workflow-applicant-contract.ts';
 import {isOwnerOperation,parseOwnerCommand,parseOwnerResult} from '../storage/workflow-owner-command-contract.ts';
@@ -80,7 +81,7 @@ function serving(config:Common,surface:WorkflowRecoverySurface,action:Action){
    const result=await admission.run(request,actor,verify,async context=>{
     const normalized=await normalizeStorageRequest(request,plan.body,undefined,context.signal);
     let raw:unknown;try{raw=await normalized.json();}catch{throw new ApiError(400,'INVALID_REQUEST');}
-    if(route.kind!=='recoveryApprove'&&route.kind!=='recoveryJobs'&&route.kind!=='retireClosed'&&route.kind!=='retireUnspent'&&route.kind!=='closedReservationPage'&&route.kind!=='admissionReadiness'&&route.kind!=='admissionConfigure'&&!isOwnerOperation(route.kind)&&!isApplicantOperation(route.kind)&&!isStaffOperation(route.kind))confirmation(raw);
+    if(route.kind!=='recoveryApprove'&&route.kind!=='recoveryJobs'&&route.kind!=='retireClosed'&&route.kind!=='retireUnspent'&&route.kind!=='closedReservationPage'&&route.kind!=='admissionReadiness'&&route.kind!=='admissionConfigure'&&!isOwnerOperation(route.kind)&&!isApplicantOperation(route.kind)&&!isStaffOperation(route.kind)&&!isConversationOperation(route.kind)&&!isAssignmentOperation(route.kind))confirmation(raw);
     const proof=proofSecrets(context),sign=createWorkflowProofSigner(proof.proofKey);
     const transport=createWorkflowPrivateTransport({project,publishableKey:proof.publishableKey,authorization,actor:context.actor,signal:context.signal,http:context.transport('user-storage',http)});
     const value=await action(route.kind,route.jobId,raw,context,sign,transport);
@@ -98,6 +99,11 @@ function serving(config:Common,surface:WorkflowRecoverySurface,action:Action){
 export function createWorkflowInspectionServingCandidate(c:WorkflowInspectionServingConfig){
  if(typeof c.inspectionSecrets!=='function')return fail();
  return serving(c,'inspection',async(kind,jobId,raw,context,sign,transport)=>{
+  if(isAssignmentOperation(kind)){
+   let q;try{q=parseAssignmentCommand(kind,raw);}catch{throw new ApiError(400,'INVALID_REQUEST');}
+   const proof=await sign(kind,context.actor,{p_request:q});
+   const result=parseAssignmentResult(kind,await transport(proof,context.signal),q);await context.verify();return result;
+  }
   if(isOwnerOperation(kind)){
    let q;try{q=parseOwnerCommand(kind,raw);}catch{throw new ApiError(400,'INVALID_REQUEST');}
    const proof=await sign(kind,context.actor,{p_request:q});
@@ -187,6 +193,11 @@ export function createWorkflowCleanupServingCandidate(c:WorkflowCleanupServingCo
 export type WorkflowApplicantServingConfig=Common;
 export function createWorkflowApplicantServingCandidate(c:WorkflowApplicantServingConfig){
  return serving(c,'applicant',async(kind,_jobId,raw,context,sign,transport)=>{
+  if(isConversationOperation(kind)&&kind.startsWith('applicant')){
+   let q;try{q=parseConversationCommand(kind,raw);}catch{throw new ApiError(400,'INVALID_REQUEST');}
+   const proof=await sign(kind,context.actor,{p_request:q});
+   const result=parseConversationResult(kind,await transport(proof,context.signal),q);await context.verify();return result;
+  }
   if(!isApplicantOperation(kind))return fail();
   let q;try{q=parseApplicantCommand(kind,raw);}catch{throw new ApiError(400,'INVALID_REQUEST');}
   const proof=await sign(kind,context.actor,{p_request:q});
@@ -199,6 +210,11 @@ export function createWorkflowApplicantServingCandidate(c:WorkflowApplicantServi
 export type WorkflowStaffServingConfig=Common;
 export function createWorkflowStaffServingCandidate(c:WorkflowStaffServingConfig){
  return serving(c,'staff',async(kind,_jobId,raw,context,sign,transport)=>{
+  if(isConversationOperation(kind)&&kind.startsWith('staff')){
+   let q;try{q=parseConversationCommand(kind,raw);}catch{throw new ApiError(400,'INVALID_REQUEST');}
+   const proof=await sign(kind,context.actor,{p_request:q});
+   const result=parseConversationResult(kind,await transport(proof,context.signal),q);await context.verify();return result;
+  }
   if(!isStaffOperation(kind))return fail();
   let q;try{q=parseStaffCommand(kind,raw);}catch{throw new ApiError(400,'INVALID_REQUEST');}
   const proof=await sign(kind,context.actor,{p_request:q});

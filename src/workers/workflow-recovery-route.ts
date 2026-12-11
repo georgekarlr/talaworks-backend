@@ -2,13 +2,14 @@
 import {OWNER_PUBLICATION_BYTES,OWNER_PUBLICATION_RPC_BYTES,OWNER_DETAIL_BYTES,workflowEnvelopeLimit} from '../storage/workflow-owner-limits.ts';
 import {APPLICANT_WRITE_BYTES,APPLICANT_DETAIL_BYTES,applicantWrite,isApplicantLargeDetail,type ApplicantOperation} from '../storage/workflow-applicant-contract.ts';
 import {STAFF_WRITE_BYTES,STAFF_DETAIL_BYTES,staffWrite,isStaffLargeDetail,type StaffOperation} from '../storage/workflow-staff-contract.ts';
+import {type ConversationOperation,type AssignmentOperation,conversationWrite,assignmentWrite,CONVERSATION_WRITE_BYTES,ASSIGNMENT_WRITE_BYTES} from '../storage/workflow-conversation-assignment-contract.ts';
 import {ApiError} from '../http/gateway.ts';
 import {WORKFLOW_PRIVATE_RPC} from '../storage/workflow-attachment-private-transport.ts';
 import type {StorageOutboundLane} from './user-storage-outbound-policy.ts';
 const fail=():never=>{throw new ApiError(503,'SERVICE_UNAVAILABLE');};
 const bad=():never=>{throw new ApiError(400,'INVALID_REQUEST');};
 export type WorkflowRecoverySurface='inspection'|'cleanup'|'applicant'|'staff';
-export type WorkflowRecoveryRouteKind=StaffOperation|ApplicantOperation|'recoveryApprove'|'recoveryInspect'|'removalApprove'|'removalExecute'|'recoveryJobs'|'recoveryRenew'|'removalRenew'|'recoveryRecheckApprove'|'recoveryRecheck'|'removalSettle'|'retireClosed'|'closedReservationPage'|'retireUnspent'|'admissionReadiness'|'admissionConfigure'|'ownerVersions'|'ownerDestinations'|'ownerIncomingRoutes'|'ownerPublish'|'ownerAcceptRoute'|'ownerVersionDetail'|'ownerRouteTargets'|'ownerAllIncomingRoutes';
+export type WorkflowRecoveryRouteKind=ConversationOperation|AssignmentOperation|StaffOperation|ApplicantOperation|'recoveryApprove'|'recoveryInspect'|'removalApprove'|'removalExecute'|'recoveryJobs'|'recoveryRenew'|'removalRenew'|'recoveryRecheckApprove'|'recoveryRecheck'|'removalSettle'|'retireClosed'|'closedReservationPage'|'retireUnspent'|'admissionReadiness'|'admissionConfigure'|'ownerVersions'|'ownerDestinations'|'ownerIncomingRoutes'|'ownerPublish'|'ownerAcceptRoute'|'ownerVersionDetail'|'ownerRouteTargets'|'ownerAllIncomingRoutes';
 const prefix='/api/v1/workflow-attachment-recovery';
 const uuid='([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})';
 const patterns=[
@@ -21,7 +22,9 @@ const patterns=[
  ['cleanup','removalApprove',new RegExp('^'+prefix+'/jobs/'+uuid+'/removal-approve$')],
  ['cleanup','removalExecute',new RegExp('^'+prefix+'/jobs/'+uuid+'/remove$')]
 ] as const;
-const applicantPaths:Readonly<Record<string,ApplicantOperation>>=Object.freeze({
+const applicantPaths:Readonly<Record<string,ApplicantOperation|ConversationOperation>>=Object.freeze({
+ '/api/v1/workflow-applicant/chat/page':'applicantChatPage',
+ '/api/v1/workflow-applicant/chat/send':'applicantChatSend',
  '/api/v1/workflow-applicant/admission':'applicantAdmission',
  '/api/v1/workflow-applicant/start':'applicantStart',
  '/api/v1/workflow-applicant/draft/save':'applicantSave',
@@ -33,7 +36,9 @@ const applicantPaths:Readonly<Record<string,ApplicantOperation>>=Object.freeze({
  '/api/v1/workflow-applicant/units/detail':'applicantUnitDetail',
  '/api/v1/workflow-applicant/guide':'applicantGuide',
 });
-const staffPaths:Readonly<Record<string,StaffOperation>>=Object.freeze({
+const staffPaths:Readonly<Record<string,StaffOperation|ConversationOperation>>=Object.freeze({
+ '/api/v1/workflow-staff/chat/page':'staffChatPage',
+ '/api/v1/workflow-staff/chat/send':'staffChatSend',
  '/api/v1/workflow-staff/visits/page':'staffVisits',
  '/api/v1/workflow-staff/steps/page':'staffSteps',
  '/api/v1/workflow-staff/units/page':'staffUnits',
@@ -53,6 +58,9 @@ export function workflowRecoveryRoute(path:string,surface:WorkflowRecoverySurfac
   if(!Object.hasOwn(applicantPaths,path))return undefined;
   return Object.freeze({kind:applicantPaths[path],method:'POST' as const,jobId:null});
  }
+ if(surface==='inspection'&&path===prefix+'/owner/assignments/roster')return Object.freeze({kind:'ownerAssignmentRoster' as const,method:'POST' as const,jobId:null});
+ if(surface==='inspection'&&path===prefix+'/owner/assignments/detail')return Object.freeze({kind:'ownerAssignmentDetail' as const,method:'POST' as const,jobId:null});
+ if(surface==='inspection'&&path===prefix+'/owner/assignments/set')return Object.freeze({kind:'ownerAssignmentSet' as const,method:'POST' as const,jobId:null});
  if(surface==='inspection'&&path===prefix+'/owner/versions/detail')return Object.freeze({kind:'ownerVersionDetail' as const,method:'POST' as const,jobId:null});
  if(surface==='inspection'&&path===prefix+'/owner/routes/targets')return Object.freeze({kind:'ownerRouteTargets' as const,method:'POST' as const,jobId:null});
  if(surface==='inspection'&&path===prefix+'/owner/routes/incoming-page')return Object.freeze({kind:'ownerAllIncomingRoutes' as const,method:'POST' as const,jobId:null});
@@ -84,13 +92,20 @@ export function planWorkflowRecoveryRequest(request:Request,surface:WorkflowReco
  const raw=h.get('content-length');
  if(raw!==null&&!/^[1-9][0-9]{0,9}$/.test(raw)||!request.body)return bad();
  const length=raw===null?null:Number(raw);
- const max=route.kind==='ownerPublish'?OWNER_PUBLICATION_BYTES:applicantWrite(route.kind)?APPLICANT_WRITE_BYTES:staffWrite(route.kind)?STAFF_WRITE_BYTES:1024;
+ const max=route.kind==='ownerPublish'?OWNER_PUBLICATION_BYTES:applicantWrite(route.kind)?APPLICANT_WRITE_BYTES:staffWrite(route.kind)?STAFF_WRITE_BYTES:conversationWrite(route.kind)?CONVERSATION_WRITE_BYTES:assignmentWrite(route.kind)?ASSIGNMENT_WRITE_BYTES:1024;
  if(length!==null&&length>max)throw new ApiError(413,'REQUEST_TOO_LARGE');
  const headers=new Headers();
  for(const key of [...WORKFLOW_RECOVERY_HEADERS,'origin']){const v=h.get(key);if(v!==null)headers.set(key,v);}
  return {route,body:{kind:'json' as const,length,max:length??max,headers}};
 }
 const operations:Record<WorkflowRecoveryRouteKind,readonly string[]>={
+ applicantChatPage:['workflow.applicantChatPage'],
+ applicantChatSend:['workflow.applicantChatSend'],
+ staffChatPage:['workflow.staffChatPage'],
+ staffChatSend:['workflow.staffChatSend'],
+ ownerAssignmentRoster:['workflow.ownerAssignmentRoster'],
+ ownerAssignmentDetail:['workflow.ownerAssignmentDetail'],
+ ownerAssignmentSet:['workflow.ownerAssignmentSet'],
  staffVisits:['workflow.staffVisits'],
  staffSteps:['workflow.staffSteps'],
  staffUnits:['workflow.staffUnits'],
