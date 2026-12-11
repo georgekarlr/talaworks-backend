@@ -17,6 +17,10 @@ function legacyPath(path:string){
  return path==='/api/v1/billing'||path==='/api/v1/billing/custom-quote';
 }
 
+export function ownsCanonicalBillingPath(path:string){
+ return billingNamespace(path)&&!legacyPath(path);
+}
+
 function unavailable(request:Request,provider:boolean){
  const headers=new Headers({'cache-control':'no-store','x-content-type-options':'nosniff'});
  if(!provider&&request.headers.get('origin')===frontend){
@@ -34,7 +38,7 @@ export function createBillingCanonicalBoundary(env:Bindings,ports:Ports|undefine
   Object.freeze({user:ports.user,provider:ports.provider}):undefined;
  return async(request:Request,base:Dispatch):Promise<Response>=>{
   const url=new URL(request.url),path=url.pathname;
-  if(!billingNamespace(path)||legacyPath(path))return base(request);
+  if(!ownsCanonicalBillingPath(path))return base(request);
   const route=billingRoute(path),provider=path==='/api/v1/webhooks/paymongo'||path.startsWith('/api/v1/webhooks/paymongo/');
   if(!route||!selected||url.origin!==API_ORIGIN)return unavailable(request,provider);
   // The selected edge owns method, CORS, signature, origin, query, body,
