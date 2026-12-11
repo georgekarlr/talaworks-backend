@@ -8,6 +8,7 @@ import {storageId} from '../storage/user-storage-repository-scope.ts';
 import {MAX_STAGED_BYTES} from '../storage/staged-object-verifier.ts';
 import {storageRoute,hostedStorageAdmission} from './storage-routes.ts';
 import {workflowAttachmentRoute,workflowOutboundResponseLimit} from './workflow-storage-route.ts';
+import {workflowRecoveryRoute,workflowRecoveryOutboundLimit,type WorkflowRecoverySurface} from './workflow-recovery-route.ts';
 import {collectStorageResponse,MAX_STORAGE_JSON_RESPONSE} from './storage-response.ts';
 import {storageOutboundResponseLimit,type StorageOutboundLane} from './user-storage-outbound-policy.ts';
 // Application work bounds inherited from the historical source. They are
@@ -47,8 +48,9 @@ export type LedgerRequestContext=Readonly<{
  transport:(lane:StorageOutboundLane,http:typeof fetch)=>typeof fetch;
  verify:()=>Promise<VerifiedActor>;
 }>;
-export function createLedgerRequestAdmission(project:string,apiOrigin:string,options?:Readonly<{workflowCandidate?:boolean}>){
- const workflowCandidate=options?.workflowCandidate===true;
+export function createLedgerRequestAdmission(project:string,apiOrigin:string,options?:Readonly<{workflowCandidate?:boolean;recoverySurface?:WorkflowRecoverySurface}>){
+ const workflowCandidate=options?.workflowCandidate===true,recoverySurface=options?.recoverySurface;
+ if(recoverySurface!==undefined&&(workflowCandidate||!['inspection','cleanup'].includes(recoverySurface)))return fail();
  if(!/^https:\/\/[a-z0-9]+\.supabase\.co$/.test(project)||!apiOrigin.startsWith('https://')||new URL(apiOrigin).origin!==apiOrigin)return fail();
  let inFlight=0,heavy=0;
  const actors=new Set<string>();
@@ -57,8 +59,10 @@ export function createLedgerRequestAdmission(project:string,apiOrigin:string,opt
    const u=new URL(request.url),route=Object.freeze({path:u.pathname,method:request.method});
    const candidate=workflowCandidate?workflowAttachmentRoute(route.path):undefined;
    const workflow=candidate?.method===route.method?candidate:undefined;
-   const definition=workflow?{query:'none',admission:route.method==='GET'?'read':'write'} as const:storageRoute(route.path);
-   const kind=workflow?definition?.admission:hostedStorageAdmission(route.path,route.method),authorization=request.headers.get('authorization');
+   const recovery=recoverySurface?workflowRecoveryRoute(route.path,recoverySurface):undefined;
+   if(recoverySurface&&(!recovery||recovery.method!==route.method))return fail();
+   const definition=recovery?{query:'none',admission:'write'} as const:workflow?{query:'none',admission:route.method==='GET'?'read':'write'} as const:storageRoute(route.path);
+   const kind=recovery?'write':workflow?definition?.admission:hostedStorageAdmission(route.path,route.method),authorization=request.headers.get('authorization');
    if(u.origin!==apiOrigin||u.username||u.password||u.hash||!definition||!kind||
     (definition.query==='none'&&u.search)||request.signal.aborted||!storageId(pinned?.principalId)||!storageId(pinned?.sessionId)||
     !authorization||authorization.length>8200||!bearer.test(authorization)||typeof verify!=='function'||typeof work!=='function')return fail();
@@ -84,7 +88,7 @@ export function createLedgerRequestAdmission(project:string,apiOrigin:string,opt
       live();
       if(pending||++calls>STORAGE_REQUEST_BOUNDS.outbound)return fail();
       pending=true;entered=true;
-      const max=workflow?workflowOutboundResponseLimit(project,lane,input,init,workflow.kind):storageOutboundResponseLimit(project,route,lane,input,init);
+      const max=recovery?workflowRecoveryOutboundLimit(project,recovery.kind,lane,input,init):workflow?workflowOutboundResponseLimit(project,lane,input,init,workflow.kind):storageOutboundResponseLimit(project,route,lane,input,init);
       if(lane!=='provider'&&new Headers(init?.headers).get('authorization')!==authorization)return fail();
       const operationSignal=AbortSignal.any([signal,...(init?.signal?[init.signal]:[])]);
       response=await withinStorageDeadline(operationSignal,()=>http(input,{...init,signal:operationSignal,redirect:'manual',cache:'no-store'}),cancel);
@@ -111,7 +115,7 @@ export function createLedgerRequestAdmission(project:string,apiOrigin:string,opt
     live();if(pending)return fail();
     // Stop further transport use before consuming the application response.
     open=false;
-    const max=route.path.endsWith('/download')&&result.status===200?MAX_STAGED_BYTES:MAX_STORAGE_JSON_RESPONSE;
+    const max=recovery?4096:route.path.endsWith('/download')&&result.status===200?MAX_STAGED_BYTES:MAX_STORAGE_JSON_RESPONSE;
     const output=await buffered(result,max,signal);
     if(failed||pending||signal.aborted)return fail();
     return output;

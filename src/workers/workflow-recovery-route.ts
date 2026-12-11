@@ -1,0 +1,67 @@
+// Separate unmounted operator surfaces. No overlap with ordinary storage.
+import {ApiError} from '../http/gateway.ts';
+import {WORKFLOW_PRIVATE_RPC} from '../storage/workflow-attachment-private-transport.ts';
+import type {StorageOutboundLane} from './user-storage-outbound-policy.ts';
+const fail=():never=>{throw new ApiError(503,'SERVICE_UNAVAILABLE');};
+const bad=():never=>{throw new ApiError(400,'INVALID_REQUEST');};
+export type WorkflowRecoverySurface='inspection'|'cleanup';
+export type WorkflowRecoveryRouteKind='recoveryApprove'|'recoveryInspect'|'removalApprove'|'removalExecute';
+const prefix='/api/v1/workflow-attachment-recovery';
+const uuid='([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})';
+const patterns=[
+ ['inspection','recoveryInspect',new RegExp('^'+prefix+'/jobs/'+uuid+'/inspect$')],
+ ['cleanup','removalApprove',new RegExp('^'+prefix+'/jobs/'+uuid+'/removal-approve$')],
+ ['cleanup','removalExecute',new RegExp('^'+prefix+'/jobs/'+uuid+'/remove$')]
+] as const;
+export function workflowRecoveryRoute(path:string,surface:WorkflowRecoverySurface){
+ if(surface==='inspection'&&path===prefix+'/approve')return Object.freeze({kind:'recoveryApprove' as const,method:'POST' as const,jobId:null});
+ for(const [allowed,kind,p] of patterns){
+  if(allowed!==surface)continue;
+  const m=p.exec(path);if(m)return Object.freeze({kind,method:'POST' as const,jobId:m[1]});
+ }
+ return undefined;
+}
+export const WORKFLOW_RECOVERY_HEADERS=Object.freeze(['authorization','content-type','x-talaworks-contract']);
+export function planWorkflowRecoveryRequest(request:Request,surface:WorkflowRecoverySurface){
+ const u=new URL(request.url),h=request.headers,route=workflowRecoveryRoute(u.pathname,surface);
+ if(!route||request.method!==route.method||u.search||h.has('expect')||h.has('content-encoding')||h.has('transfer-encoding'))return bad();
+ // All commands require explicit confirmation. No provider IDs, digests,
+ // assertion IDs, destination selection or raw evidence from the browser.
+ if(h.get('content-type')!=='application/json')throw new ApiError(415,'JSON_REQUIRED');
+ const raw=h.get('content-length');
+ if(raw!==null&&!/^[1-9][0-9]{0,9}$/.test(raw)||!request.body)return bad();
+ const length=raw===null?null:Number(raw);
+ if(length!==null&&length>1024)throw new ApiError(413,'REQUEST_TOO_LARGE');
+ const headers=new Headers();
+ for(const key of [...WORKFLOW_RECOVERY_HEADERS,'origin']){const v=h.get(key);if(v!==null)headers.set(key,v);}
+ return {route,body:{kind:'json' as const,length,max:length??1024,headers}};
+}
+const operations:Record<WorkflowRecoveryRouteKind,readonly string[]>={
+ recoveryApprove:['workflow.recoveryApprove'],recoveryInspect:['workflow.recoveryOpen','workflow.recoveryObserve'],
+ removalApprove:['workflow.removalApprove'],removalExecute:['workflow.removalTarget','workflow.removalSpend','workflow.removalTerminal']
+};
+const opaque=/^[A-Za-z0-9._-]{1,512}$/;
+export function workflowRecoveryOutboundLimit(project:string,kind:WorkflowRecoveryRouteKind,lane:StorageOutboundLane,input:unknown,init:RequestInit|undefined){
+ if(typeof input!=='string'||!init||init.cache!=='no-store'||!['manual','error'].includes(init.redirect??''))return fail();
+ const u=new URL(input),method=init.method??'GET',p=u.pathname.split('/');
+ if(u.protocol!=='https:'||u.username||u.password||u.port||u.hash||method==='GET'&&init.body!=null)return fail();
+ if(lane==='user-storage'){
+  if(u.origin!==project||u.pathname!=='/rest/v1/rpc/'+WORKFLOW_PRIVATE_RPC||u.search||method!=='POST'||typeof init.body!=='string'||new TextEncoder().encode(init.body).byteLength>65536)return fail();
+  const v=JSON.parse(init.body);
+  if(!v||Object.keys(v).sort().join(',')!=='p_envelope,p_operation,p_signature'||!operations[kind].includes(v.p_operation)||
+   typeof v.p_envelope!=='string'||new TextEncoder().encode(v.p_envelope).byteLength>16384||typeof v.p_signature!=='string'||!/^[a-f0-9]{64}$/.test(v.p_signature))return fail();
+  return 65536;
+ }
+ if(lane!=='provider'||(kind!=='recoveryInspect'&&kind!=='removalExecute'))return fail();
+ if(method==='GET'&&u.hostname==='api.backblazeb2.com'&&u.pathname==='/b2api/v4/b2_authorize_account'&&!u.search)return 65536;
+ if(kind==='recoveryInspect'&&method==='GET'&&/^f[0-9]+\.backblazeb2\.com$/.test(u.hostname)&&u.pathname==='/b2api/v4/b2_download_file_by_id'&&
+  [...u.searchParams.keys()].join(',')==='fileId'&&opaque.test(u.searchParams.get('fileId')??''))return 10485760;
+ if(method!=='POST'||!/^api[0-9]+\.backblazeb2\.com$/.test(u.hostname)||u.search||p.length!==4||p[1]!=='b2api'||p[2]!=='v4'||
+  typeof init.body!=='string'||new TextEncoder().encode(init.body).byteLength>4096)return fail();
+ const allowed=['b2_list_buckets','b2_list_file_versions','b2_list_unfinished_large_files',
+  ...(kind==='recoveryInspect'?['b2_list_parts','b2_get_file_info']:['b2_delete_file_version'])];
+ if(!allowed.includes(p[3]))return fail();
+ // Object-specific argument checks and one mutation are enforced by
+ // the private inner adapter. This is only the outer endpoint inventory.
+ return 65536;
+}

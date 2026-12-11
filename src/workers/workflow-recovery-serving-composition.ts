@@ -1,0 +1,126 @@
+// Unmounted operator-only serving candidates. Instantiate inspection and
+// cleanup separately; the ordinary D2/D3 factory does not import these.
+import {ApiError} from '../http/gateway.ts';
+import type {VerifiedActor} from '../storage/transfer-repository.ts';
+import type {ByosTransferConfig,RuntimeDestination} from '../storage/destination-manifest.ts';
+import type {parseWorkflowRemovalTarget} from '../storage/workflow-attachment-terminal-removal.ts';
+import {storageId} from '../storage/user-storage-repository-scope.ts';
+import {createWorkflowProofSigner} from '../storage/workflow-attachment-signed-contract.ts';
+import {createWorkflowPrivateTransport} from '../storage/workflow-attachment-private-transport.ts';
+import {createWorkflowRecoveryInspection} from '../storage/workflow-attachment-recovery-inspection.ts';
+import {createWorkflowSignedRemovalRuntime} from '../storage/workflow-attachment-signed-removal-runtime.ts';
+import {parseWorkflowRecoveryCommand} from '../storage/workflow-attachment-recovery-contract.ts';
+import {createLedgerRequestAdmission,withinStorageDeadline,type LedgerRequestContext} from './ledger-request-admission.ts';
+import {normalizeStorageRequest} from './storage-request.ts';
+import {workflowRecoveryRoute,planWorkflowRecoveryRequest,WORKFLOW_RECOVERY_HEADERS,type WorkflowRecoverySurface} from './workflow-recovery-route.ts';
+type ProofSecrets=Readonly<{publishableKey:string;proofKey:Uint8Array}>;
+type InspectionSecrets=Readonly<ProofSecrets&{intentKey:Uint8Array;managed:readonly ByosTransferConfig[];byos:readonly ByosTransferConfig[]}>;
+type CleanupSecrets=Readonly<ProofSecrets&{intentKey:Uint8Array;cleanupCatalog:readonly Readonly<{mode:RuntimeDestination['mode'];config:unknown}>[]}>;
+type Common=Readonly<{project:string;apiOrigin:string;frontendOrigin:string;candidateReviewed?:boolean;
+ limit:(request:Request,signal:AbortSignal)=>Promise<boolean>;verify:(token:string,signal:AbortSignal)=>Promise<VerifiedActor>;
+ // This provider supplies signing material only, not storage keys.
+ proofSecrets:(context:LedgerRequestContext)=>ProofSecrets;http:typeof fetch}>;
+export type WorkflowInspectionServingConfig=Common&Readonly<{
+ inspectionSecrets:(context:LedgerRequestContext)=>Omit<InspectionSecrets,keyof ProofSecrets>;
+}>;
+export type WorkflowCleanupServingConfig=Common&Readonly<{
+ cleanupSecrets:(context:LedgerRequestContext)=>Omit<CleanupSecrets,keyof ProofSecrets>;
+ assertQuiescent:(target:ReturnType<typeof parseWorkflowRemovalTarget>,signal:AbortSignal)=>Promise<boolean>;
+}>;
+const fail=():never=>{throw new ApiError(503,'SERVICE_UNAVAILABLE');};
+const bearer=/^Bearer [A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
+function confirmation(raw:unknown){
+ if(!raw||typeof raw!=='object'||Array.isArray(raw)||Object.keys(raw).join(',')!=='confirm'||(raw as Record<string,unknown>).confirm!==true)throw new ApiError(400,'INVALID_REQUEST');
+}
+function approval(raw:unknown,jobId?:string){
+ if(!raw||typeof raw!=='object'||Array.isArray(raw)||Object.keys(raw).sort().join(',')!=='jobId,status')return fail();
+ const v=raw as Record<string,unknown>;
+ if(!storageId(v.jobId)||jobId!==undefined&&v.jobId!==jobId||v.status!==(jobId===undefined?'approved-held':'removal-approved-held'))return fail();
+ return {jobId:v.jobId,status:v.status};
+}
+type Action=(kind:NonNullable<ReturnType<typeof workflowRecoveryRoute>>['kind'],jobId:string|null,raw:unknown,context:LedgerRequestContext,sign:ReturnType<typeof createWorkflowProofSigner>,transport:ReturnType<typeof createWorkflowPrivateTransport>)=>Promise<unknown>;
+function serving(config:Common,surface:WorkflowRecoverySurface,action:Action){
+ const {project,apiOrigin,frontendOrigin,limit,verify,http,proofSecrets}=config;
+ const reviewed=config.candidateReviewed===true;
+ if(!frontendOrigin.startsWith('https://')||new URL(frontendOrigin).origin!==frontendOrigin||
+ typeof limit!=='function'||typeof verify!=='function'||typeof http!=='function'||typeof proofSecrets!=='function')return fail();
+ const admission=createLedgerRequestAdmission(project,apiOrigin,{recoverySurface:surface});
+ let entering=0;
+ return async(request:Request):Promise<Response>=>{
+  const headers=new Headers({'cache-control':'private, no-store','x-content-type-options':'nosniff','content-security-policy':"default-src 'none'"});
+  const error=(status:number,code:string)=>Response.json({error:code},{status,headers});
+  let entered=false;
+  try{
+   const u=new URL(request.url),origin=request.headers.get('origin'),route=workflowRecoveryRoute(u.pathname,surface);
+   if(origin===frontendOrigin){headers.set('access-control-allow-origin',frontendOrigin);headers.set('vary','Origin');}
+   if(!reviewed||u.origin!==apiOrigin||u.username||u.password||u.search||u.hash||!route)return error(503,'SERVICE_UNAVAILABLE');
+   if(origin!==null&&origin!==frontendOrigin)return error(403,'ACCESS_DENIED');
+   if(request.method==='OPTIONS'){
+    if(origin!==frontendOrigin||request.headers.get('access-control-request-method')!=='POST')return error(403,'ACCESS_DENIED');
+    const wanted=(request.headers.get('access-control-request-headers')??'').split(',').map(x=>x.trim().toLowerCase()).filter(Boolean);
+    if(wanted.some(x=>!WORKFLOW_RECOVERY_HEADERS.includes(x)))return error(403,'ACCESS_DENIED');
+    headers.set('access-control-allow-methods','POST');headers.set('access-control-allow-headers',WORKFLOW_RECOVERY_HEADERS.join(', '));
+    headers.set('vary','Origin, Access-Control-Request-Method, Access-Control-Request-Headers');
+    return new Response(null,{status:204,headers});
+   }
+   if(request.method!=='POST')return error(405,'METHOD_NOT_ALLOWED');
+   const plan=planWorkflowRecoveryRequest(request,surface),authorization=request.headers.get('authorization');
+   if(!authorization||authorization.length>8200||!bearer.test(authorization))return error(401,'SIGN_IN_REQUIRED');
+   if(entering>=8)return error(429,'TRY_AGAIN_LATER');entering++;entered=true;
+   const initial=AbortSignal.any([request.signal,AbortSignal.timeout(10000)]);
+   if(await withinStorageDeadline(initial,()=>limit(request,initial))!==true)return error(429,'RATE_LIMITED');
+   const actor=await withinStorageDeadline(initial,()=>verify(authorization.slice(7),initial));
+   if(!storageId(actor?.principalId)||!storageId(actor?.sessionId))return error(403,'ACCESS_DENIED');
+   const result=await admission.run(request,actor,verify,async context=>{
+    const normalized=await normalizeStorageRequest(request,plan.body,undefined,context.signal);
+    let raw:unknown;try{raw=await normalized.json();}catch{throw new ApiError(400,'INVALID_REQUEST');}
+    if(route.kind!=='recoveryApprove')confirmation(raw);
+    const proof=proofSecrets(context),sign=createWorkflowProofSigner(proof.proofKey);
+    const transport=createWorkflowPrivateTransport({project,publishableKey:proof.publishableKey,authorization,actor:context.actor,signal:context.signal,http:context.transport('user-storage',http)});
+    const value=await action(route.kind,route.jobId,raw,context,sign,transport);
+    return Response.json(value);
+   });
+   if(result.status!==200||result.headers.get('content-type')?.split(';')[0].trim()!=='application/json'){void result.body?.cancel().catch(()=>{});return fail();}
+   headers.set('content-type','application/json');
+   return new Response(result.body,{status:200,headers});
+  }catch(e){
+   if(e instanceof ApiError&&[400,401,403,405,413,415,429].includes(e.status))return error(e.status,e.code);
+   return error(503,'SERVICE_UNAVAILABLE');
+  }finally{if(entered)entering--;}
+ };
+}
+export function createWorkflowInspectionServingCandidate(c:WorkflowInspectionServingConfig){
+ if(typeof c.inspectionSecrets!=='function')return fail();
+ return serving(c,'inspection',async(kind,jobId,raw,context,sign,transport)=>{
+  if(kind==='recoveryApprove'){
+   let q;try{q=parseWorkflowRecoveryCommand('recoveryApprove',raw);}catch{throw new ApiError(400,'INVALID_REQUEST');}
+   const proof=await sign('recoveryApprove',context.actor,{p_request:q});
+   return approval(await transport(proof,context.signal));
+  }
+  if(kind!=='recoveryInspect'||!storageId(jobId))return fail();
+  const s=c.inspectionSecrets(context);
+  const runtime=createWorkflowRecoveryInspection({actor:context.actor,verify:context.verify,signal:context.signal,sign,transport,
+   managed:s.managed,byos:s.byos,intentKey:s.intentKey,providerHttp:context.transport('provider',c.http)});
+  const v=await runtime.inspect(jobId);
+  if(v.status!=='observed-held')return fail();
+  return {status:v.status};
+ });
+}
+export function createWorkflowCleanupServingCandidate(c:WorkflowCleanupServingConfig){
+ if(typeof c.cleanupSecrets!=='function'||typeof c.assertQuiescent!=='function')return fail();
+ return serving(c,'cleanup',async(kind,jobId,_raw,context,sign,transport)=>{
+  if(!storageId(jobId))return fail();
+  if(kind==='removalApprove'){
+   const proof=await sign('removalApprove',context.actor,{p_request:{jobId,confirm:true}});
+   return approval(await transport(proof,context.signal),jobId);
+  }
+  if(kind!=='removalExecute')return fail();
+  const s=c.cleanupSecrets(context);
+  const runtime=createWorkflowSignedRemovalRuntime({actor:context.actor,verify:context.verify,signal:context.signal,sign,transport,
+   cleanupCatalog:s.cleanupCatalog,intentKey:s.intentKey,providerHttp:context.transport('provider',c.http),
+   assertQuiescent:(target,signal)=>withinStorageDeadline(signal,()=>c.assertQuiescent(target,signal))});
+  const v=await runtime.remove(jobId);
+  if(v.status!=='removed')return fail();
+  return {status:v.status};
+ });
+}
