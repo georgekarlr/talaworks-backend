@@ -37,10 +37,10 @@ export function planWorkflowTransfer(request:Request){
 }
 const opaque=/^[A-Za-z0-9._-]{1,512}$/;
 const endpointPatterns=[
- ['reserve','POST','/attachment-reservations'],['receipt','GET','/attachment-reservations/'+uuid+'/receipt'],
+ ['reserve','POST','/attachment-reservations'],['cancel','POST','/attachment-reservations/'+uuid+'/cancel'],['reservationPage','GET','/reservation-pages'],['receipt','GET','/attachment-reservations/'+uuid+'/receipt'],
  ['page','GET','/attachments'],['download','GET','/attachments/'+uuid+'/download']
 ] as const;
-export type WorkflowRouteKind='transfer'|'reserve'|'receipt'|'page'|'download';
+export type WorkflowRouteKind='transfer'|'reserve'|'receipt'|'page'|'download'|'cancel'|'reservationPage';
 export function workflowAttachmentRoute(path:string){
  const transfer=workflowTransferRoute(path);
  if(transfer)return {kind:'transfer' as const,method:'POST',scope:transfer.scope,id:transfer.reservationId};
@@ -56,8 +56,20 @@ export function planWorkflowEndpoint(request:Request){
  if(!route||route.kind==='transfer'||u.search||request.method!==route.method||h.has('expect')||h.has('content-encoding')||h.has('transfer-encoding'))return bad();
  const submissionRevision=revision(h,'x-talaworks-submission-revision');
  const headers=new Headers();for(const k of [...WORKFLOW_ENDPOINT_HEADERS,'origin']){const v=h.get(k);if(v!==null)headers.set(k,v);}
- if(route.kind==='reserve'||route.kind==='receipt'){
+ if(route.kind==='reserve'||route.kind==='receipt'||route.kind==='cancel'||route.kind==='reservationPage'){
   const scope={...route.scope,visitRevision:revision(h,'x-talaworks-visit-revision'),stepRevision:revision(h,'x-talaworks-step-revision'),submissionRevision};
+  if(route.kind==='reservationPage'){
+   if(request.body||h.has('content-type')||!['0',null].includes(h.get('content-length')))return bad();
+   const limit=revision(h,'x-talaworks-page-limit'),after=h.get('x-talaworks-page-after');
+   if(limit>50||after!==null&&!new RegExp('^'+uuid+'$').test(after))return bad();
+   return {kind:'reservationPage' as const,scope,limit,after};
+  }
+  if(route.kind==='cancel'){
+   const raw=h.get('content-length');if(raw===null||!/^[1-9][0-9]{0,9}$/.test(raw)||!request.body)return bad();
+   const length=Number(raw);if(length>128)throw new ApiError(413,'REQUEST_TOO_LARGE');
+   if(h.get('content-type')!=='application/json')throw new ApiError(415,'JSON_REQUIRED');
+   return {kind:'cancel' as const,scope,id:route.id!,body:{kind:'json' as const,length,max:length,headers}};
+  }
   if(route.kind==='reserve'){
    const raw=h.get('content-length');if(raw===null||!/^[1-9][0-9]{0,9}$/.test(raw)||!request.body)return bad();
    const length=Number(raw);if(length>4096)throw new ApiError(413,'REQUEST_TOO_LARGE');
@@ -78,7 +90,7 @@ export function planWorkflowEndpoint(request:Request){
  }
  return {kind:'download' as const,scope,id:route.id!};
 }
-const operationByRoute:Record<WorkflowRouteKind,readonly string[]>={transfer:['resolveDestination','claim','spend','observe','storedTarget','publish'],reserve:['reserve'],receipt:['receiptLookup'],page:['page'],download:['downloadTarget']};
+const operationByRoute:Record<WorkflowRouteKind,readonly string[]>={transfer:['resolveDestination','claim','spend','observe','storedTarget','publish'],reserve:['reserve'],cancel:['cancel'],reservationPage:['reservationPage'],receipt:['receiptLookup'],page:['page'],download:['downloadTarget']};
 export function workflowOutboundResponseLimit(project:string,lane:StorageOutboundLane,input:unknown,init:RequestInit|undefined,kind:WorkflowRouteKind='transfer'){
  if(typeof input!=='string'||!init||init.cache!=='no-store'||!['manual','error'].includes(init.redirect??''))return fail();
  const u=new URL(input),method=init.method??'GET',p=u.pathname.split('/');

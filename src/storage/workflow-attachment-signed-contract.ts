@@ -2,10 +2,12 @@
 // D2 RPC allowlist change, credential acquisition, or live transport.
 import {storageId} from './user-storage-repository-scope.ts';
 import {isAttachmentMime} from './attachment-formats.ts';
-import {parseWorkflowTransferRequest,parseWorkflowReservationInput} from './workflow-attachment-contract.ts';
+import {parseWorkflowTransferRequest,parseWorkflowReservationInput,parseWorkflowAttachmentScope} from './workflow-attachment-contract.ts';
 import {parseWorkflowAttachmentReadScope} from './workflow-attachment-read-contract.ts';
 import {WORKFLOW_SINGLE_LIMIT} from './workflow-attachment-transaction-contract.ts';
 export const WORKFLOW_SIGNED_FIELDS={
+ cancel:['p_request'],
+ reservationPage:['p_after','p_limit','p_request'],
   reserve: ["p_request"],
   page: ["p_after","p_limit","p_request"],
   downloadTarget: ["p_attachment","p_request"],
@@ -67,18 +69,19 @@ export type WorkflowSignedOperation=keyof typeof WORKFLOW_SIGNED_FIELDS;
 const fail=():never=>{throw Error('WORKFLOW_PROOF_UNAVAILABLE');};
 const hash=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 const generation=(v:unknown):v is string=>typeof v==='string'&&/^[A-Za-z0-9._-]{1,512}$/.test(v);
+import {parseWorkflowCancellationInput} from './workflow-attachment-cancellation-contract.ts';
 export function workflowSignedPayload(op:WorkflowSignedOperation,raw:unknown){
  if(!Object.hasOwn(WORKFLOW_SIGNED_FIELDS,op)||!raw||typeof raw!=='object'||Array.isArray(raw))return fail();
  const p=raw as Record<string,unknown>;
  const keys=WORKFLOW_SIGNED_FIELDS[op] as readonly string[];
  if(Object.keys(p).sort().join(',')!==keys.join(','))return fail();
- if(!['resolveDestination','reserve','page','downloadTarget','receiptLookup'].includes(op)&&(!storageId(p.p_destination)||(p.p_mode!=='byos'&&p.p_mode!=='talaworks_managed')||!hash(p.p_fingerprint)))return fail();
- const request=op==='reserve'?parseWorkflowReservationInput(p.p_request):op==='page'||op==='downloadTarget'?parseWorkflowAttachmentReadScope(p.p_request):parseWorkflowTransferRequest(p.p_request);
+ if(!['resolveDestination','reserve','page','downloadTarget','receiptLookup','cancel','reservationPage'].includes(op)&&(!storageId(p.p_destination)||(p.p_mode!=='byos'&&p.p_mode!=='talaworks_managed')||!hash(p.p_fingerprint)))return fail();
+ const request=op==='cancel'?parseWorkflowCancellationInput(p.p_request):op==='reservationPage'?parseWorkflowAttachmentScope(p.p_request):op==='reserve'?parseWorkflowReservationInput(p.p_request):op==='page'||op==='downloadTarget'?parseWorkflowAttachmentReadScope(p.p_request):parseWorkflowTransferRequest(p.p_request);
  if(op==='reserve'){
   const q=parseWorkflowReservationInput(request);
   if(q.bytes>WORKFLOW_SINGLE_LIMIT||q.scope.visitRevision>2147483644||q.scope.submissionRevision>2147483644)return fail();
  }
- if(op==='page'&&(!(p.p_after===null||storageId(p.p_after))||typeof p.p_limit!=='number'||!Number.isSafeInteger(p.p_limit)||p.p_limit<1||p.p_limit>50))return fail();
+ if((op==='page'||op==='reservationPage')&&(!(p.p_after===null||storageId(p.p_after))||typeof p.p_limit!=='number'||!Number.isSafeInteger(p.p_limit)||p.p_limit<1||p.p_limit>50))return fail();
  if(op==='downloadTarget'&&!storageId(p.p_attachment))return fail();
  for(const k of keys){
   const v=p[k];

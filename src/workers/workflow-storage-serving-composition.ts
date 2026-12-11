@@ -64,6 +64,13 @@ export function createWorkflowStorageServingComposition(config:Config,admission:
      if(plan.kind==='download')return endpoints.download(plan.scope,plan.id);
      if(plan.kind==='page')return Response.json(await endpoints.page(plan.scope,plan.after,plan.limit));
      if(plan.kind==='receipt')return Response.json(await endpoints.receipt(plan.request));
+     if(plan.kind==='reservationPage')return Response.json(await endpoints.reservationPage(plan.scope,plan.after,plan.limit));
+     if(plan.kind==='cancel'){
+      const normalized=await normalizeStorageRequest(request,plan.body,undefined,context.signal);
+      const data=await normalized.json();
+      if(!data||typeof data!=='object'||Array.isArray(data)||Object.keys(data).join(',')!=='confirm'||data.confirm!==true)throw new ApiError(400,'INVALID_REQUEST');
+      return Response.json(await endpoints.cancel({scope:plan.scope,reservationId:plan.id,confirm:true}));
+     }
      const normalized=await normalizeStorageRequest(request,plan.body,undefined,context.signal);
      const data=await normalized.json();
      if(!data||typeof data!=='object'||Array.isArray(data)||Object.keys(data).sort().join(',')!=='bytes,mime,requestKey,sha256')throw new ApiError(400,'INVALID_REQUEST');
