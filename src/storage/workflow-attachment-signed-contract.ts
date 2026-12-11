@@ -5,6 +5,7 @@ import {isAttachmentMime} from './attachment-formats.ts';
 import {parseWorkflowTransferRequest} from './workflow-attachment-contract.ts';
 import {WORKFLOW_SINGLE_LIMIT} from './workflow-attachment-transaction-contract.ts';
 export const WORKFLOW_SIGNED_FIELDS={
+  "resolveDestination": ["p_request"],
   "claim": [
     "p_destination",
     "p_fingerprint",
@@ -65,8 +66,8 @@ export function workflowSignedPayload(op:WorkflowSignedOperation,raw:unknown){
  if(!Object.hasOwn(WORKFLOW_SIGNED_FIELDS,op)||!raw||typeof raw!=='object'||Array.isArray(raw))return fail();
  const p=raw as Record<string,unknown>;
  const keys=WORKFLOW_SIGNED_FIELDS[op] as readonly string[];
- if(Object.keys(p).sort().join(',')!==keys.join(',')||
- !storageId(p.p_destination)||(p.p_mode!=='byos'&&p.p_mode!=='talaworks_managed')||!hash(p.p_fingerprint))return fail();
+ if(Object.keys(p).sort().join(',')!==keys.join(','))return fail();
+ if(op!=='resolveDestination'&&(!storageId(p.p_destination)||(p.p_mode!=='byos'&&p.p_mode!=='talaworks_managed')||!hash(p.p_fingerprint)))return fail();
  const request=parseWorkflowTransferRequest(p.p_request);
  for(const k of keys){
   const v=p[k];
