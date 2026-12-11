@@ -8,7 +8,7 @@
 # No timing-only success criteria; an absent lock or unexpected SQLSTATE fails.
 disposable_race() (
   set -euo pipefail
-  local label="$1" first="$2" second="$3" expected="$4" expected_message="$5" before_release="${6:-}"
+  local label="$1" first="$2" second="$3" expected="$4" expected_message="$5" before_release="${6:-}" prepare_second="${7:-}"
   local dir="$work/race-$label" fd first_pid="" second_pid="" ready=false blocked=false status=0 i
   mkdir -m 700 "$dir"
   mkfifo -m 600 "$dir/input"
@@ -27,6 +27,9 @@ disposable_race() (
     sleep 0.05
   done
   if ! $ready; then cat "$dir/first.log" >&2; echo "$label: first transaction not ready" >&2; exit 1; fi
+  # Prepare short-lived fixture inputs only after the first lock is ready.
+  # The hook assigns second in this subshell; existing callers are unchanged.
+  if [[ -n "$prepare_second" ]]; then "$prepare_second"; fi
   {
     printf '%s\n' '\set VERBOSITY verbose' 'begin;' "set local application_name='tw-race-second';" \
       "set local statement_timeout='15s';" "$second" '\echo TW_RACE_READY' 'commit;'
