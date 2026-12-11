@@ -1,5 +1,11 @@
 // Exact server-only signed payload and fixed RPC inventory.
 export const USER_STORAGE_OPERATION_CONTRACT = {
+  "tw_attachment_http_resolve_scope": {
+    "privateFunction": "user_resolve_scope",
+    "fields": ["p_group","p_kind","p_org","p_submission"],
+    "returns": "jsonb",
+    "publicRpc": "tw_user_storage_resolve_scope"
+  },
   "tw_attachment_http_reserve": {
     "privateFunction": "user_reserve",
     "fields": [

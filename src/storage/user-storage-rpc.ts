@@ -8,7 +8,7 @@ import type {VerifiedActor} from './transfer-repository.ts';
 const fail=():never=>{throw Error('USER_STORAGE_RPC_UNAVAILABLE');};
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const recordOnly=new Set<UserStorageOperation>(['tw_attachment_http_v2_observe_single','tw_attachment_http_v2_unknown_single','tw_attachment_http_v2_multipart_observe','tw_attachment_http_v2_multipart_unknown']);
-const readOperations=new Set<UserStorageOperation>(['tw_attachment_http_read_target','tw_attachment_http_file_control','tw_attachment_http_file_form','tw_attachment_http_released_output_page','tw_attachment_http_released_output_target','tw_attachment_http_staff_output_page','tw_attachment_http_v2_receipt','tw_attachment_http_v2_multipart_discover','tw_attachment_http_v2_multipart_work']);
+const readOperations=new Set<UserStorageOperation>(['tw_attachment_http_resolve_scope','tw_attachment_http_read_target','tw_attachment_http_file_control','tw_attachment_http_file_form','tw_attachment_http_released_output_page','tw_attachment_http_released_output_target','tw_attachment_http_staff_output_page','tw_attachment_http_v2_receipt','tw_attachment_http_v2_multipart_discover','tw_attachment_http_v2_multipart_work']);
 export function userStorageRpcAllowed(name:string,readOnly=false){
  return (Object.keys(CONTRACT) as UserStorageOperation[]).some(op=>CONTRACT[op].publicRpc===name&&(!readOnly||readOperations.has(op)));
 }
@@ -22,7 +22,14 @@ export type CanonicalDomainClient=Readonly<{
  staffOutput:OperationPort;releasedOutput:OperationPort;
 }>;
 export type CanonicalStoragePorts=Readonly<{client:CanonicalDomainClient;rpc:CanonicalTransferRpc}>;
-export function createUserStoragePorts(config:UserStorageRequestConfig,http:typeof fetch):CanonicalStoragePorts{
+export type StorageScopePayload=Readonly<{
+ p_kind:'submission'|'applicant_group'|'staff_group';
+ p_org:string|null;p_group:string|null;p_submission:string|null;
+}>;
+export type UserStorageRequestPorts=CanonicalStoragePorts&Readonly<{
+ resolveScope:(payload:StorageScopePayload)=>Promise<unknown>;
+}>;
+export function createUserStoragePorts(config:UserStorageRequestConfig,http:typeof fetch):UserStorageRequestPorts{
  const url=config.url,apikey=config.publishableKey,authorization=config.authorization,signal=config.signal;
  const actor=Object.freeze({...config.actor});
  if(!/^https:\/\/[a-z0-9]+\.supabase\.co$/.test(url)||!/^sb_publishable_[A-Za-z0-9_-]+$/.test(apikey)||
@@ -51,5 +58,11 @@ export function createUserStoragePorts(config:UserStorageRequestConfig,http:type
   releasedOutput:(op,args)=>op==='page'?call('tw_attachment_http_released_output_page',args):op==='target'?call('tw_attachment_http_released_output_target',args):Promise.reject(Error('USER_STORAGE_RPC_UNAVAILABLE'))
  };
  const rpc:CanonicalTransferRpc=(op,args)=>Object.hasOwn(CANONICAL_TRANSFER_RPC_NAMES,op)?call(CANONICAL_TRANSFER_RPC_NAMES[op],args):Promise.reject(Error('USER_STORAGE_RPC_UNAVAILABLE'));
- return Object.freeze({client:Object.freeze(client),rpc});
+ return Object.freeze({client:Object.freeze(client),rpc,resolveScope:(payload:StorageScopePayload)=>{
+  if(!payload||Object.keys(payload).sort().join(',')!=='p_group,p_kind,p_org,p_submission')return fail();
+  const {p_kind,p_org,p_group,p_submission}=payload;
+  if(p_kind==='submission'?(p_org!==null||p_group!==null||typeof p_submission!=='string'||!uuid.test(p_submission)):
+    !['applicant_group','staff_group'].includes(p_kind)||typeof p_org!=='string'||!uuid.test(p_org)||typeof p_group!=='string'||!uuid.test(p_group)||p_submission!==null)return fail();
+  return call('tw_attachment_http_resolve_scope',{p_kind,p_org,p_group,p_submission,p_actor:actor.principalId,p_session:actor.sessionId});
+ }});
 }
