@@ -1,11 +1,6 @@
 name: Workers compatibility review
 on:
-  push:
-    branches: [stage-1]
-    paths:
-      - 'src/**'
-      - 'tests/workers/**'
-      - '.github/workflows/workers-review.yml'
+  # Manual final-product verification; no intermediate branch-triggered CI.
   workflow_dispatch:
 permissions:
   contents: read
