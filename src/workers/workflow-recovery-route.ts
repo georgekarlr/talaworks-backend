@@ -8,7 +8,7 @@ import {WORKFLOW_PRIVATE_RPC} from '../storage/workflow-attachment-private-trans
 import type {StorageOutboundLane} from './user-storage-outbound-policy.ts';
 const fail=():never=>{throw new ApiError(503,'SERVICE_UNAVAILABLE');};
 const bad=():never=>{throw new ApiError(400,'INVALID_REQUEST');};
-export type WorkflowRecoverySurface='inspection'|'cleanup'|'applicant'|'staff';
+export type WorkflowRecoverySurface='inspection'|'cleanup'|'applicant'|'staff'|'owner';
 export type WorkflowRecoveryRouteKind=ConversationOperation|AssignmentOperation|StaffOperation|ApplicantOperation|'recoveryApprove'|'recoveryInspect'|'removalApprove'|'removalExecute'|'recoveryJobs'|'recoveryRenew'|'removalRenew'|'recoveryRecheckApprove'|'recoveryRecheck'|'removalSettle'|'retireClosed'|'closedReservationPage'|'retireUnspent'|'admissionReadiness'|'admissionConfigure'|'ownerVersions'|'ownerDestinations'|'ownerIncomingRoutes'|'ownerPublish'|'ownerAcceptRoute'|'ownerVersionDetail'|'ownerRouteTargets'|'ownerAllIncomingRoutes';
 const prefix='/api/v1/workflow-attachment-recovery';
 const uuid='([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})';
@@ -58,22 +58,22 @@ export function workflowRecoveryRoute(path:string,surface:WorkflowRecoverySurfac
   if(!Object.hasOwn(applicantPaths,path))return undefined;
   return Object.freeze({kind:applicantPaths[path],method:'POST' as const,jobId:null});
  }
- if(surface==='inspection'&&path===prefix+'/owner/assignments/roster')return Object.freeze({kind:'ownerAssignmentRoster' as const,method:'POST' as const,jobId:null});
- if(surface==='inspection'&&path===prefix+'/owner/assignments/detail')return Object.freeze({kind:'ownerAssignmentDetail' as const,method:'POST' as const,jobId:null});
- if(surface==='inspection'&&path===prefix+'/owner/assignments/set')return Object.freeze({kind:'ownerAssignmentSet' as const,method:'POST' as const,jobId:null});
- if(surface==='inspection'&&path===prefix+'/owner/versions/detail')return Object.freeze({kind:'ownerVersionDetail' as const,method:'POST' as const,jobId:null});
- if(surface==='inspection'&&path===prefix+'/owner/routes/targets')return Object.freeze({kind:'ownerRouteTargets' as const,method:'POST' as const,jobId:null});
- if(surface==='inspection'&&path===prefix+'/owner/routes/incoming-page')return Object.freeze({kind:'ownerAllIncomingRoutes' as const,method:'POST' as const,jobId:null});
- if(surface==='inspection'&&path===prefix+'/owner/versions/page')return Object.freeze({kind:'ownerVersions' as const,method:'POST' as const,jobId:null});
- if(surface==='inspection'&&path===prefix+'/owner/destinations/page')return Object.freeze({kind:'ownerDestinations' as const,method:'POST' as const,jobId:null});
- if(surface==='inspection'&&path===prefix+'/owner/routes/incoming')return Object.freeze({kind:'ownerIncomingRoutes' as const,method:'POST' as const,jobId:null});
- if(surface==='inspection'&&path===prefix+'/owner/publish')return Object.freeze({kind:'ownerPublish' as const,method:'POST' as const,jobId:null});
- if(surface==='inspection'&&path===prefix+'/owner/routes/accept')return Object.freeze({kind:'ownerAcceptRoute' as const,method:'POST' as const,jobId:null});
- if(surface==='inspection'&&path===prefix+'/admission/readiness')return Object.freeze({kind:'admissionReadiness' as const,method:'POST' as const,jobId:null});
- if(surface==='inspection'&&path===prefix+'/admission/configure')return Object.freeze({kind:'admissionConfigure' as const,method:'POST' as const,jobId:null});
- if(surface==='inspection'&&path===prefix+'/reservations/page')return Object.freeze({kind:'closedReservationPage' as const,method:'POST' as const,jobId:null});
- if(surface==='inspection'&&path===prefix+'/reservations/retire-unspent')return Object.freeze({kind:'retireUnspent' as const,method:'POST' as const,jobId:null});
- if(surface==='inspection'&&path===prefix+'/reservations/retire')return Object.freeze({kind:'retireClosed' as const,method:'POST' as const,jobId:null});
+ if(surface==='owner'&&path===prefix+'/owner/assignments/roster')return Object.freeze({kind:'ownerAssignmentRoster' as const,method:'POST' as const,jobId:null});
+ if(surface==='owner'&&path===prefix+'/owner/assignments/detail')return Object.freeze({kind:'ownerAssignmentDetail' as const,method:'POST' as const,jobId:null});
+ if(surface==='owner'&&path===prefix+'/owner/assignments/set')return Object.freeze({kind:'ownerAssignmentSet' as const,method:'POST' as const,jobId:null});
+ if(surface==='owner'&&path===prefix+'/owner/versions/detail')return Object.freeze({kind:'ownerVersionDetail' as const,method:'POST' as const,jobId:null});
+ if(surface==='owner'&&path===prefix+'/owner/routes/targets')return Object.freeze({kind:'ownerRouteTargets' as const,method:'POST' as const,jobId:null});
+ if(surface==='owner'&&path===prefix+'/owner/routes/incoming-page')return Object.freeze({kind:'ownerAllIncomingRoutes' as const,method:'POST' as const,jobId:null});
+ if(surface==='owner'&&path===prefix+'/owner/versions/page')return Object.freeze({kind:'ownerVersions' as const,method:'POST' as const,jobId:null});
+ if(surface==='owner'&&path===prefix+'/owner/destinations/page')return Object.freeze({kind:'ownerDestinations' as const,method:'POST' as const,jobId:null});
+ if(surface==='owner'&&path===prefix+'/owner/routes/incoming')return Object.freeze({kind:'ownerIncomingRoutes' as const,method:'POST' as const,jobId:null});
+ if(surface==='owner'&&path===prefix+'/owner/publish')return Object.freeze({kind:'ownerPublish' as const,method:'POST' as const,jobId:null});
+ if(surface==='owner'&&path===prefix+'/owner/routes/accept')return Object.freeze({kind:'ownerAcceptRoute' as const,method:'POST' as const,jobId:null});
+ if(surface==='owner'&&path===prefix+'/admission/readiness')return Object.freeze({kind:'admissionReadiness' as const,method:'POST' as const,jobId:null});
+ if(surface==='owner'&&path===prefix+'/admission/configure')return Object.freeze({kind:'admissionConfigure' as const,method:'POST' as const,jobId:null});
+ if(surface==='owner'&&path===prefix+'/reservations/page')return Object.freeze({kind:'closedReservationPage' as const,method:'POST' as const,jobId:null});
+ if(surface==='owner'&&path===prefix+'/reservations/retire-unspent')return Object.freeze({kind:'retireUnspent' as const,method:'POST' as const,jobId:null});
+ if(surface==='owner'&&path===prefix+'/reservations/retire')return Object.freeze({kind:'retireClosed' as const,method:'POST' as const,jobId:null});
  if(surface==='inspection'&&path===prefix+'/jobs/page')return Object.freeze({kind:'recoveryJobs' as const,method:'POST' as const,jobId:null});
  if(surface==='inspection'&&path===prefix+'/approve')return Object.freeze({kind:'recoveryApprove' as const,method:'POST' as const,jobId:null});
  for(const [allowed,kind,p] of patterns){
@@ -86,8 +86,8 @@ export const WORKFLOW_RECOVERY_HEADERS=Object.freeze(['authorization','content-t
 export function planWorkflowRecoveryRequest(request:Request,surface:WorkflowRecoverySurface){
  const u=new URL(request.url),h=request.headers,route=workflowRecoveryRoute(u.pathname,surface);
  if(!route||request.method!==route.method||u.search||h.has('expect')||h.has('content-encoding')||h.has('transfer-encoding'))return bad();
- // All commands require explicit confirmation. No provider IDs, digests,
- // assertion IDs, destination selection or raw evidence from the browser.
+ // Commands have operation-specific confirmation and scope validation.
+ // Provider coordinates, credentials, and raw evidence are never accepted.
  if(h.get('content-type')!=='application/json')throw new ApiError(415,'JSON_REQUIRED');
  const raw=h.get('content-length');
  if(raw!==null&&!/^[1-9][0-9]{0,9}$/.test(raw)||!request.body)return bad();
@@ -141,6 +141,7 @@ const operations:Record<WorkflowRecoveryRouteKind,readonly string[]>={
  removalApprove:['workflow.removalApprove'],removalExecute:['workflow.removalTarget','workflow.removalSpend','workflow.removalEvidence','workflow.removalTerminal']
 };
 const opaque=/^[A-Za-z0-9._-]{1,512}$/;
+// Frontend response limits are determined by the same route inventory.
 export function workflowRecoveryOutboundLimit(project:string,kind:WorkflowRecoveryRouteKind,lane:StorageOutboundLane,input:unknown,init:RequestInit|undefined){
  if(typeof input!=='string'||!init||init.cache!=='no-store'||!['manual','error'].includes(init.redirect??''))return fail();
  const u=new URL(input),method=init.method??'GET',p=u.pathname.split('/');

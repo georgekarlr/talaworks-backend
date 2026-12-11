@@ -1,5 +1,5 @@
-// Unmounted operator-only serving candidates. Instantiate inspection and
-// cleanup separately; the ordinary D2/D3 factory does not import these.
+// Unmounted role-specific serving candidates. Owner metadata, applicant,
+// staff, inspection and cleanup are independent serving factories.
 import {ApiError} from '../http/gateway.ts';
 import type {VerifiedActor} from '../storage/transfer-repository.ts';
 import type {ProviderCredentialEntry} from '../storage/destination-manifest.ts';
@@ -96,9 +96,11 @@ function serving(config:Common,surface:WorkflowRecoverySurface,action:Action){
   }finally{if(entered)entering--;}
  };
 }
-export function createWorkflowInspectionServingCandidate(c:WorkflowInspectionServingConfig){
- if(typeof c.inspectionSecrets!=='function')return fail();
- return serving(c,'inspection',async(kind,jobId,raw,context,sign,transport)=>{
+// Owner metadata requires no provider secret source. Legacy candidate URLs
+// remain stable, but only this surface admits owner configuration/retirement.
+export type WorkflowOwnerServingConfig=Common;
+export function createWorkflowOwnerServingCandidate(c:WorkflowOwnerServingConfig){
+ return serving(c,'owner',async(kind,_jobId,raw,context,sign,transport)=>{
   if(isAssignmentOperation(kind)){
    let q;try{q=parseAssignmentCommand(kind,raw);}catch{throw new ApiError(400,'INVALID_REQUEST');}
    const proof=await sign(kind,context.actor,{p_request:q});
@@ -129,6 +131,12 @@ export function createWorkflowInspectionServingCandidate(c:WorkflowInspectionSer
    const proof=await sign('retireClosed',context.actor,{p_request:q});
    const v=parseClosedRetirementReceipt(await transport(proof,context.signal),q);await context.verify();return v;
   }
+  return fail();
+ });
+}
+export function createWorkflowInspectionServingCandidate(c:WorkflowInspectionServingConfig){
+ if(typeof c.inspectionSecrets!=='function')return fail();
+ return serving(c,'inspection',async(kind,jobId,raw,context,sign,transport)=>{
   if(kind==='recoveryJobs'){
    let q;try{q=parseRecoveryPageInput(raw);}catch{throw new ApiError(400,'INVALID_REQUEST');}
    const proof=await sign('recoveryJobs',context.actor,{p_request:q});

@@ -54,7 +54,7 @@ export type LedgerRequestContext=Readonly<{
 }>;
 export function createLedgerRequestAdmission(project:string,apiOrigin:string,options?:Readonly<{workflowCandidate?:boolean;recoverySurface?:WorkflowRecoverySurface}>){
  const workflowCandidate=options?.workflowCandidate===true,recoverySurface=options?.recoverySurface;
- if(recoverySurface!==undefined&&(workflowCandidate||!['inspection','cleanup','applicant','staff'].includes(recoverySurface)))return fail();
+ if(recoverySurface!==undefined&&(workflowCandidate||!['inspection','cleanup','applicant','staff','owner'].includes(recoverySurface)))return fail();
  if(!/^https:\/\/[a-z0-9]+\.supabase\.co$/.test(project)||!apiOrigin.startsWith('https://')||new URL(apiOrigin).origin!==apiOrigin)return fail();
  let inFlight=0,heavy=0;
  const actors=new Set<string>();
@@ -116,6 +116,10 @@ export function createLedgerRequestAdmission(project:string,apiOrigin:string,opt
     if(definition.admission!=='local'){heavy++;heavyActive=true;}
     const context=Object.freeze({actor,signal,transport,verify:liveActor});
     result=await withinStorageDeadline(signal,()=>work(context),cancel);
+    live();if(pending)return fail();
+    // All candidates, including metadata-only approvals and ordinary storage,
+    // must revalidate the pinned actor after work and before response release.
+    await liveActor();
     live();if(pending)return fail();
     // Stop further transport use before consuming the application response.
     open=false;

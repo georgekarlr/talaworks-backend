@@ -33,7 +33,7 @@ CREATE FUNCTION tw_identity.workflow_attempt_unspent_v1(r tw_identity.workflow_a
 RETURNS boolean LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path='' AS $f$
  SELECT coalesce(a.reservation_id=r.id AND a.org_id=r.org_id AND a.object_id=r.object_id AND a.destination_id=r.destination_id AND a.actor_id=r.applicant_id
  AND EXISTS(SELECT 1 FROM tw_identity.workflow_attachment_reservation_receipts WHERE reservation_id=r.id)
- AND EXISTS(SELECT 1 FROM tw_identity.storage_object_identity_v2 i WHERE i.object_id=r.object_id AND i.reservation_id=r.id AND i.destination_id=r.destination_id AND i.slot_id=r.field_id)
+ AND EXISTS(SELECT 1 FROM tw_identity.storage_object_identity_v2 i WHERE i.object_id=r.object_id AND i.reservation_kind='workflow' AND i.reservation_id=r.id AND i.destination_id=r.destination_id AND i.slot_id=r.field_id)
  AND EXISTS(SELECT 1 FROM tw_identity.database_workflow_transfer_completion_v1 h WHERE h.attempt_id=a.attempt_id AND h.org_id=a.org_id)
  AND NOT EXISTS(SELECT 1 FROM tw_identity.workflow_attachment_dispatch_v1 WHERE attempt_id=a.attempt_id)
  AND NOT EXISTS(SELECT 1 FROM tw_identity.workflow_multipart_dispatch_v1 WHERE attempt_id=a.attempt_id)
