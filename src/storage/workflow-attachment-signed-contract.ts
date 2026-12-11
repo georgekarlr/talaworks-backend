@@ -11,7 +11,18 @@ import {parseWorkflowDetach,parseClosedRetirement,parseClosedReservationPageInpu
 import {parseOwnerAdmissionCommand} from './workflow-owner-admission-contract.ts';
 import {isOwnerOperation,parseOwnerCommand} from './workflow-owner-command-contract.ts';
 import {workflowEnvelopeLimit} from './workflow-owner-limits.ts';
+import {isApplicantOperation,parseApplicantCommand} from './workflow-applicant-contract.ts';
 export const WORKFLOW_SIGNED_FIELDS={
+ applicantAdmission:['p_request'],
+ applicantStart:['p_request'],
+ applicantSave:['p_request'],
+ applicantSubmit:['p_request'],
+ applicantJourneys:['p_request'],
+ applicantVisits:['p_request'],
+ applicantSteps:['p_request'],
+ applicantUnits:['p_request'],
+ applicantUnitDetail:['p_request'],
+ applicantGuide:['p_request'],
  ownerVersionDetail:['p_request'],
  ownerRouteTargets:['p_request'],
  ownerAllIncomingRoutes:['p_request'],
@@ -118,6 +129,7 @@ export function workflowSignedPayload(op:WorkflowSignedOperation,raw:unknown){
  const p=raw as Record<string,unknown>;
  const keys=WORKFLOW_SIGNED_FIELDS[op] as readonly string[];
  if(Object.keys(p).sort().join(',')!==keys.join(','))return fail();
+ if(isApplicantOperation(op))return Object.freeze({p_request:parseApplicantCommand(op,p.p_request)});
  if(isOwnerOperation(op))return Object.freeze({p_request:parseOwnerCommand(op,p.p_request)});
  if(op==='admissionReadiness'||op==='admissionConfigure')return Object.freeze({p_request:parseOwnerAdmissionCommand(p.p_request,op==='admissionConfigure')});
  if(op==='closedReservationPage')return Object.freeze({p_request:parseClosedReservationPageInput(p.p_request)});

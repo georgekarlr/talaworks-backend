@@ -1,5 +1,6 @@
 // Unmounted fixed D3 transport. No login, service-role token, arbitrary RPC
 // name, credential discovery, retries, or change to the D2 outbound allowlist.
+import {isApplicantLargeDetail,APPLICANT_DETAIL_BYTES} from './workflow-applicant-contract.ts';
 import {workflowEnvelopeLimit,OWNER_DETAIL_BYTES} from './workflow-owner-limits.ts';
 import {storageJsonRequest,workflowOwnerDetailJsonRequest} from './storage-json-response.ts';
 import {WORKFLOW_SIGNED_FIELDS,type WorkflowSignedCall} from './workflow-attachment-signed-contract.ts';
@@ -28,11 +29,12 @@ export function createWorkflowPrivateTransport(config:Readonly<{
    const envelope=JSON.parse(call.p_envelope);
    if(!envelope||envelope.operation!==call.operation||envelope.actorId!==actor.principalId||envelope.sessionId!==actor.sessionId)return fail();
    const deadline=AbortSignal.any([signal,requestSignal,AbortSignal.timeout(10000)]);
-   const read=call.operation==='workflow.ownerVersionDetail'?workflowOwnerDetailJsonRequest:storageJsonRequest;
+   const detail=call.operation==='workflow.ownerVersionDetail'||isApplicantLargeDetail(call.operation);
+   const read=detail?workflowOwnerDetailJsonRequest:storageJsonRequest;
    return await read(http,project+'/rest/v1/rpc/'+WORKFLOW_PRIVATE_RPC,{
     method:'POST',headers:{apikey:publishableKey,authorization,'content-type':'application/json'},
     body:JSON.stringify({p_operation:call.operation,p_envelope:call.p_envelope,p_signature:call.p_signature})
-   },call.operation==='workflow.ownerVersionDetail'?OWNER_DETAIL_BYTES:65536,deadline);
+   },detail?(isApplicantLargeDetail(call.operation)?APPLICANT_DETAIL_BYTES:OWNER_DETAIL_BYTES):65536,deadline);
   }catch{failed=true;return fail();}finally{busy=false;}
  };
 }
