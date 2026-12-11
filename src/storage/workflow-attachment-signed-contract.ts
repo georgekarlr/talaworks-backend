@@ -6,6 +6,9 @@ import {parseWorkflowTransferRequest,parseWorkflowReservationInput,parseWorkflow
 import {parseWorkflowAttachmentReadScope} from './workflow-attachment-read-contract.ts';
 import {WORKFLOW_SINGLE_LIMIT} from './workflow-attachment-transaction-contract.ts';
 export const WORKFLOW_SIGNED_FIELDS={
+ recoveryApprove:['p_request'],
+ recoveryOpen:['p_request'],
+ recoveryObserve:['p_request'],
  multipartDiscover:["p_destination","p_fingerprint","p_mode","p_request"],
  multipartClaim:["p_destination","p_fingerprint","p_mode","p_request"],
  multipartWork:["p_attempt","p_destination","p_fingerprint","p_mode","p_request"],
@@ -76,12 +79,14 @@ export type WorkflowSignedOperation=keyof typeof WORKFLOW_SIGNED_FIELDS;
 const fail=():never=>{throw Error('WORKFLOW_PROOF_UNAVAILABLE');};
 const hash=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 const generation=(v:unknown):v is string=>typeof v==='string'&&/^[A-Za-z0-9._-]{1,512}$/.test(v);
+import {parseWorkflowRecoveryCommand} from './workflow-attachment-recovery-contract.ts';
 import {parseWorkflowCancellationInput} from './workflow-attachment-cancellation-contract.ts';
 export function workflowSignedPayload(op:WorkflowSignedOperation,raw:unknown){
  if(!Object.hasOwn(WORKFLOW_SIGNED_FIELDS,op)||!raw||typeof raw!=='object'||Array.isArray(raw))return fail();
  const p=raw as Record<string,unknown>;
  const keys=WORKFLOW_SIGNED_FIELDS[op] as readonly string[];
  if(Object.keys(p).sort().join(',')!==keys.join(','))return fail();
+ if(op==='recoveryApprove'||op==='recoveryOpen'||op==='recoveryObserve')return Object.freeze({p_request:parseWorkflowRecoveryCommand(op,p.p_request)});
  if(!['resolveDestination','reserve','page','downloadTarget','receiptLookup','cancel','reservationPage'].includes(op)&&(!storageId(p.p_destination)||(p.p_mode!=='byos'&&p.p_mode!=='talaworks_managed')||!hash(p.p_fingerprint)))return fail();
  const request=op==='cancel'?parseWorkflowCancellationInput(p.p_request):op==='reservationPage'?parseWorkflowAttachmentScope(p.p_request):op==='reserve'?parseWorkflowReservationInput(p.p_request):op==='page'||op==='downloadTarget'?parseWorkflowAttachmentReadScope(p.p_request):parseWorkflowTransferRequest(p.p_request);
  if(op==='reserve'){
