@@ -23,8 +23,8 @@ export function createWorkflowSignedRemovalRuntime(c:Config){
  !(c.intentKey instanceof Uint8Array)||c.intentKey.length!==32||c.intentKey.every(x=>x===0)||signal.aborted)return fail();
  let used=false;
  async function live(){const a=await c.verify();if(signal.aborted||a.principalId!==actor.principalId||a.sessionId!==actor.sessionId)return fail();}
- async function call(op:WorkflowRemovalOperation,q:unknown){
-  await live();const proof=await c.sign(op,actor,{p_request:parseWorkflowRemovalCommand(op,q)});
+ async function call(op:WorkflowRemovalOperation|'removalEvidence',q:unknown){
+  await live();const proof=await c.sign(op,actor,{p_request:parseWorkflowRemovalCommand(op==='removalEvidence'?'removalTerminal':op,q)});
   if(proof.operation!=='workflow.'+op||signal.aborted)return fail();
   const raw=await c.transport(proof,signal);await live();return raw;
  }
@@ -53,7 +53,11 @@ export function createWorkflowSignedRemovalRuntime(c:Config){
    const execute=createWorkflowTerminalRemoval({actor,verify:c.verify,signal,destination:selected.destination,intentKey:c.intentKey,
     target:async id=>{if(id!==jobId)return fail();return target;},
     spend:async(id,operationId,intentDigest)=>call('removalSpend',{jobId:id,operationId,intentDigest}),
-    terminal:async(id,operationId,intentDigest,generation,evidenceDigest)=>call('removalTerminal',{jobId:id,operationId,intentDigest,generation,evidenceDigest}),
+    terminal:async(id,operationId,intentDigest,generation,evidenceDigest)=>{
+     const q={jobId:id,operationId,intentDigest,generation,evidenceDigest};
+     if(await call('removalEvidence',q)!==true)return fail();
+     return call('removalTerminal',q);
+    },
     remove:adapter});
    return execute(jobId);
   })

@@ -36,9 +36,16 @@ export function createWorkflowRecoveryInspection(config:Config){
    if(!storageId(result.jobId)||result.status!=='approved-held')return fail();
    return Object.freeze({jobId:result.jobId,status:'approved-held' as const});
   }),
-  inspect:(jobId:string)=>once(async()=>{
+  inspect:(jobId:string,recheck=false)=>once(async()=>{
    if(!storageId(jobId))return fail();
-   const assertionId=crypto.randomUUID(),w=parseWorkflowRecoveryWork(await call('recoveryOpen',{jobId,assertionId}),jobId,catalog),d=index.get(w.destinationId);
+   let assertionId=crypto.randomUUID(),raw:unknown;
+   if(recheck){
+    const response=await call('recoveryRecheckOpen',{jobId});
+    if(!response||typeof response!=='object'||Array.isArray(response)||Object.keys(response).sort().join(',')!=='assertionId,work')return fail();
+    const v=response as Record<string,unknown>;if(!storageId(v.assertionId))return fail();
+    assertionId=v.assertionId;raw=v.work;
+   }else raw=await call('recoveryOpen',{jobId,assertionId});
+   const w=parseWorkflowRecoveryWork(raw,jobId,catalog),d=index.get(w.destinationId);
    if(!d)return fail();
    const cfg=byosTransferAdapterConfig(d),name=d.prefix+d.destinationId+'/'+w.objectId,op=w.operation;
    let provider:string|undefined,closed=false,calls=0;
@@ -98,7 +105,7 @@ export function createWorkflowRecoveryInspection(config:Config){
     }
     if(!opaque(provider)||signal.aborted||Date.now()>=w.jobExpiresAt)return fail();
     const evidenceDigest=createHmac('sha256',key).update(JSON.stringify(['tw-workflow-recovery-positive-v1',jobId,assertionId,w.attemptId,w.destinationId,op,provider,evidence])).digest('hex');
-    if(await call('recoveryObserve',{jobId,assertionId,operationId:op.operationId,intentDigest:op.intentDigest,providerId:provider,evidenceDigest})!==true)return fail();
+    if(await call(recheck?'recoveryRecheckObserve':'recoveryObserve',{jobId,assertionId,operationId:op.operationId,intentDigest:op.intentDigest,providerId:provider,evidenceDigest})!==true)return fail();
     return Object.freeze({status:'observed-held' as const});
    }finally{closed=true;}
   })

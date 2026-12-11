@@ -108,11 +108,18 @@ export function createWorkflowInspectionServingCandidate(c:WorkflowInspectionSer
    const proof=await sign('recoveryApprove',context.actor,{p_request:q});
    return approval(await transport(proof,context.signal));
   }
-  if(kind!=='recoveryInspect'||!storageId(jobId))return fail();
+  if(kind==='recoveryRecheckApprove'){
+   if(!storageId(jobId))return fail();
+   const proof=await sign('recoveryRecheckApprove',context.actor,{p_request:{jobId,confirm:true}});
+   const v=await transport(proof,context.signal);await context.verify();
+   if(!v||typeof v!=='object'||Array.isArray(v)||Object.keys(v).sort().join(',')!=='jobId,status'||(v as Record<string,unknown>).jobId!==jobId||(v as Record<string,unknown>).status!=='recheck-approved-held')return fail();
+   return {jobId,status:'recheck-approved-held'};
+  }
+  if((kind!=='recoveryInspect'&&kind!=='recoveryRecheck')||!storageId(jobId))return fail();
   const s=c.inspectionSecrets(context);
   const runtime=createWorkflowRecoveryInspection({actor:context.actor,verify:context.verify,signal:context.signal,sign,transport,
    managed:s.managed,byos:s.byos,intentKey:s.intentKey,providerHttp:context.transport('provider',c.http)});
-  const v=await runtime.inspect(jobId);
+  const v=await runtime.inspect(jobId,kind==='recoveryRecheck');
   if(v.status!=='observed-held')return fail();
   return {status:v.status};
  });
@@ -128,6 +135,12 @@ export function createWorkflowCleanupServingCandidate(c:WorkflowCleanupServingCo
   if(kind==='removalApprove'){
    const proof=await sign('removalApprove',context.actor,{p_request:{jobId,confirm:true}});
    return approval(await transport(proof,context.signal),jobId);
+  }
+  if(kind==='removalSettle'){
+   const proof=await sign('removalSettle',context.actor,{p_request:{jobId,confirm:true}});
+   const v=await transport(proof,context.signal);await context.verify();
+   if(!v||typeof v!=='object'||Array.isArray(v)||Object.keys(v).sort().join(',')!=='jobId,status'||(v as Record<string,unknown>).jobId!==jobId||(v as Record<string,unknown>).status!=='removed')return fail();
+   return {jobId,status:'removed'};
   }
   if(kind!=='removalExecute')return fail();
   const s=c.cleanupSecrets(context);

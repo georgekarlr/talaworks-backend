@@ -5,10 +5,13 @@ import type {StorageOutboundLane} from './user-storage-outbound-policy.ts';
 const fail=():never=>{throw new ApiError(503,'SERVICE_UNAVAILABLE');};
 const bad=():never=>{throw new ApiError(400,'INVALID_REQUEST');};
 export type WorkflowRecoverySurface='inspection'|'cleanup';
-export type WorkflowRecoveryRouteKind='recoveryApprove'|'recoveryInspect'|'removalApprove'|'removalExecute'|'recoveryJobs'|'recoveryRenew'|'removalRenew';
+export type WorkflowRecoveryRouteKind='recoveryApprove'|'recoveryInspect'|'removalApprove'|'removalExecute'|'recoveryJobs'|'recoveryRenew'|'removalRenew'|'recoveryRecheckApprove'|'recoveryRecheck'|'removalSettle';
 const prefix='/api/v1/workflow-attachment-recovery';
 const uuid='([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})';
 const patterns=[
+ ['inspection','recoveryRecheckApprove',new RegExp('^'+prefix+'/jobs/'+uuid+'/recheck-approve$')],
+ ['inspection','recoveryRecheck',new RegExp('^'+prefix+'/jobs/'+uuid+'/recheck$')],
+ ['cleanup','removalSettle',new RegExp('^'+prefix+'/jobs/'+uuid+'/settle$')],
  ['inspection','recoveryRenew',new RegExp('^'+prefix+'/jobs/'+uuid+'/renew$')],
  ['cleanup','removalRenew',new RegExp('^'+prefix+'/jobs/'+uuid+'/removal-renew$')],
  ['inspection','recoveryInspect',new RegExp('^'+prefix+'/jobs/'+uuid+'/inspect$')],
@@ -40,9 +43,10 @@ export function planWorkflowRecoveryRequest(request:Request,surface:WorkflowReco
  return {route,body:{kind:'json' as const,length,max:length??1024,headers}};
 }
 const operations:Record<WorkflowRecoveryRouteKind,readonly string[]>={
+ recoveryRecheckApprove:['workflow.recoveryRecheckApprove'],recoveryRecheck:['workflow.recoveryRecheckOpen','workflow.recoveryRecheckObserve'],removalSettle:['workflow.removalSettle'],
  recoveryJobs:['workflow.recoveryJobs'],recoveryRenew:['workflow.recoveryRenew'],removalRenew:['workflow.removalRenew'],
  recoveryApprove:['workflow.recoveryApprove'],recoveryInspect:['workflow.recoveryOpen','workflow.recoveryObserve'],
- removalApprove:['workflow.removalApprove'],removalExecute:['workflow.removalTarget','workflow.removalSpend','workflow.removalTerminal']
+ removalApprove:['workflow.removalApprove'],removalExecute:['workflow.removalTarget','workflow.removalSpend','workflow.removalEvidence','workflow.removalTerminal']
 };
 const opaque=/^[A-Za-z0-9._-]{1,512}$/;
 export function workflowRecoveryOutboundLimit(project:string,kind:WorkflowRecoveryRouteKind,lane:StorageOutboundLane,input:unknown,init:RequestInit|undefined){
@@ -56,14 +60,14 @@ export function workflowRecoveryOutboundLimit(project:string,kind:WorkflowRecove
    typeof v.p_envelope!=='string'||new TextEncoder().encode(v.p_envelope).byteLength>16384||typeof v.p_signature!=='string'||!/^[a-f0-9]{64}$/.test(v.p_signature))return fail();
   return 65536;
  }
- if(lane!=='provider'||(kind!=='recoveryInspect'&&kind!=='removalExecute'))return fail();
+ if(lane!=='provider'||(kind!=='recoveryInspect'&&kind!=='recoveryRecheck'&&kind!=='removalExecute'))return fail();
  if(method==='GET'&&u.hostname==='api.backblazeb2.com'&&u.pathname==='/b2api/v4/b2_authorize_account'&&!u.search)return 65536;
- if(kind==='recoveryInspect'&&method==='GET'&&/^f[0-9]+\.backblazeb2\.com$/.test(u.hostname)&&u.pathname==='/b2api/v4/b2_download_file_by_id'&&
+ if((kind==='recoveryInspect'||kind==='recoveryRecheck')&&method==='GET'&&/^f[0-9]+\.backblazeb2\.com$/.test(u.hostname)&&u.pathname==='/b2api/v4/b2_download_file_by_id'&&
   [...u.searchParams.keys()].join(',')==='fileId'&&opaque.test(u.searchParams.get('fileId')??''))return 10485760;
  if(method!=='POST'||!/^api[0-9]+\.backblazeb2\.com$/.test(u.hostname)||u.search||p.length!==4||p[1]!=='b2api'||p[2]!=='v4'||
   typeof init.body!=='string'||new TextEncoder().encode(init.body).byteLength>4096)return fail();
  const allowed=['b2_list_buckets','b2_list_file_versions','b2_list_unfinished_large_files',
-  ...(kind==='recoveryInspect'?['b2_list_parts','b2_get_file_info']:['b2_delete_file_version'])];
+  ...((kind==='recoveryInspect'||kind==='recoveryRecheck')?['b2_list_parts','b2_get_file_info']:['b2_delete_file_version'])];
  if(!allowed.includes(p[3]))return fail();
  // Object-specific argument checks and one mutation are enforced by
  // the private inner adapter. This is only the outer endpoint inventory.

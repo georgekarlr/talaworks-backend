@@ -8,6 +8,11 @@ import {WORKFLOW_SINGLE_LIMIT} from './workflow-attachment-transaction-contract.
 import {parseWorkflowRemovalCommand} from './workflow-attachment-removal-command.ts';
 import {parseRecoveryContinuationCommand} from './workflow-attachment-recovery-continuation.ts';
 export const WORKFLOW_SIGNED_FIELDS={
+ recoveryRecheckApprove:['p_request'],
+ recoveryRecheckOpen:['p_request'],
+ recoveryRecheckObserve:['p_request'],
+ removalEvidence:['p_request'],
+ removalSettle:['p_request'],
  recoveryJobs:['p_request'],
  recoveryRenew:['p_request'],
  removalRenew:['p_request'],
@@ -95,6 +100,10 @@ export function workflowSignedPayload(op:WorkflowSignedOperation,raw:unknown){
  const p=raw as Record<string,unknown>;
  const keys=WORKFLOW_SIGNED_FIELDS[op] as readonly string[];
  if(Object.keys(p).sort().join(',')!==keys.join(','))return fail();
+ if(op==='recoveryRecheckApprove'||op==='removalSettle')return Object.freeze({p_request:parseRecoveryContinuationCommand('recoveryRenew',p.p_request)});
+ if(op==='recoveryRecheckOpen')return Object.freeze({p_request:parseWorkflowRemovalCommand('removalTarget',p.p_request)});
+ if(op==='recoveryRecheckObserve')return Object.freeze({p_request:parseWorkflowRecoveryCommand('recoveryObserve',p.p_request)});
+ if(op==='removalEvidence')return Object.freeze({p_request:parseWorkflowRemovalCommand('removalTerminal',p.p_request)});
  if(op==='recoveryJobs'||op==='recoveryRenew'||op==='removalRenew')return Object.freeze({p_request:parseRecoveryContinuationCommand(op,p.p_request)});
  if(op==='removalApprove'||op==='removalTarget'||op==='removalSpend'||op==='removalTerminal')return Object.freeze({p_request:parseWorkflowRemovalCommand(op,p.p_request)});
  if(op==='recoveryApprove'||op==='recoveryOpen'||op==='recoveryObserve')return Object.freeze({p_request:parseWorkflowRecoveryCommand(op,p.p_request)});

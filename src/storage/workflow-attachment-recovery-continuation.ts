@@ -19,7 +19,7 @@ export function parseRecoveryRenewInput(raw:unknown){
 export function parseRecoveryContinuationCommand(op:ContinuationOperation,raw:unknown){
  return op==='recoveryJobs'?parseRecoveryPageInput(raw):parseRecoveryRenewInput(raw);
 }
-const states=['removed','removal-unconfirmed-held','removal-expired-held','removal-approved-held','observed-held','inspection-unconfirmed-held','awaiting-approval-held','inspection-expired-held','approved-held'];
+const states=['removed','removal-unconfirmed-held','removal-evidence-held','removal-expired-held','removal-approved-held','observed-held','inspection-unconfirmed-held','awaiting-approval-held','inspection-expired-held','approved-held'];
 export function parseRecoveryJobsPage(raw:unknown,q:ReturnType<typeof parseRecoveryPageInput>){
  const p=exact(raw,'items,nextAfter,organizationId');
  if(p.organizationId!==q.organizationId||!Array.isArray(p.items)||p.items.length>q.limit)return fail();
