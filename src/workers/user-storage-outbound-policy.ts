@@ -1,7 +1,7 @@
 // Source-only outbound policy for the request-local user storage broker.
 // No machine authentication, arbitrary proxy, recovery or payment lane.
 import {userStorageRpcAllowed} from '../storage/user-storage-rpc.ts';
-import {canonicalIdentityRpcAllowed} from './canonical-identity-rpcs.ts';
+import {canonicalIdentityRpcAllowed,storageMetadataRpcForRoute} from './canonical-identity-rpcs.ts';
 import {MAX_STORAGE_JSON_RESPONSE} from './storage-response.ts';
 import {MAX_STAGED_BYTES} from '../storage/staged-object-verifier.ts';
 import {storageRoute,hostedStorageAdmission} from './storage-routes.ts';
@@ -29,7 +29,7 @@ export function storageOutboundResponseLimit(project:string,route:StorageRequest
    new TextEncoder().encode(init.body).byteLength>65536)return fail();
   const name=u.pathname.slice('/rest/v1/rpc/'.length);
   if(lane==='identity'&&canonicalIdentityRpcAllowed(name,readOnly)&&
-    (name!=='tw_d2_request_attachment_removal'||route.path.endsWith('/remove')))return MAX_STORAGE_JSON_RESPONSE;
+    (name==='tw_c2_session'||name===storageMetadataRpcForRoute(route.path,route.method)))return MAX_STORAGE_JSON_RESPONSE;
   if(lane==='user-storage'&&userStorageRpcAllowed(name,readOnly))return MAX_STORAGE_JSON_RESPONSE;
   return fail();
  }

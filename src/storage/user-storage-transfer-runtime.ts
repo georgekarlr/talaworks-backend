@@ -33,7 +33,7 @@ export function createUserStorageTransferRuntime(config:UserStorageTransferRunti
   config.managed.length+config.byos.length<1||config.managed.length+config.byos.length>32)return fail();
  const managed=Object.freeze(config.managed.map(x=>Object.freeze(parseScopedByosKeyConfig(x))));
  const byos=Object.freeze(config.byos.map(x=>Object.freeze(parseScopedByosKeyConfig(x))));
- const manifest=buildDestinationManifest(managed,byos);
+ const manifest=Object.freeze(buildDestinationManifest(managed,byos).map(x=>Object.freeze(x)));
  const requestSignal=config.signal;
  const scope=createStorageRepositoryScope(config.verify,manifest,config.actor,requestSignal);
  const domain=createUserStorageDomainRepositories(config.ports.client,scope);
@@ -71,7 +71,7 @@ export function createUserStorageTransferRuntime(config:UserStorageTransferRunti
   commit:(s:MultipartScope,sid:string,signal:AbortSignal)=>binary(signal,x=>multi.commit(s,sid,x))
  });
  return Object.freeze({
-  domain,
+  manifest,domain,
   transfer:(input:SingleInput,signal:AbortSignal)=>binary(signal,x=>single.transfer(input,x)),
   transferOwned:(input:OwnedSingleInput,signal:AbortSignal)=>binary(signal,x=>{
    const {body,...request}=input;

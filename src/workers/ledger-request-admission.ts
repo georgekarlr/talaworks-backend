@@ -17,7 +17,7 @@ const busy=():never=>{throw new ApiError(429,'TRY_AGAIN_LATER');};
 const bearer=/^Bearer [A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
 const same=(a:VerifiedActor,b:VerifiedActor)=>a?.principalId===b.principalId&&a?.sessionId===b.sessionId;
 const cancel=(r:Response|undefined)=>{if(r?.body&&!r.body.locked)void r.body.cancel().catch(()=>{});};
-async function bounded<T>(signal:AbortSignal,work:()=>Promise<T>,late?:(value:T)=>void):Promise<T>{
+export async function withinStorageDeadline<T>(signal:AbortSignal,work:()=>Promise<T>,late?:(value:T)=>void):Promise<T>{
  if(signal.aborted)return fail();
  let abort=()=>{};
  const stop=new Promise<never>((_,reject)=>{abort=()=>reject(new ApiError(503,'SERVICE_UNAVAILABLE'));});
@@ -51,7 +51,7 @@ export function createLedgerRequestAdmission(project:string,apiOrigin:string){
  let inFlight=0,heavy=0;
  const actors=new Set<string>();
  return Object.freeze({
-  async run(request:Request,pinned:VerifiedActor,verify:(token:string)=>Promise<VerifiedActor>,work:(context:LedgerRequestContext)=>Promise<Response>){
+  async run(request:Request,pinned:VerifiedActor,verify:(token:string,signal:AbortSignal)=>Promise<VerifiedActor>,work:(context:LedgerRequestContext)=>Promise<Response>){
    const u=new URL(request.url),route=Object.freeze({path:u.pathname,method:request.method}),definition=storageRoute(route.path);
    const kind=hostedStorageAdmission(route.path,route.method),authorization=request.headers.get('authorization');
    if(u.origin!==apiOrigin||u.username||u.password||u.hash||!definition||!kind||
@@ -66,7 +66,7 @@ export function createLedgerRequestAdmission(project:string,apiOrigin:string){
    function live(){if(!open||failed||signal.aborted)return fail();}
    async function liveActor(){
     live();
-    const current=await bounded(signal,()=>verify(authorization!.slice(7)));
+    const current=await withinStorageDeadline(signal,()=>verify(authorization!.slice(7),signal));
     live();if(!same(current,actor))return fail();
     return {...actor};
    }
@@ -82,7 +82,7 @@ export function createLedgerRequestAdmission(project:string,apiOrigin:string){
       const max=storageOutboundResponseLimit(project,route,lane,input,init);
       if(lane!=='provider'&&new Headers(init?.headers).get('authorization')!==authorization)return fail();
       const operationSignal=AbortSignal.any([signal,...(init?.signal?[init.signal]:[])]);
-      response=await bounded(operationSignal,()=>http(input,{...init,signal:operationSignal,redirect:'manual',cache:'no-store'}),cancel);
+      response=await withinStorageDeadline(operationSignal,()=>http(input,{...init,signal:operationSignal,redirect:'manual',cache:'no-store'}),cancel);
       live();
       if(response.status>=500)return fail();
       const output=await buffered(response,max,operationSignal);
@@ -102,7 +102,7 @@ export function createLedgerRequestAdmission(project:string,apiOrigin:string){
     actors.add(actor.principalId);active=true;
     if(definition.admission!=='local'){heavy++;heavyActive=true;}
     const context=Object.freeze({actor,signal,transport,verify:liveActor});
-    result=await bounded(signal,()=>work(context),cancel);
+    result=await withinStorageDeadline(signal,()=>work(context),cancel);
     live();if(pending)return fail();
     // Stop further transport use before consuming the application response.
     open=false;
@@ -110,7 +110,7 @@ export function createLedgerRequestAdmission(project:string,apiOrigin:string){
     const output=await buffered(result,max,signal);
     if(failed||pending||signal.aborted)return fail();
     return output;
-   }catch(e){cancel(result);if(e instanceof ApiError&&e.status===429)return busy();return fail();}
+   }catch(e){cancel(result);if(!failed&&!pending&&!signal.aborted&&e instanceof ApiError)throw e;return fail();}
    finally{
     open=false;closed.abort();
     if(active)actors.delete(actor.principalId);

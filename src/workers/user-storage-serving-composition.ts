@@ -10,7 +10,7 @@ import type {createUserStorageTransferRuntime} from '../storage/user-storage-tra
 import {storageId} from '../storage/user-storage-repository-scope.ts';
 import {storageRoute} from './storage-routes.ts';
 import {planStorageBody,normalizeStorageRequest,validateStorageQuery,storageAllowedHeaders} from './storage-request.ts';
-import {createLedgerRequestAdmission,type LedgerRequestContext} from './ledger-request-admission.ts';
+import {createLedgerRequestAdmission,withinStorageDeadline,type LedgerRequestContext} from './ledger-request-admission.ts';
 import {createRequestDestinationSelector} from './request-destination-selector.ts';
 import {createStorageMetadataAdapter,metadataRoute,type MetadataRpc} from './storage-metadata-adapter.ts';
 import {createUserStorageApiAdapter} from './user-storage-api-adapter.ts';
@@ -18,7 +18,7 @@ type Runtime=ReturnType<typeof createUserStorageTransferRuntime>;
 type Reader=Pick<PrivateObjectStore,'destinationId'|'reader'>;
 type Features=Readonly<{base:boolean;staffPages:boolean;staffTransfers:boolean;releasedPages:boolean;multipart:boolean;staffMultipart:boolean}>;
 type ScopePorts=Readonly<{storage:UserStorageRequestPorts;metadata:MetadataRpc}>;
-type Config=Readonly<{
+export type UserStorageServingConfig=Readonly<{
  project:string;apiOrigin:string;frontendOrigin:string;
  catalog:readonly RuntimeDestination[];features:Features;
  // Trusted server-side decision. Defaults closed independently of route flags.
@@ -38,7 +38,7 @@ const publicCodes:Readonly<Record<number,readonly string[]>>=Object.freeze({
  405:['METHOD_NOT_ALLOWED'],409:['CONFLICT_REFRESH_AND_RETRY','REVISION_CONFLICT','ATTACHMENT_TRANSFER_UNCONFIRMED','ATTACHMENT_RESERVATION_UNCONFIRMED'],
  413:['REQUEST_TOO_LARGE'],415:['JSON_REQUIRED','BINARY_REQUIRED'],429:['TRY_AGAIN_LATER','RATE_LIMITED'],503:['SERVICE_UNAVAILABLE','MULTIPART_OUTCOME_UNCONFIRMED']
 });
-export function createUserStorageServingComposition(config:Config){
+export function createUserStorageServingComposition(config:UserStorageServingConfig){
  if(!config||!config.frontendOrigin.startsWith('https://')||new URL(config.frontendOrigin).origin!==config.frontendOrigin||
   typeof config.limit!=='function'||typeof config.verify!=='function'||typeof config.ports!=='function'||typeof config.runtime!=='function')return fail();
  const {apiOrigin,frontendOrigin}=config,features=Object.freeze({...config.features});
@@ -79,11 +79,11 @@ export function createUserStorageServingComposition(config:Config){
    entering++;entered=true;
    const initial=AbortSignal.any([request.signal,AbortSignal.timeout(10000)]);
    if(initial.aborted)return fail();
-   if(await config.limit(request,initial)!==true)return error(429,'RATE_LIMITED');
+   if(await withinStorageDeadline(initial,()=>config.limit(request,initial))!==true)return error(429,'RATE_LIMITED');
    if(initial.aborted)return fail();
-   const actor=await config.verify(authorization.slice(7),initial);
+   const actor=await withinStorageDeadline(initial,()=>config.verify(authorization.slice(7),initial));
    if(initial.aborted||!storageId(actor?.principalId)||!storageId(actor?.sessionId))return error(403,'ACCESS_DENIED');
-   const result=await admission.run(request,actor,t=>config.verify(t,request.signal),async context=>{
+   const result=await admission.run(request,actor,(t,signal)=>config.verify(t,signal),async context=>{
     const normalized=await normalizeStorageRequest(request,plan,undefined,context.signal);
     const ports=config.ports(context,normalized);
     if(metadata)return createStorageMetadataAdapter(ports.metadata,cancellationReviewed)(normalized,context.signal);
