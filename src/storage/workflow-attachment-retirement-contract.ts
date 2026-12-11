@@ -23,3 +23,26 @@ export function parseClosedRetirementReceipt(raw:unknown,q:ReturnType<typeof par
  const v=exact(raw,'reservationId,state');if(v.reservationId!==q.reservationId||v.state!=='retired-unclaimed')return fail();
  return Object.freeze({reservationId:q.reservationId,state:'retired-unclaimed' as const});
 }
+
+export function parseClosedReservationPageInput(raw:unknown){
+ const q=exact(raw,'after,limit,organizationId');
+ if(!storageId(q.organizationId)||!(q.after===null||storageId(q.after))||typeof q.limit!=='number'||!Number.isSafeInteger(q.limit)||q.limit<1||q.limit>10)return fail();
+ return Object.freeze({organizationId:q.organizationId,after:q.after,limit:q.limit});
+}
+export function parseClosedReservationPage(raw:unknown,q:ReturnType<typeof parseClosedReservationPageInput>){
+ const p=exact(raw,'items,nextAfter,organizationId');
+ if(p.organizationId!==q.organizationId||!Array.isArray(p.items)||p.items.length>q.limit)return fail();
+ let last=q.after;
+ const items=Object.freeze(p.items.map(raw=>{
+  const x=exact(raw,'bytes,fieldId,groupId,kind,reservationId,submissionId');
+  if(!storageId(x.reservationId)||last!==null&&x.reservationId<=last||!storageId(x.groupId)||!storageId(x.submissionId)||!storageId(x.fieldId)||
+   typeof x.bytes!=='number'||!Number.isSafeInteger(x.bytes)||x.bytes<1||x.bytes>10485760||!['closed-unclaimed','closed-unspent'].includes(String(x.kind)))return fail();
+  last=x.reservationId;return Object.freeze({...x});
+ }));
+ if(p.nextAfter!==null&&(!storageId(p.nextAfter)||p.nextAfter!==last||items.length!==q.limit))return fail();
+ return Object.freeze({organizationId:q.organizationId,items,nextAfter:p.nextAfter});
+}
+export function parseUnspentRetirementReceipt(raw:unknown,q:ReturnType<typeof parseClosedRetirement>){
+ const v=exact(raw,'reservationId,state');if(v.reservationId!==q.reservationId||v.state!=='retired-unspent')return fail();
+ return Object.freeze({reservationId:q.reservationId,state:'retired-unspent' as const});
+}
