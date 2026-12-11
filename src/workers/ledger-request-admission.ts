@@ -7,6 +7,7 @@ import type {VerifiedActor} from '../storage/transfer-repository.ts';
 import {storageId} from '../storage/user-storage-repository-scope.ts';
 import {MAX_STAGED_BYTES} from '../storage/staged-object-verifier.ts';
 import {storageRoute,hostedStorageAdmission} from './storage-routes.ts';
+import {workflowTransferRoute,workflowOutboundResponseLimit} from './workflow-storage-route.ts';
 import {collectStorageResponse,MAX_STORAGE_JSON_RESPONSE} from './storage-response.ts';
 import {storageOutboundResponseLimit,type StorageOutboundLane} from './user-storage-outbound-policy.ts';
 // Application work bounds inherited from the historical source. They are
@@ -46,14 +47,17 @@ export type LedgerRequestContext=Readonly<{
  transport:(lane:StorageOutboundLane,http:typeof fetch)=>typeof fetch;
  verify:()=>Promise<VerifiedActor>;
 }>;
-export function createLedgerRequestAdmission(project:string,apiOrigin:string){
+export function createLedgerRequestAdmission(project:string,apiOrigin:string,options?:Readonly<{workflowCandidate?:boolean}>){
+ const workflowCandidate=options?.workflowCandidate===true;
  if(!/^https:\/\/[a-z0-9]+\.supabase\.co$/.test(project)||!apiOrigin.startsWith('https://')||new URL(apiOrigin).origin!==apiOrigin)return fail();
  let inFlight=0,heavy=0;
  const actors=new Set<string>();
  return Object.freeze({
   async run(request:Request,pinned:VerifiedActor,verify:(token:string,signal:AbortSignal)=>Promise<VerifiedActor>,work:(context:LedgerRequestContext)=>Promise<Response>){
-   const u=new URL(request.url),route=Object.freeze({path:u.pathname,method:request.method}),definition=storageRoute(route.path);
-   const kind=hostedStorageAdmission(route.path,route.method),authorization=request.headers.get('authorization');
+   const u=new URL(request.url),route=Object.freeze({path:u.pathname,method:request.method});
+   const workflow=workflowCandidate&&route.method==='POST'&&!!workflowTransferRoute(route.path);
+   const definition=workflow?{query:'none',admission:'write'} as const:storageRoute(route.path);
+   const kind=workflow?'write':hostedStorageAdmission(route.path,route.method),authorization=request.headers.get('authorization');
    if(u.origin!==apiOrigin||u.username||u.password||u.hash||!definition||!kind||
     (definition.query==='none'&&u.search)||request.signal.aborted||!storageId(pinned?.principalId)||!storageId(pinned?.sessionId)||
     !authorization||authorization.length>8200||!bearer.test(authorization)||typeof verify!=='function'||typeof work!=='function')return fail();
@@ -79,7 +83,7 @@ export function createLedgerRequestAdmission(project:string,apiOrigin:string){
       live();
       if(pending||++calls>STORAGE_REQUEST_BOUNDS.outbound)return fail();
       pending=true;entered=true;
-      const max=storageOutboundResponseLimit(project,route,lane,input,init);
+      const max=workflow?workflowOutboundResponseLimit(project,lane,input,init):storageOutboundResponseLimit(project,route,lane,input,init);
       if(lane!=='provider'&&new Headers(init?.headers).get('authorization')!==authorization)return fail();
       const operationSignal=AbortSignal.any([signal,...(init?.signal?[init.signal]:[])]);
       response=await withinStorageDeadline(operationSignal,()=>http(input,{...init,signal:operationSignal,redirect:'manual',cache:'no-store'}),cancel);

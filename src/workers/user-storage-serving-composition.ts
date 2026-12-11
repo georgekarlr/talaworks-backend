@@ -38,7 +38,7 @@ const publicCodes:Readonly<Record<number,readonly string[]>>=Object.freeze({
  405:['METHOD_NOT_ALLOWED'],409:['CONFLICT_REFRESH_AND_RETRY','REVISION_CONFLICT','ATTACHMENT_TRANSFER_UNCONFIRMED','ATTACHMENT_RESERVATION_UNCONFIRMED'],
  413:['REQUEST_TOO_LARGE'],415:['JSON_REQUIRED','BINARY_REQUIRED'],429:['TRY_AGAIN_LATER','RATE_LIMITED'],503:['SERVICE_UNAVAILABLE','MULTIPART_OUTCOME_UNCONFIRMED']
 });
-export function createUserStorageServingComposition(config:UserStorageServingConfig){
+export function createUserStorageServingComposition(config:UserStorageServingConfig,sharedAdmission?:ReturnType<typeof createLedgerRequestAdmission>){
  if(!config||!config.frontendOrigin.startsWith('https://')||new URL(config.frontendOrigin).origin!==config.frontendOrigin||
   typeof config.limit!=='function'||typeof config.verify!=='function'||typeof config.ports!=='function'||typeof config.runtime!=='function')return fail();
  const {apiOrigin,frontendOrigin}=config,features=Object.freeze({...config.features});
@@ -46,7 +46,7 @@ export function createUserStorageServingComposition(config:UserStorageServingCon
  if(Object.keys(features).sort().join(',')!==keys.join(',')||Object.values(features).some(v=>typeof v!=='boolean')||
   !features.base&&Object.values(features).some(Boolean)||features.staffTransfers&&!features.staffPages||
   features.staffMultipart&&(!features.staffTransfers||!features.multipart))return fail();
- const select=createRequestDestinationSelector(config.catalog,apiOrigin),admission=createLedgerRequestAdmission(config.project,apiOrigin);
+ const select=createRequestDestinationSelector(config.catalog,apiOrigin),admission=sharedAdmission??createLedgerRequestAdmission(config.project,apiOrigin);
  const cancellationReviewed=config.cancellationReviewed===true;
  let entering=0;
  return async(request:Request):Promise<Response>=>{
