@@ -1,3 +1,4 @@
+import {projectOrganizationDetail} from './organization-detail.ts';
 import {staffPageRequest,staffPageProjection,staffCommandInput,staffCommandReceipt} from './staff-output-page.ts';
 import {parseOutputCommand} from '../storage/output-management-repository.ts';
 import { createServer } from 'node:http';
@@ -379,7 +380,7 @@ export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch, 
       const org=path.match(/^\/api\/v1\/organizations\/([^/]+)(?:\/(invitations|members)(?:\/([^/]+))?)?$/);
       if(org) {
         const oid=id(org[1]);
-        if(!org[2] && method==='GET') return json(res,200,await gateway.rpc('tw_c2_org_detail',token,{p_org:oid}));
+        if(!org[2] && method==='GET') return json(res,200,projectOrganizationDetail(await gateway.rpc('tw_c2_org_detail',token,{p_org:oid}),oid));
         if(org[2]==='invitations' && !org[3] && method==='POST') {
           const b=await body(req);
           if(Object.keys(b).some(k=>!['email','createGroups'].includes(k)) || (b.createGroups!==undefined && typeof b.createGroups!=='boolean')) throw new ApiError(400,'INVALID_REQUEST');
