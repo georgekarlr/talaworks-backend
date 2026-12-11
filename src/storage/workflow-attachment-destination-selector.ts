@@ -13,8 +13,8 @@ function descriptor(raw:unknown):Readonly<RuntimeDestination>{
 }
 type RuntimeConfig=Parameters<typeof createWorkflowAttachmentRequestRuntime>[0];
 type Config=Omit<RuntimeConfig,'manifest'|'destinationId'>&Readonly<{catalog:readonly RuntimeDestination[]}>;
-export async function createSelectedWorkflowAttachmentRuntime(config:Config){
- const {verify,signal,sign,transport,resolveReader}=config;
+export async function resolveWorkflowAttachmentDestination(config:Omit<Config,'resolveReader'>){
+ const {verify,signal,sign,transport}=config;
  const actor=Object.freeze({principalId:config.actor.principalId,sessionId:config.actor.sessionId});
  const request=parseWorkflowTransferRequest(config.request);
  if(!storageId(actor.principalId)||!storageId(actor.sessionId)||!Array.isArray(config.catalog)||config.catalog.length<1||config.catalog.length>1024||signal.aborted)return fail();
@@ -38,5 +38,10 @@ export async function createSelectedWorkflowAttachmentRuntime(config:Config){
  if(!known||known.mode!==selected.mode||known.fingerprint!==selected.fingerprint)return fail();
  // No caller-supplied destination selection and no fallback to another
  // catalog entry. Subsequent SQL transactions independently recheck binding.
- return createWorkflowAttachmentRequestRuntime({actor,verify,signal,sign,transport,resolveReader,request,manifest:[known],destinationId:known.destinationId});
+ return Object.freeze({actor,request,destination:known});
+}
+export async function createSelectedWorkflowAttachmentRuntime(config:Config){
+ const {actor,request,destination}=await resolveWorkflowAttachmentDestination(config);
+ const {verify,signal,sign,transport,resolveReader}=config;
+ return createWorkflowAttachmentRequestRuntime({actor,verify,signal,sign,transport,resolveReader,request,manifest:[destination],destinationId:destination.destinationId});
 }

@@ -6,6 +6,13 @@ import {parseWorkflowTransferRequest,parseWorkflowReservationInput,parseWorkflow
 import {parseWorkflowAttachmentReadScope} from './workflow-attachment-read-contract.ts';
 import {WORKFLOW_SINGLE_LIMIT} from './workflow-attachment-transaction-contract.ts';
 export const WORKFLOW_SIGNED_FIELDS={
+ multipartDiscover:["p_destination","p_fingerprint","p_mode","p_request"],
+ multipartClaim:["p_destination","p_fingerprint","p_mode","p_request"],
+ multipartWork:["p_attempt","p_destination","p_fingerprint","p_mode","p_request"],
+ multipartSpend:["p_attempt","p_destination","p_fingerprint","p_intent","p_mode","p_operation","p_part_sha1","p_part_sha256","p_request","p_sequence"],
+ multipartObserve:["p_attempt","p_destination","p_fingerprint","p_intent","p_mode","p_operation","p_provider","p_request","p_result"],
+ multipartStoredTarget:["p_attempt","p_destination","p_fingerprint","p_mode","p_request"],
+ multipartPublish:["p_attempt","p_bytes","p_destination","p_fingerprint","p_generation","p_mime","p_mode","p_request","p_sha256"],
  cancel:['p_request'],
  reservationPage:['p_after','p_limit','p_request'],
   reserve: ["p_request"],
@@ -87,8 +94,11 @@ export function workflowSignedPayload(op:WorkflowSignedOperation,raw:unknown){
   const v=p[k];
   if((k==='p_attempt'||k==='p_operation')&&!storageId(v))return fail();
   if(['p_intent','p_result','p_sha256'].includes(k)&&!hash(v))return fail();
-  if(k==='p_generation'&&!generation(v))return fail();
-  if(k==='p_bytes'&&(typeof v!=='number'||!Number.isSafeInteger(v)||v<1||v>WORKFLOW_SINGLE_LIMIT))return fail();
+  if((k==='p_generation'||k==='p_provider')&&!generation(v))return fail();
+  if(k==='p_sequence'&&(typeof v!=='number'||!Number.isInteger(v)||v<1||v>4))return fail();
+  if(k==='p_part_sha1'&&(p.p_sequence===2||p.p_sequence===3?typeof v!=='string'||!/^[a-f0-9]{40}$/.test(v):v!==null))return fail();
+  if(k==='p_part_sha256'&&(p.p_sequence===2||p.p_sequence===3?!hash(v):v!==null))return fail();
+  if(k==='p_bytes'&&(typeof v!=='number'||!Number.isSafeInteger(v)||v<1||v>(op==='multipartPublish'?10485760:WORKFLOW_SINGLE_LIMIT)||op==='multipartPublish'&&v<=WORKFLOW_SINGLE_LIMIT))return fail();
   if(k==='p_mime'&&!isAttachmentMime(v))return fail();
  }
  return Object.freeze({...p,p_request:request});
