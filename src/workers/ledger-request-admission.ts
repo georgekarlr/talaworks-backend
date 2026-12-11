@@ -115,7 +115,7 @@ export function createLedgerRequestAdmission(project:string,apiOrigin:string,opt
     live();if(pending)return fail();
     // Stop further transport use before consuming the application response.
     open=false;
-    const max=recovery?4096:route.path.endsWith('/download')&&result.status===200?MAX_STAGED_BYTES:MAX_STORAGE_JSON_RESPONSE;
+    const max=recovery?(recovery.kind==='recoveryJobs'?8192:4096):route.path.endsWith('/download')&&result.status===200?MAX_STAGED_BYTES:MAX_STORAGE_JSON_RESPONSE;
     const output=await buffered(result,max,signal);
     if(failed||pending||signal.aborted)return fail();
     return output;

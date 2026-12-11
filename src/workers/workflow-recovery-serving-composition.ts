@@ -9,6 +9,7 @@ import {createWorkflowProofSigner} from '../storage/workflow-attachment-signed-c
 import {createWorkflowPrivateTransport} from '../storage/workflow-attachment-private-transport.ts';
 import {createWorkflowRecoveryInspection} from '../storage/workflow-attachment-recovery-inspection.ts';
 import {createWorkflowSignedRemovalRuntime} from '../storage/workflow-attachment-signed-removal-runtime.ts';
+import {parseRecoveryPageInput,parseRecoveryJobsPage,parseRecoveryRenewReceipt} from '../storage/workflow-attachment-recovery-continuation.ts';
 import {parseWorkflowRecoveryCommand} from '../storage/workflow-attachment-recovery-contract.ts';
 import {createLedgerRequestAdmission,withinStorageDeadline,type LedgerRequestContext} from './ledger-request-admission.ts';
 import {normalizeStorageRequest} from './storage-request.ts';
@@ -74,7 +75,7 @@ function serving(config:Common,surface:WorkflowRecoverySurface,action:Action){
    const result=await admission.run(request,actor,verify,async context=>{
     const normalized=await normalizeStorageRequest(request,plan.body,undefined,context.signal);
     let raw:unknown;try{raw=await normalized.json();}catch{throw new ApiError(400,'INVALID_REQUEST');}
-    if(route.kind!=='recoveryApprove')confirmation(raw);
+    if(route.kind!=='recoveryApprove'&&route.kind!=='recoveryJobs')confirmation(raw);
     const proof=proofSecrets(context),sign=createWorkflowProofSigner(proof.proofKey);
     const transport=createWorkflowPrivateTransport({project,publishableKey:proof.publishableKey,authorization,actor:context.actor,signal:context.signal,http:context.transport('user-storage',http)});
     const value=await action(route.kind,route.jobId,raw,context,sign,transport);
@@ -92,6 +93,16 @@ function serving(config:Common,surface:WorkflowRecoverySurface,action:Action){
 export function createWorkflowInspectionServingCandidate(c:WorkflowInspectionServingConfig){
  if(typeof c.inspectionSecrets!=='function')return fail();
  return serving(c,'inspection',async(kind,jobId,raw,context,sign,transport)=>{
+  if(kind==='recoveryJobs'){
+   let q;try{q=parseRecoveryPageInput(raw);}catch{throw new ApiError(400,'INVALID_REQUEST');}
+   const proof=await sign('recoveryJobs',context.actor,{p_request:q});
+   const v=parseRecoveryJobsPage(await transport(proof,context.signal),q);await context.verify();return v;
+  }
+  if(kind==='recoveryRenew'){
+   if(!storageId(jobId))return fail();
+   const proof=await sign('recoveryRenew',context.actor,{p_request:{jobId,confirm:true}});
+   const v=parseRecoveryRenewReceipt(await transport(proof,context.signal),jobId,'inspection');await context.verify();return v;
+  }
   if(kind==='recoveryApprove'){
    let q;try{q=parseWorkflowRecoveryCommand('recoveryApprove',raw);}catch{throw new ApiError(400,'INVALID_REQUEST');}
    const proof=await sign('recoveryApprove',context.actor,{p_request:q});
@@ -110,6 +121,10 @@ export function createWorkflowCleanupServingCandidate(c:WorkflowCleanupServingCo
  if(typeof c.cleanupSecrets!=='function'||typeof c.assertQuiescent!=='function')return fail();
  return serving(c,'cleanup',async(kind,jobId,_raw,context,sign,transport)=>{
   if(!storageId(jobId))return fail();
+  if(kind==='removalRenew'){
+   const proof=await sign('removalRenew',context.actor,{p_request:{jobId,confirm:true}});
+   const v=parseRecoveryRenewReceipt(await transport(proof,context.signal),jobId,'removal');await context.verify();return v;
+  }
   if(kind==='removalApprove'){
    const proof=await sign('removalApprove',context.actor,{p_request:{jobId,confirm:true}});
    return approval(await transport(proof,context.signal),jobId);

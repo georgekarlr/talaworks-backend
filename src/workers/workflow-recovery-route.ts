@@ -5,15 +5,18 @@ import type {StorageOutboundLane} from './user-storage-outbound-policy.ts';
 const fail=():never=>{throw new ApiError(503,'SERVICE_UNAVAILABLE');};
 const bad=():never=>{throw new ApiError(400,'INVALID_REQUEST');};
 export type WorkflowRecoverySurface='inspection'|'cleanup';
-export type WorkflowRecoveryRouteKind='recoveryApprove'|'recoveryInspect'|'removalApprove'|'removalExecute';
+export type WorkflowRecoveryRouteKind='recoveryApprove'|'recoveryInspect'|'removalApprove'|'removalExecute'|'recoveryJobs'|'recoveryRenew'|'removalRenew';
 const prefix='/api/v1/workflow-attachment-recovery';
 const uuid='([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})';
 const patterns=[
+ ['inspection','recoveryRenew',new RegExp('^'+prefix+'/jobs/'+uuid+'/renew$')],
+ ['cleanup','removalRenew',new RegExp('^'+prefix+'/jobs/'+uuid+'/removal-renew$')],
  ['inspection','recoveryInspect',new RegExp('^'+prefix+'/jobs/'+uuid+'/inspect$')],
  ['cleanup','removalApprove',new RegExp('^'+prefix+'/jobs/'+uuid+'/removal-approve$')],
  ['cleanup','removalExecute',new RegExp('^'+prefix+'/jobs/'+uuid+'/remove$')]
 ] as const;
 export function workflowRecoveryRoute(path:string,surface:WorkflowRecoverySurface){
+ if(surface==='inspection'&&path===prefix+'/jobs/page')return Object.freeze({kind:'recoveryJobs' as const,method:'POST' as const,jobId:null});
  if(surface==='inspection'&&path===prefix+'/approve')return Object.freeze({kind:'recoveryApprove' as const,method:'POST' as const,jobId:null});
  for(const [allowed,kind,p] of patterns){
   if(allowed!==surface)continue;
@@ -37,6 +40,7 @@ export function planWorkflowRecoveryRequest(request:Request,surface:WorkflowReco
  return {route,body:{kind:'json' as const,length,max:length??1024,headers}};
 }
 const operations:Record<WorkflowRecoveryRouteKind,readonly string[]>={
+ recoveryJobs:['workflow.recoveryJobs'],recoveryRenew:['workflow.recoveryRenew'],removalRenew:['workflow.removalRenew'],
  recoveryApprove:['workflow.recoveryApprove'],recoveryInspect:['workflow.recoveryOpen','workflow.recoveryObserve'],
  removalApprove:['workflow.removalApprove'],removalExecute:['workflow.removalTarget','workflow.removalSpend','workflow.removalTerminal']
 };
