@@ -30,7 +30,7 @@ export function createWorkflowAttachmentEndpoints(config:Config){
    // Exact server-derived reservation metadata, never supplied by browser.
    if(!v||typeof v!=='object'||Array.isArray(v))return fail();
    const p=v as Record<string,unknown>;
-   if(typeof p.bytes!=='number'||!Number.isSafeInteger(p.bytes)||p.bytes<1||p.bytes>5000000||!isAttachmentMime(p.mime))return fail();
+   if(typeof p.bytes!=='number'||!Number.isSafeInteger(p.bytes)||p.bytes<1||p.bytes>10485760||!isAttachmentMime(p.mime))return fail();
    if(Object.keys(p).sort().join(',')!=='attachmentId,bytes,fieldId,mime,reservationId,state,stepRevision,submissionId,submissionRevision,visitRevision'||
     !storageId(p.attachmentId)||p.reservationId!==q.reservationId||p.fieldId!==q.scope.fieldId||p.submissionId!==q.scope.submissionId||
     p.visitRevision!==q.scope.visitRevision+1||p.stepRevision!==q.scope.stepRevision||p.submissionRevision!==q.scope.submissionRevision+1||p.state!=='committed')return fail();

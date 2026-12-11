@@ -5,7 +5,7 @@ import {parseDownloadTarget} from './attachment-download.ts';
 import type {RuntimeDestination} from './destination-manifest.ts';
 const fail=():never=>{throw Error('WORKFLOW_ATTACHMENT_READ_UNAVAILABLE');};
 const revision=(x:unknown):x is number=>typeof x==='number'&&Number.isSafeInteger(x)&&x>=1&&x<=2147483646;
-const bytes=(x:unknown):x is number=>typeof x==='number'&&Number.isSafeInteger(x)&&x>=1&&x<=5000000;
+const bytes=(x:unknown):x is number=>typeof x==='number'&&Number.isSafeInteger(x)&&x>=1&&x<=10485760;
 function exact(raw:unknown,keys:string):Record<string,unknown>{
  if(!raw||typeof raw!=='object'||Array.isArray(raw)||Object.keys(raw).sort().join(',')!==keys)return fail();
  return raw as Record<string,unknown>;

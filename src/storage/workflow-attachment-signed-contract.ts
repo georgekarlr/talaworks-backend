@@ -86,7 +86,7 @@ export function workflowSignedPayload(op:WorkflowSignedOperation,raw:unknown){
  const request=op==='cancel'?parseWorkflowCancellationInput(p.p_request):op==='reservationPage'?parseWorkflowAttachmentScope(p.p_request):op==='reserve'?parseWorkflowReservationInput(p.p_request):op==='page'||op==='downloadTarget'?parseWorkflowAttachmentReadScope(p.p_request):parseWorkflowTransferRequest(p.p_request);
  if(op==='reserve'){
   const q=parseWorkflowReservationInput(request);
-  if(q.bytes>WORKFLOW_SINGLE_LIMIT||q.scope.visitRevision>2147483644||q.scope.submissionRevision>2147483644)return fail();
+  if(q.bytes>10485760||q.scope.visitRevision>2147483644||q.scope.submissionRevision>2147483644)return fail();
  }
  if((op==='page'||op==='reservationPage')&&(!(p.p_after===null||storageId(p.p_after))||typeof p.p_limit!=='number'||!Number.isSafeInteger(p.p_limit)||p.p_limit<1||p.p_limit>50))return fail();
  if(op==='downloadTarget'&&!storageId(p.p_attachment))return fail();

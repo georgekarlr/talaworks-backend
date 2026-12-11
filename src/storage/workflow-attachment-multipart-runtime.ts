@@ -22,6 +22,9 @@ type Config=Readonly<{
  providerHttp:typeof fetch;
 }>;
 type Work=ReturnType<typeof parseWorkflowMultipartWork>;
+function progress(w:Work){
+ return Object.freeze({progress:w.progress,unresolvedSequence:w.unresolvedSequence,providerFinished:w.generation!==null,dispatchable:w.dispatchable});
+}
 export function createWorkflowMultipartRuntime(config:Config){
  const {signal,verify,sign,transport,providerHttp}=config;
  const actor=Object.freeze({...config.actor}),request=parseWorkflowTransferRequest(config.request);
@@ -119,26 +122,26 @@ export function createWorkflowMultipartRuntime(config:Config){
    let w:Work;
    if(raw===null){const p=parseMultipartProgress(await c.call('multipartClaim'));w=await c.work(p.sessionId);}
    else w=c.parse(raw);
-   if(w.progress.state!=='start_pending'||!w.dispatchable)return w.progress;
-   return (await c.dispatch(w,1,null)).progress;
+   if(w.progress.state!=='start_pending'||!w.dispatchable)return progress(w);
+   return progress(await c.dispatch(w,1,null));
   }),
-  status:(sid:string)=>once(async()=>{const c=await context();return (await c.work(sid)).progress;}),
+  status:(sid:string)=>once(async()=>{const c=await context();return progress(await c.work(sid));}),
   uploadPart:(sid:string,partNumber:number,handle:OwnedBody)=>once(async()=>{
    const bytes=owned.consume(handle);
    try{
     const c=await context(),w=await c.work(sid),g=partGeometry(w.progress,partNumber);
     if(bytes.byteLength!==g.bytes)return fail();
     const part=parsePartIntent({...g,sha1:createHash('sha1').update(bytes).digest('hex'),sha256:createHash('sha256').update(bytes).digest('hex')},w.progress);
-    if(partNumber<=w.intents.length){if(JSON.stringify(part)!==JSON.stringify(w.intents[partNumber-1]))return fail();return w.progress;}
+    if(partNumber<=w.intents.length){if(JSON.stringify(part)!==JSON.stringify(w.intents[partNumber-1]))return fail();return progress(w);}
     if(!w.dispatchable||w.progress.state!=='uploading'||partNumber!==w.intents.length+1)return fail();
-    return (await c.dispatch(w,partNumber+1,part,bytes)).progress;
+    return progress(await c.dispatch(w,partNumber+1,part,bytes));
    }finally{bytes.fill(0);}
   }),
   finish:(sid:string)=>once(async()=>{
    const c=await context(),w=await c.work(sid);
-   if(w.generation!==null)return Object.freeze({progress:w.progress,providerFinished:true as const});
+   if(w.generation!==null||w.unresolvedSequence!==null)return progress(w);
    if(!w.dispatchable||w.progress.state!=='uploading'||w.intents.length!==w.progress.partCount)return fail();
-   const after=await c.dispatch(w,4,null);return Object.freeze({progress:after.progress,providerFinished:true as const});
+   const after=await c.dispatch(w,4,null);return progress(after);
   }),
   commit:(sid:string)=>once(async()=>{
    const c=await context(),w=await c.work(sid);
