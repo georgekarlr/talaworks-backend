@@ -1,25 +1,23 @@
 // Closed positive-only inspection. Uses existing B2 read/reconcile
 // methods; the inner HTTP lane cannot mutate or delete provider objects.
 import {createHash,createHmac} from 'node:crypto';
-import {createB2Access,boundedJson,createB2PrivateStore} from './b2-private-store.ts';
-import {createB2MultipartStore,type MultipartTarget} from './b2-multipart-store.ts';
-import {parseScopedByosKeyConfig,byosTransferAdapterConfig,destinationFingerprint,type ByosTransferConfig,type RuntimeDestination} from './destination-manifest.ts';
+import {createB2InspectionAccess,boundedJson,createB2InspectionReader} from './b2-private-store.ts';
+import {createB2MultipartInspectionStore,type MultipartTarget} from './b2-multipart-store.ts';
+import {parseProviderCredentialCatalog,byosTransferAdapterConfig,type ProviderCredentialEntry,type ByosTransferConfig,type RuntimeDestination} from './destination-manifest.ts';
 import {parseWorkflowRecoveryCommand,parseWorkflowRecoveryWork} from './workflow-attachment-recovery-contract.ts';
 import type {VerifiedActor} from './transfer-repository.ts';
 import type {createWorkflowProofSigner,WorkflowSignedCall,WorkflowSignedOperation} from './workflow-attachment-signed-contract.ts';
 import {storageId} from './user-storage-repository-scope.ts';
 const fail=():never=>{throw Error('WORKFLOW_RECOVERY_UNCONFIRMED');};
 const opaque=(v:unknown):v is string=>typeof v==='string'&&/^[A-Za-z0-9._-]{1,512}$/.test(v);
-type Config=Readonly<{actor:VerifiedActor;verify:()=>Promise<VerifiedActor>;signal:AbortSignal;managed:readonly ByosTransferConfig[];byos:readonly ByosTransferConfig[];
+type Config=Readonly<{actor:VerifiedActor;verify:()=>Promise<VerifiedActor>;signal:AbortSignal;inspectionCatalog:readonly ProviderCredentialEntry<'inspection'>[];
  intentKey:Uint8Array;sign:ReturnType<typeof createWorkflowProofSigner>;transport:(call:WorkflowSignedCall,signal:AbortSignal)=>Promise<unknown>;providerHttp:typeof fetch}>;
 export function createWorkflowRecoveryInspection(config:Config){
  const actor=Object.freeze({...config.actor}),{verify,signal,sign,transport,providerHttp}=config;
  if(!storageId(actor.principalId)||!storageId(actor.sessionId)||!(config.intentKey instanceof Uint8Array)||config.intentKey.length!==32||config.intentKey.every(x=>x===0)||signal.aborted)return fail();
  const key=new Uint8Array(config.intentKey),catalog:RuntimeDestination[]=[],index=new Map<string,ByosTransferConfig>();
- if(!Array.isArray(config.managed)||!Array.isArray(config.byos)||config.managed.length+config.byos.length>1024)return fail();
- for(const mode of ['talaworks_managed','byos'] as const)for(const raw of mode==='byos'?config.byos:config.managed){
-  const d=Object.freeze(parseScopedByosKeyConfig(raw));if(index.has(d.destinationId))return fail();
-  index.set(d.destinationId,d);catalog.push(Object.freeze({destinationId:d.destinationId,mode,fingerprint:destinationFingerprint(mode,d)}));
+ for(const entry of parseProviderCredentialCatalog(config.inspectionCatalog,'inspection')){
+  index.set(entry.destination.destinationId,entry.config);catalog.push(entry.destination);
  }
  let used=false;
  async function live(){const a=await verify();if(signal.aborted||a.principalId!==actor.principalId||a.sessionId!==actor.sessionId)return fail();}
@@ -57,7 +55,7 @@ export function createWorkflowRecoveryInspection(config:Config){
     else if(method==='GET'&&provider&&/^f[0-9]+\.backblazeb2\.com$/.test(u.hostname)&&u.pathname==='/b2api/v4/b2_download_file_by_id'&&[...u.searchParams.keys()].join(',')==='fileId'&&u.searchParams.get('fileId')===provider&&!init.body){}
     else if(method==='POST'&&/^api[0-9]+\.backblazeb2\.com$/.test(u.hostname)&&!u.search&&p.length===4&&p[1]==='b2api'&&p[2]==='v4'&&typeof init.body==='string'&&new TextEncoder().encode(init.body).byteLength<=65536){
      const x=JSON.parse(init.body);
-     if(p[3]==='b2_list_buckets'){}
+     if(p[3]==='b2_list_buckets'){if(Object.keys(x).sort().join(',')!=='accountId,bucketId'||x.accountId!==d.accountId||x.bucketId!==d.bucketId)return fail();}
      else if(p[3]==='b2_list_unfinished_large_files'){if(x.bucketId!==d.bucketId||x.namePrefix!==name||x.maxFileCount!==10)return fail();}
      else if(p[3]==='b2_list_file_versions'){if(x.bucketId!==d.bucketId||x.prefix!==name||x.maxFileCount!==10)return fail();}
      else if(p[3]==='b2_list_parts'){if(op.action!=='part'||x.fileId!==op.providerId||x.startPartNumber!==w.part?.partNumber||x.maxPartCount!==1)return fail();}
@@ -70,7 +68,7 @@ export function createWorkflowRecoveryInspection(config:Config){
    };
    async function verifyObject(id:string){
     provider=id;
-    const store=createB2PrivateStore(cfg,lane),h=createHash('sha256');let n=0;
+    const store=createB2InspectionReader(cfg,lane),h=createHash('sha256');let n=0;
     for await(const chunk of store.reader({objectId:w.objectId,generation:id}).read(w.objectId,w.bytes,signal)){
      if(signal.aborted||Date.now()>=w.jobExpiresAt||n+chunk.length>w.bytes)return fail();n+=chunk.length;h.update(chunk);
     }
@@ -79,7 +77,7 @@ export function createWorkflowRecoveryInspection(config:Config){
    try{
     let evidence:unknown;
     if(w.kind==='single'){
-     const access=createB2Access(cfg,lane,false,true),a=await access.authorize(signal);
+     const access=createB2InspectionAccess(cfg,lane),a=await access.authorize(signal);
      const post=(action:string,body:Record<string,unknown>)=>access.request(a.api+'/b2api/v4/'+action,{method:'POST',headers:{Authorization:a.auth,'Content-Type':'application/json'},body:JSON.stringify(body)},signal).then(boundedJson);
      const unfinished=await post('b2_list_unfinished_large_files',{bucketId:d.bucketId,namePrefix:name,maxFileCount:10});
      const versions=await post('b2_list_file_versions',{bucketId:d.bucketId,prefix:name,maxFileCount:10});
@@ -91,7 +89,7 @@ export function createWorkflowRecoveryInspection(config:Config){
     }else{
      if(typeof w.partBytes!=='number'||typeof w.partCount!=='number')return fail();
      const target:MultipartTarget={sessionId:w.attemptId,objectId:w.objectId,destinationId:w.destinationId,bytes:w.bytes,partBytes:w.partBytes,partCount:w.partCount,sha256:w.sha256,expiresAt:w.expiresAt};
-     const adapter=createB2MultipartStore(cfg,lane);
+     const adapter=createB2MultipartInspectionStore(cfg,lane);
      if(op.action==='start'){
       const x=await adapter.reconcileStart(target,signal);if(x.objectId!==w.objectId||!opaque(x.providerId))return fail();provider=x.providerId;evidence=x;
      }else{

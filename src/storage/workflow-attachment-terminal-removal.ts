@@ -21,7 +21,7 @@ export function parseWorkflowRemovalTarget(raw:unknown,jobId:string,destination:
  mode:destination.mode,fingerprint:destination.fingerprint,generation:v.generation,kind:v.kind,sha256:v.sha256,expiresAt:v.expiresAt});
 }
 type Target=ReturnType<typeof parseWorkflowRemovalTarget>;
-type Positive=Readonly<{generation:string;objectId:string;kind:Target['kind'];removalAcknowledged:true;exactAbsence:true}>;
+type Positive=Readonly<{generation:string;objectId:string;kind:Target['kind'];removalAcknowledged:true;exactAbsence:true;quiescenceDigest:string}>;
 type Config=Readonly<{actor:VerifiedActor;verify:()=>Promise<VerifiedActor>;signal:AbortSignal;destination:RuntimeDestination;intentKey:Uint8Array;
  target:(jobId:string,signal:AbortSignal)=>Promise<unknown>;
  spend:(jobId:string,operationId:string,intentDigest:string,signal:AbortSignal)=>Promise<unknown>;
@@ -49,8 +49,8 @@ export function createWorkflowTerminalRemoval(config:Config){
    await live(target.expiresAt);
    if(await config.spend(jobId,operationId,intent,signal)!==true)return fail();
    await live(target.expiresAt);
-   const evidence=exact(await config.remove(target,signal),'exactAbsence,generation,kind,objectId,removalAcknowledged');
-   if(evidence.removalAcknowledged!==true||evidence.kind!==target.kind||evidence.exactAbsence!==true||evidence.generation!==target.generation||evidence.objectId!==target.objectId)return fail();
+   const evidence=exact(await config.remove(target,signal),'exactAbsence,generation,kind,objectId,quiescenceDigest,removalAcknowledged');
+   if(!hash(evidence.quiescenceDigest)||evidence.removalAcknowledged!==true||evidence.kind!==target.kind||evidence.exactAbsence!==true||evidence.generation!==target.generation||evidence.objectId!==target.objectId)return fail();
    await live(target.expiresAt);
    if(await config.terminal(jobId,operationId,intent,target.generation,mac(['tw-workflow-removal-positive-v1',target,operationId,intent,evidence]),signal)!==true)return fail();
    await live();return Object.freeze({status:'removed' as const});

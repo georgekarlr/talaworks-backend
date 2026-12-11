@@ -37,11 +37,11 @@ export async function boundedJson(r:Response){
  }finally{await reader.cancel().catch(()=>{});reader.releaseLock();}
 }
 // Internal server-only access shared by the multipart candidate; never pass to a browser.
-export function createB2Access(config:B2Config,http:Fetch,cleanup:boolean,requireList=false,multipartCleanup=false){
+type AccessRole='transfer'|'multipart-transfer'|'inspection'|'cleanup'|'multipart-cleanup';
+function createScopedB2Access(config:B2Config,http:Fetch,role:AccessRole){
  const {destinationId,bucketId,keyId,applicationKey,prefix,expectedAccountId}=config;
- if(multipartCleanup&&!cleanup)return fail();
- const required=multipartCleanup?['listFiles','deleteFiles','listBuckets','writeFiles']:cleanup?['listFiles','deleteFiles','listBuckets']:['readFiles','writeFiles','listBuckets',...(requireList?['listFiles']:[])];
- const permitted=[...required,'listAllBucketNames',...(!cleanup&&!requireList?['listFiles']:[])];
+ const required=role==='inspection'?['readFiles','listFiles','listBuckets']:role==='multipart-cleanup'?['listFiles','deleteFiles','listBuckets','writeFiles']:role==='cleanup'?['listFiles','deleteFiles','listBuckets']:['readFiles','writeFiles','listBuckets',...(role==='multipart-transfer'?['listFiles']:[])];
+ const permitted=[...required,'listAllBucketNames',...(role==='transfer'?['listFiles']:[])];
  if((expectedAccountId!==undefined&&!opaque.test(expectedAccountId))||!uuid.test(destinationId)||!opaque.test(bucketId)||!opaque.test(keyId)||!token(applicationKey)||!/^[a-z0-9-]{1,40}\/$/.test(prefix))fail();
  const objectName=(id:string)=>{if(!uuid.test(id))return fail();return prefix+destinationId+'/'+id;};
  async function request(url:string,init:RequestInit,signal:AbortSignal){
@@ -62,12 +62,47 @@ export function createB2Access(config:B2Config,http:Fetch,cleanup:boolean,requir
  }
  return {destinationId,bucketId,objectName,request,authorize};
 }
+// Existing callers retain their exact capability inventory.
+export function createB2Access(config:B2Config,http:Fetch,cleanup:boolean,requireList=false,multipartCleanup=false){
+ if(multipartCleanup&&!cleanup)return fail();
+ return createScopedB2Access(config,http,multipartCleanup?'multipart-cleanup':cleanup?'cleanup':requireList?'multipart-transfer':'transfer');
+}
+// Strict inspection credentials: no writeFiles, deleteFiles, key management,
+// retention or bypass capabilities accepted, even if the transport is read-only.
+export function createB2InspectionAccess(config:B2Config,http:Fetch){
+ return createScopedB2Access(config,http,'inspection');
+}
 // Read-only startup check: never writes, lists object contents or grants access.
 export async function verifyManagedDestination(config:B2Config,signal:AbortSignal,http:Fetch=fetch){
  try{await createB2Access(config,http,false).authorize(signal);if(signal.aborted)return fail();}catch{return fail();}
 }
 export async function verifyRemovalDestination(config:B2Config,signal:AbortSignal,http:Fetch=fetch){
  try{await createB2Access(config,http,true).authorize(signal);if(signal.aborted)return fail();}catch{return fail();}
+}
+type B2Access=ReturnType<typeof createScopedB2Access>;
+function createGenerationReader({objectName,request,authorize}:Pick<B2Access,'objectName'|'request'|'authorize'>):PrivateObjectStore['reader']{
+ return function reader(reference:ObjectGeneration){
+   const ref={...reference};
+   return {async *read(id,limit,signal){
+    let reader:ReadableStreamDefaultReader<Uint8Array>|undefined;
+    try{
+     if(id!==ref.objectId||!opaque.test(ref.generation)||!Number.isInteger(limit)||limit<1||limit>MAX_STAGED_BYTES)return fail();
+     const name=objectName(id),a=await authorize(signal);
+     const url=new URL(a.download+'/b2api/v4/b2_download_file_by_id');url.searchParams.set('fileId',ref.generation);
+     const r=await request(url.toString(),{headers:{Authorization:a.auth,'Accept-Encoding':'identity'}},signal);
+     if(r.status!==200||!r.body||r.headers.get('X-Bz-File-Id')!==ref.generation||decodeURIComponent(r.headers.get('X-Bz-File-Name')??'')!==name||r.headers.get('Content-Length')!==String(limit)||r.headers.has('Content-Encoding')){await r.body?.cancel();return fail();}
+     reader=r.body.getReader();let read=0;
+     while(true){const {done,value}=await reader.read();if(done)break;if(signal.aborted||value.length>limit-read)return fail();read+=value.length;yield value;}
+     if(read!==limit)return fail();
+    }catch{return fail();}
+    finally{if(reader){await reader.cancel().catch(()=>{});reader.releaseLock();}}
+   }};
+  }
+}
+// Reader-only surface; no put method and no default network transport.
+export function createB2InspectionReader(config:B2Config,http:Fetch){
+ const access=createB2InspectionAccess(config,http);
+ return Object.freeze({destinationId:access.destinationId,reader:createGenerationReader(access)});
 }
 export function createB2PrivateStore(config:B2Config,http:Fetch=fetch):PrivateObjectStore{
  const {destinationId,bucketId,objectName,request,authorize}=createB2Access(config,http,false);
@@ -90,23 +125,7 @@ export function createB2PrivateStore(config:B2Config,http:Fetch=fetch):PrivateOb
     return {objectId:reservation.objectId,generation:data.fileId};
    }catch{return fail();}
   },
-  reader(reference:ObjectGeneration){
-   const ref={...reference};
-   return {async *read(id,limit,signal){
-    let reader:ReadableStreamDefaultReader<Uint8Array>|undefined;
-    try{
-     if(id!==ref.objectId||!opaque.test(ref.generation)||!Number.isInteger(limit)||limit<1||limit>MAX_STAGED_BYTES)return fail();
-     const name=objectName(id),a=await authorize(signal);
-     const url=new URL(a.download+'/b2api/v4/b2_download_file_by_id');url.searchParams.set('fileId',ref.generation);
-     const r=await request(url.toString(),{headers:{Authorization:a.auth,'Accept-Encoding':'identity'}},signal);
-     if(r.status!==200||!r.body||r.headers.get('X-Bz-File-Id')!==ref.generation||decodeURIComponent(r.headers.get('X-Bz-File-Name')??'')!==name||r.headers.get('Content-Length')!==String(limit)||r.headers.has('Content-Encoding')){await r.body?.cancel();return fail();}
-     reader=r.body.getReader();let read=0;
-     while(true){const {done,value}=await reader.read();if(done)break;if(signal.aborted||value.length>limit-read)return fail();read+=value.length;yield value;}
-     if(read!==limit)return fail();
-    }catch{return fail();}
-    finally{if(reader){await reader.cancel().catch(()=>{});reader.releaseLock();}}
-   }};
-  },
+  reader:createGenerationReader({objectName,request,authorize}),
  };
 }
 

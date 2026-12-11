@@ -2,8 +2,8 @@
 // cleanup separately; the ordinary D2/D3 factory does not import these.
 import {ApiError} from '../http/gateway.ts';
 import type {VerifiedActor} from '../storage/transfer-repository.ts';
-import type {ByosTransferConfig,RuntimeDestination} from '../storage/destination-manifest.ts';
-import type {parseWorkflowRemovalTarget} from '../storage/workflow-attachment-terminal-removal.ts';
+import type {ProviderCredentialEntry} from '../storage/destination-manifest.ts';
+import type {WorkflowQuiescenceAuthority} from '../storage/workflow-attachment-quiescence.ts';
 import {storageId} from '../storage/user-storage-repository-scope.ts';
 import {createWorkflowProofSigner} from '../storage/workflow-attachment-signed-contract.ts';
 import {createWorkflowPrivateTransport} from '../storage/workflow-attachment-private-transport.ts';
@@ -16,8 +16,8 @@ import {createLedgerRequestAdmission,withinStorageDeadline,type LedgerRequestCon
 import {normalizeStorageRequest} from './storage-request.ts';
 import {workflowRecoveryRoute,planWorkflowRecoveryRequest,WORKFLOW_RECOVERY_HEADERS,type WorkflowRecoverySurface} from './workflow-recovery-route.ts';
 type ProofSecrets=Readonly<{publishableKey:string;proofKey:Uint8Array}>;
-type InspectionSecrets=Readonly<ProofSecrets&{intentKey:Uint8Array;managed:readonly ByosTransferConfig[];byos:readonly ByosTransferConfig[]}>;
-type CleanupSecrets=Readonly<ProofSecrets&{intentKey:Uint8Array;cleanupCatalog:readonly Readonly<{mode:RuntimeDestination['mode'];config:unknown}>[];multipartCleanupCatalog?:readonly Readonly<{mode:RuntimeDestination['mode'];config:unknown}>[]}>;
+type InspectionSecrets=Readonly<ProofSecrets&{intentKey:Uint8Array;inspectionCatalog:readonly ProviderCredentialEntry<'inspection'>[]}>;
+type CleanupSecrets=Readonly<ProofSecrets&{intentKey:Uint8Array;cleanupCatalog:readonly ProviderCredentialEntry<'cleanup'>[];multipartCleanupCatalog?:readonly ProviderCredentialEntry<'multipart-cleanup'>[]}>;
 type Common=Readonly<{project:string;apiOrigin:string;frontendOrigin:string;candidateReviewed?:boolean;
  limit:(request:Request,signal:AbortSignal)=>Promise<boolean>;verify:(token:string,signal:AbortSignal)=>Promise<VerifiedActor>;
  // This provider supplies signing material only, not storage keys.
@@ -27,7 +27,7 @@ export type WorkflowInspectionServingConfig=Common&Readonly<{
 }>;
 export type WorkflowCleanupServingConfig=Common&Readonly<{
  cleanupSecrets:(context:LedgerRequestContext)=>Omit<CleanupSecrets,keyof ProofSecrets>;
- assertQuiescent:(target:ReturnType<typeof parseWorkflowRemovalTarget>,signal:AbortSignal)=>Promise<boolean>;
+ quiescenceAuthority:WorkflowQuiescenceAuthority;
 }>;
 const fail=():never=>{throw new ApiError(503,'SERVICE_UNAVAILABLE');};
 const bearer=/^Bearer [A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
@@ -134,14 +134,14 @@ export function createWorkflowInspectionServingCandidate(c:WorkflowInspectionSer
   if((kind!=='recoveryInspect'&&kind!=='recoveryRecheck')||!storageId(jobId))return fail();
   const s=c.inspectionSecrets(context);
   const runtime=createWorkflowRecoveryInspection({actor:context.actor,verify:context.verify,signal:context.signal,sign,transport,
-   managed:s.managed,byos:s.byos,intentKey:s.intentKey,providerHttp:context.transport('provider',c.http)});
+   inspectionCatalog:s.inspectionCatalog,intentKey:s.intentKey,providerHttp:context.transport('provider',c.http)});
   const v=await runtime.inspect(jobId,kind==='recoveryRecheck');
   if(v.status!=='observed-held')return fail();
   return {status:v.status};
  });
 }
 export function createWorkflowCleanupServingCandidate(c:WorkflowCleanupServingConfig){
- if(typeof c.cleanupSecrets!=='function'||typeof c.assertQuiescent!=='function')return fail();
+ if(typeof c.cleanupSecrets!=='function'||!c.quiescenceAuthority||typeof c.quiescenceAuthority.requestAttestation!=='function')return fail();
  return serving(c,'cleanup',async(kind,jobId,_raw,context,sign,transport)=>{
   if(!storageId(jobId))return fail();
   if(kind==='removalRenew'){
@@ -162,7 +162,7 @@ export function createWorkflowCleanupServingCandidate(c:WorkflowCleanupServingCo
   const s=c.cleanupSecrets(context);
   const runtime=createWorkflowSignedRemovalRuntime({actor:context.actor,verify:context.verify,signal:context.signal,sign,transport,
    cleanupCatalog:s.cleanupCatalog,multipartCleanupCatalog:s.multipartCleanupCatalog,intentKey:s.intentKey,providerHttp:context.transport('provider',c.http),
-   assertQuiescent:(target,signal)=>withinStorageDeadline(signal,()=>c.assertQuiescent(target,signal))});
+   quiescenceAuthority:{...c.quiescenceAuthority,requestAttestation:(challenge,signal)=>withinStorageDeadline(signal,()=>c.quiescenceAuthority.requestAttestation(challenge,signal))}});
   const v=await runtime.remove(jobId);
   if(v.status!=='removed')return fail();
   return {status:v.status};

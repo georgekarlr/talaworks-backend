@@ -26,3 +26,22 @@ export function buildDestinationManifest(managed:readonly ByosTransferConfig[],b
 export function byosTransferAdapterConfig(c:ByosTransferConfig):B2Config{
  return {destinationId:c.destinationId,bucketId:c.bucketId,prefix:c.prefix,keyId:c.keyId,applicationKey:c.applicationKey,expectedAccountId:c.accountId};
 }
+
+// Role-specific catalogs are injected by distinct worker secret sources.
+// Role labels are configuration guards, not a substitute for verifying
+// the provider's actual key capabilities during account authorization.
+export type ProviderCredentialRole='inspection'|'cleanup'|'multipart-cleanup';
+export type ProviderCredentialEntry<R extends ProviderCredentialRole>={role:R;mode:DestinationMode;config:unknown};
+export function parseProviderCredentialCatalog<R extends ProviderCredentialRole>(raw:unknown,role:R){
+ if(!Array.isArray(raw)||raw.length>32)return fail();
+ const seen=new Set<string>(),keys=new Set<string>();
+ return Object.freeze(raw.map(value=>{
+  if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).sort().join(',')!=='config,mode,role'||value.role!==role||
+   (value.mode!=='talaworks_managed'&&value.mode!=='byos'))return fail();
+  const config=Object.freeze(parseScopedByosKeyConfig(value.config));
+  if(seen.has(config.destinationId)||keys.has(config.accountId+'\n'+config.keyId))return fail();
+  seen.add(config.destinationId);keys.add(config.accountId+'\n'+config.keyId);
+  const destination=Object.freeze({destinationId:config.destinationId,mode:value.mode as DestinationMode,fingerprint:destinationFingerprint(value.mode,config)});
+  return Object.freeze({role,config,destination});
+ }));
+}

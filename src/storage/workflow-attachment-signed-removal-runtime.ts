@@ -3,20 +3,20 @@
 import {createWorkflowPositiveRemovalAdapter} from './workflow-attachment-positive-removal-adapter.ts';
 import {createWorkflowTerminalRemoval,parseWorkflowRemovalTarget} from './workflow-attachment-terminal-removal.ts';
 import {parseWorkflowRemovalCommand,type WorkflowRemovalOperation} from './workflow-attachment-removal-command.ts';
-import {parseScopedByosKeyConfig,destinationFingerprint,type RuntimeDestination} from './destination-manifest.ts';
+import {parseProviderCredentialCatalog,type ProviderCredentialEntry} from './destination-manifest.ts';
 import type {VerifiedActor} from './transfer-repository.ts';
 import type {createWorkflowProofSigner,WorkflowSignedCall} from './workflow-attachment-signed-contract.ts';
+import {createWorkflowQuiescenceVerifier,type WorkflowQuiescenceAuthority} from './workflow-attachment-quiescence.ts';
 import {storageId} from './user-storage-repository-scope.ts';
 const fail=():never=>{throw Error('WORKFLOW_REMOVAL_UNCONFIRMED');};
-type Target=ReturnType<typeof parseWorkflowRemovalTarget>;
 type Config=Readonly<{
  actor:VerifiedActor;verify:()=>Promise<VerifiedActor>;signal:AbortSignal;
  sign:ReturnType<typeof createWorkflowProofSigner>;transport:(call:WorkflowSignedCall,signal:AbortSignal)=>Promise<unknown>;
  // Dedicated cleanup-only catalog; never obtained from the ordinary worker.
- cleanupCatalog:readonly Readonly<{mode:RuntimeDestination['mode'];config:unknown}>[];
- multipartCleanupCatalog?:readonly Readonly<{mode:RuntimeDestination['mode'];config:unknown}>[];
+ cleanupCatalog:readonly ProviderCredentialEntry<'cleanup'>[];
+ multipartCleanupCatalog?:readonly ProviderCredentialEntry<'multipart-cleanup'>[];
  intentKey:Uint8Array;providerHttp:typeof fetch;
- assertQuiescent:(target:Target,signal:AbortSignal)=>Promise<boolean>;
+ quiescenceAuthority:WorkflowQuiescenceAuthority;
 }>;
 export function createWorkflowSignedRemovalRuntime(c:Config){
  const actor=Object.freeze({...c.actor}),signal=c.signal;
@@ -39,21 +39,18 @@ export function createWorkflowSignedRemovalRuntime(c:Config){
   remove:(jobId:string)=>once(async()=>{
    const raw=await call('removalTarget',{jobId});
    if(!raw||typeof raw!=='object'||Array.isArray(raw))return fail();
-   const v=raw as Record<string,unknown>,catalog=new Map<string,{destination:RuntimeDestination;config:ReturnType<typeof parseScopedByosKeyConfig>}>();
+   const v=raw as Record<string,unknown>;
    if(v.kind!=='final'&&v.kind!=='unfinished')return fail();
-   const source=v.kind==='unfinished'?c.multipartCleanupCatalog:c.cleanupCatalog;
-   if(!Array.isArray(source)||source.length>1024)return fail();
-   for(const entry of source){
-    if(entry.mode!=='talaworks_managed'&&entry.mode!=='byos')return fail();
-    const cfg=Object.freeze(parseScopedByosKeyConfig(entry.config));
-    if(catalog.has(cfg.destinationId))return fail();
-    catalog.set(cfg.destinationId,{config:cfg,destination:Object.freeze({destinationId:cfg.destinationId,mode:entry.mode,fingerprint:destinationFingerprint(entry.mode,cfg)})});
-   }
+   const finalKeys=parseProviderCredentialCatalog(c.cleanupCatalog,'cleanup');
+   const multipartKeys=parseProviderCredentialCatalog(c.multipartCleanupCatalog??[],'multipart-cleanup');
+   const finalIds=new Set(finalKeys.map(x=>x.config.accountId+'\n'+x.config.keyId));
+   if(multipartKeys.some(x=>finalIds.has(x.config.accountId+'\n'+x.config.keyId)))return fail();
    if(!storageId(v.destinationId))return fail();
-   const selected=catalog.get(v.destinationId);if(!selected)return fail();
+   const selected=(v.kind==='unfinished'?multipartKeys:finalKeys).find(x=>x.destination.destinationId===v.destinationId);if(!selected)return fail();
    const target=parseWorkflowRemovalTarget(raw,jobId,selected.destination);
-   await live();if(await c.assertQuiescent(target,signal)!==true)return fail();
-   const adapter=createWorkflowPositiveRemovalAdapter({destination:selected.destination,cleanupConfig:selected.config,http:c.providerHttp,assertQuiescent:c.assertQuiescent});
+   const verifyQuiescence=createWorkflowQuiescenceVerifier(c.quiescenceAuthority,actor,c.verify);
+   await live();await verifyQuiescence(target,signal);
+   const adapter=createWorkflowPositiveRemovalAdapter({destination:selected.destination,cleanupConfig:selected.config,http:c.providerHttp,verifyQuiescence});
    const execute=createWorkflowTerminalRemoval({actor,verify:c.verify,signal,destination:selected.destination,intentKey:c.intentKey,
     target:async id=>{if(id!==jobId)return fail();return target;},
     spend:async(id,operationId,intentDigest)=>call('removalSpend',{jobId:id,operationId,intentDigest}),

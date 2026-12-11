@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import {boundedJson,createB2Access,type B2Config} from './b2-private-store.ts';
+import {boundedJson,createB2Access,createB2InspectionAccess,type B2Config} from './b2-private-store.ts';
 import {MAX_STAGED_BYTES} from './staged-object-verifier.ts';
 import {validateMultipartGeometry,parsePartIntent,verifyProviderPart,type MultipartGeometry,type PartIntent} from './multipart-contract.ts';
 import {StorageUnavailable,type ObjectGeneration} from './private-object-store.ts';
@@ -28,10 +28,11 @@ function partUrl(value:unknown,id:string){
  p.length!==6||p[1]!=='b2api'||p[2]!=='v4'||p[3]!=='b2_upload_part'||p[4]!==id||!opaque.test(p[5]))return fail();
  return u.toString();
 }
-export function createB2MultipartStore(config:B2Config,http:typeof fetch=fetch){
- const {destinationId,bucketId,objectName,request,authorize}=createB2Access(config,http,false,true);
+function createMultipartAdapter(config:B2Config,http:typeof fetch,inspection:boolean){
+ const {destinationId,bucketId,objectName,request,authorize}=inspection?createB2InspectionAccess(config,http):createB2Access(config,http,false,true);
  type Authorization=Awaited<ReturnType<typeof authorize>>;
  function target(input:MultipartTarget,signal:AbortSignal,write:boolean){
+  if(write&&inspection)return fail();
   const g=validateMultipartGeometry(input);
   // The existing reservation and transport cap remains until all layers are ready.
   if(g.bytes>MAX_STAGED_BYTES||!uuid.test(input.sessionId)||!uuid.test(input.objectId)||input.destinationId!==destinationId||
@@ -145,4 +146,12 @@ export function createB2MultipartStore(config:B2Config,http:typeof fetch=fetch){
    return {objectId:t.objectId,generation:r.providerId};
   })
  };
+}
+
+export function createB2MultipartStore(config:B2Config,http:typeof fetch=fetch){
+ return createMultipartAdapter(config,http,false);
+}
+export function createB2MultipartInspectionStore(config:B2Config,http:typeof fetch){
+ const a=createMultipartAdapter(config,http,true);
+ return Object.freeze({destinationId:a.destinationId,reconcileStart:a.reconcileStart,reconcilePart:a.reconcilePart,reconcileFinished:a.reconcileFinished});
 }
