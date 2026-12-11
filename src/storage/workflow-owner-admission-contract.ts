@@ -7,7 +7,7 @@ export function parseOwnerAdmissionCommand(raw:unknown,configure:boolean){
  if(!storageId(q.organizationId)||!storageId(q.groupId)||!revision(q.groupRevision)||!revision(q.version)||configure&&q.confirm!==true)return fail();
  return Object.freeze({organizationId:q.organizationId,groupId:q.groupId,groupRevision:q.groupRevision,version:q.version,...(configure?{confirm:true}:{})});
 }
-const blockers=['group-not-paused','revision-conflict','version-already-selected','legacy-intake-present','eligibility-not-configured','existing-workflow-history','advanced-admission-review','guidance-unavailable','attachment-admission-review','cross-group-admission-review','missing-entry-step','lifecycle-unavailable'];
+const blockers=['group-not-paused','revision-conflict','version-already-selected','legacy-intake-present','eligibility-not-configured','existing-workflow-history','advanced-admission-review','guidance-unavailable','attachment-admission-review','cross-group-admission-review','missing-entry-step','lifecycle-unavailable','version-unavailable','extended-admission-review','attachment-binding-missing','attachment-destination-unavailable','cross-group-owner-acceptance-missing','cross-group-admission-missing','cross-group-destination-unavailable'];
 export function parseOwnerAdmissionReceipt(raw:unknown,q:ReturnType<typeof parseOwnerAdmissionCommand>,configure:boolean){
  const v=exact(raw,'blockers,configured,groupId,groupRevision,organizationId,ready,version');
  if(v.organizationId!==q.organizationId||v.groupId!==q.groupId||v.version!==q.version||!revision(v.groupRevision)||typeof v.configured!=='boolean'||typeof v.ready!=='boolean'||
