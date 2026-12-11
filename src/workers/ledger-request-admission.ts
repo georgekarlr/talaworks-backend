@@ -7,7 +7,7 @@ import type {VerifiedActor} from '../storage/transfer-repository.ts';
 import {storageId} from '../storage/user-storage-repository-scope.ts';
 import {MAX_STAGED_BYTES} from '../storage/staged-object-verifier.ts';
 import {storageRoute,hostedStorageAdmission} from './storage-routes.ts';
-import {workflowTransferRoute,workflowOutboundResponseLimit} from './workflow-storage-route.ts';
+import {workflowAttachmentRoute,workflowOutboundResponseLimit} from './workflow-storage-route.ts';
 import {collectStorageResponse,MAX_STORAGE_JSON_RESPONSE} from './storage-response.ts';
 import {storageOutboundResponseLimit,type StorageOutboundLane} from './user-storage-outbound-policy.ts';
 // Application work bounds inherited from the historical source. They are
@@ -55,9 +55,10 @@ export function createLedgerRequestAdmission(project:string,apiOrigin:string,opt
  return Object.freeze({
   async run(request:Request,pinned:VerifiedActor,verify:(token:string,signal:AbortSignal)=>Promise<VerifiedActor>,work:(context:LedgerRequestContext)=>Promise<Response>){
    const u=new URL(request.url),route=Object.freeze({path:u.pathname,method:request.method});
-   const workflow=workflowCandidate&&route.method==='POST'&&!!workflowTransferRoute(route.path);
-   const definition=workflow?{query:'none',admission:'write'} as const:storageRoute(route.path);
-   const kind=workflow?'write':hostedStorageAdmission(route.path,route.method),authorization=request.headers.get('authorization');
+   const candidate=workflowCandidate?workflowAttachmentRoute(route.path):undefined;
+   const workflow=candidate?.method===route.method?candidate:undefined;
+   const definition=workflow?{query:'none',admission:route.method==='GET'?'read':'write'} as const:storageRoute(route.path);
+   const kind=workflow?definition?.admission:hostedStorageAdmission(route.path,route.method),authorization=request.headers.get('authorization');
    if(u.origin!==apiOrigin||u.username||u.password||u.hash||!definition||!kind||
     (definition.query==='none'&&u.search)||request.signal.aborted||!storageId(pinned?.principalId)||!storageId(pinned?.sessionId)||
     !authorization||authorization.length>8200||!bearer.test(authorization)||typeof verify!=='function'||typeof work!=='function')return fail();
@@ -83,7 +84,7 @@ export function createLedgerRequestAdmission(project:string,apiOrigin:string,opt
       live();
       if(pending||++calls>STORAGE_REQUEST_BOUNDS.outbound)return fail();
       pending=true;entered=true;
-      const max=workflow?workflowOutboundResponseLimit(project,lane,input,init):storageOutboundResponseLimit(project,route,lane,input,init);
+      const max=workflow?workflowOutboundResponseLimit(project,lane,input,init,workflow.kind):storageOutboundResponseLimit(project,route,lane,input,init);
       if(lane!=='provider'&&new Headers(init?.headers).get('authorization')!==authorization)return fail();
       const operationSignal=AbortSignal.any([signal,...(init?.signal?[init.signal]:[])]);
       response=await withinStorageDeadline(operationSignal,()=>http(input,{...init,signal:operationSignal,redirect:'manual',cache:'no-store'}),cancel);

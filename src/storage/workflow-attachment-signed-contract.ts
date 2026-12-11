@@ -2,9 +2,14 @@
 // D2 RPC allowlist change, credential acquisition, or live transport.
 import {storageId} from './user-storage-repository-scope.ts';
 import {isAttachmentMime} from './attachment-formats.ts';
-import {parseWorkflowTransferRequest} from './workflow-attachment-contract.ts';
+import {parseWorkflowTransferRequest,parseWorkflowReservationInput} from './workflow-attachment-contract.ts';
+import {parseWorkflowAttachmentReadScope} from './workflow-attachment-read-contract.ts';
 import {WORKFLOW_SINGLE_LIMIT} from './workflow-attachment-transaction-contract.ts';
 export const WORKFLOW_SIGNED_FIELDS={
+  reserve: ["p_request"],
+  page: ["p_after","p_limit","p_request"],
+  downloadTarget: ["p_attachment","p_request"],
+  receiptLookup: ["p_request"],
   "resolveDestination": ["p_request"],
   "claim": [
     "p_destination",
@@ -67,8 +72,14 @@ export function workflowSignedPayload(op:WorkflowSignedOperation,raw:unknown){
  const p=raw as Record<string,unknown>;
  const keys=WORKFLOW_SIGNED_FIELDS[op] as readonly string[];
  if(Object.keys(p).sort().join(',')!==keys.join(','))return fail();
- if(op!=='resolveDestination'&&(!storageId(p.p_destination)||(p.p_mode!=='byos'&&p.p_mode!=='talaworks_managed')||!hash(p.p_fingerprint)))return fail();
- const request=parseWorkflowTransferRequest(p.p_request);
+ if(!['resolveDestination','reserve','page','downloadTarget','receiptLookup'].includes(op)&&(!storageId(p.p_destination)||(p.p_mode!=='byos'&&p.p_mode!=='talaworks_managed')||!hash(p.p_fingerprint)))return fail();
+ const request=op==='reserve'?parseWorkflowReservationInput(p.p_request):op==='page'||op==='downloadTarget'?parseWorkflowAttachmentReadScope(p.p_request):parseWorkflowTransferRequest(p.p_request);
+ if(op==='reserve'){
+  const q=parseWorkflowReservationInput(request);
+  if(q.bytes>WORKFLOW_SINGLE_LIMIT||q.scope.visitRevision>2147483644||q.scope.submissionRevision>2147483644)return fail();
+ }
+ if(op==='page'&&(!(p.p_after===null||storageId(p.p_after))||typeof p.p_limit!=='number'||!Number.isSafeInteger(p.p_limit)||p.p_limit<1||p.p_limit>50))return fail();
+ if(op==='downloadTarget'&&!storageId(p.p_attachment))return fail();
  for(const k of keys){
   const v=p[k];
   if((k==='p_attempt'||k==='p_operation')&&!storageId(v))return fail();
