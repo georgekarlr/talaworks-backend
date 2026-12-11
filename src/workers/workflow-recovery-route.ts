@@ -67,7 +67,7 @@ export function workflowRecoveryOutboundLimit(project:string,kind:WorkflowRecove
  if(method!=='POST'||!/^api[0-9]+\.backblazeb2\.com$/.test(u.hostname)||u.search||p.length!==4||p[1]!=='b2api'||p[2]!=='v4'||
   typeof init.body!=='string'||new TextEncoder().encode(init.body).byteLength>4096)return fail();
  const allowed=['b2_list_buckets','b2_list_file_versions','b2_list_unfinished_large_files',
-  ...((kind==='recoveryInspect'||kind==='recoveryRecheck')?['b2_list_parts','b2_get_file_info']:['b2_delete_file_version'])];
+  ...((kind==='recoveryInspect'||kind==='recoveryRecheck')?['b2_list_parts','b2_get_file_info']:['b2_delete_file_version','b2_cancel_large_file'])];
  if(!allowed.includes(p[3]))return fail();
  // Object-specific argument checks and one mutation are enforced by
  // the private inner adapter. This is only the outer endpoint inventory.

@@ -37,8 +37,11 @@ export function createWorkflowPositiveRemovalAdapter(input:Readonly<{
      if(keys!=='bucketId,maxFileCount,prefix'||q.bucketId!==cfg.bucketId||q.prefix!==name||q.maxFileCount!==10)return fail();
     }else if(p[3]==='b2_list_unfinished_large_files'){
      if(keys!=='bucketId,maxFileCount,namePrefix'||q.bucketId!==cfg.bucketId||q.namePrefix!==name||q.maxFileCount!==10)return fail();
+    }else if(p[3]==='b2_cancel_large_file'){
+     if(t.kind!=='unfinished'||!prechecked||deleted||keys!=='fileId'||q.fileId!==t.generation)return fail();
+     await quiescent();deleted=true;
     }else if(p[3]==='b2_delete_file_version'){
-     if(!prechecked||deleted||keys!=='fileId,fileName'||q.fileId!==t.generation||q.fileName!==name)return fail();
+     if(t.kind!=='final'||!prechecked||deleted||keys!=='fileId,fileName'||q.fileId!==t.generation||q.fileName!==name)return fail();
      await quiescent();deleted=true;
     }else return fail();
    }else return fail();
@@ -48,21 +51,36 @@ export function createWorkflowPositiveRemovalAdapter(input:Readonly<{
   };
   try{
    await quiescent();
-   const access=createB2Access(byosTransferAdapterConfig(cfg),lane,true),a=await access.authorize(deadline);
+   const access=createB2Access(byosTransferAdapterConfig(cfg),lane,true,false,t.kind==='unfinished'),a=await access.authorize(deadline);
    const post=(op:string,body:Record<string,unknown>)=>access.request(a.api+'/b2api/v4/'+op,{method:'POST',headers:{Authorization:a.auth,'Content-Type':'application/json'},body:JSON.stringify(body)},deadline).then(r=>r.json());
+   function matches(f:Record<string,unknown>,action:'start'|'upload'){
+    if(f?.accountId!==cfg.accountId||f.bucketId!==cfg.bucketId||f.fileName!==name||f.fileId!==t.generation||f.action!==action)return fail();
+    if(action==='start'){
+     const info=f.fileInfo;
+     if(!info||typeof info!=='object'||Array.isArray(info)||Object.keys(info).sort().join(',')!=='tw_session_id,tw_sha256'||
+      (info as Record<string,unknown>).tw_session_id!==t.attemptId||(info as Record<string,unknown>).tw_sha256!==t.sha256||
+      f.contentLength!==0||f.contentType!=='application/octet-stream'||f.contentSha1!=='none')return fail();
+    }
+   }
    async function inspect(expected:0|1){
     const v=await post('b2_list_file_versions',{bucketId:cfg.bucketId,prefix:name,maxFileCount:10});
-    if(!Array.isArray(v?.files)||v.files.length!==expected||v.nextFileName!==null||v.nextFileId!==null)return fail();
-    if(expected===1){const f=v.files[0];if(f?.accountId!==cfg.accountId||f.bucketId!==cfg.bucketId||f.fileName!==name||f.fileId!==t.generation||f.action!=='upload')return fail();}
     const u=await post('b2_list_unfinished_large_files',{bucketId:cfg.bucketId,namePrefix:name,maxFileCount:10});
-    if(!Array.isArray(u?.files)||u.files.length!==0||u.nextFileId!==null)return fail();
+    if(!Array.isArray(v?.files)||v.files.length>1||v.nextFileName!==null||v.nextFileId!==null||
+     !Array.isArray(u?.files)||u.files.length>1||u.nextFileId!==null)return fail();
+    if(expected===0){if(v.files.length!==0||u.files.length!==0)return fail();}
+    else if(t.kind==='final'){
+     if(v.files.length!==1||u.files.length!==0)return fail();matches(v.files[0],'upload');
+    }else{
+     if(u.files.length!==1)return fail();matches(u.files[0],'start');
+     if(v.files.length===1)matches(v.files[0],'start');
+    }
     live();
    }
    await inspect(1);prechecked=true;
-   const ack=await post('b2_delete_file_version',{fileName:name,fileId:t.generation});
-   if(!deleted||ack?.fileName!==name||ack.fileId!==t.generation)return fail();
+   const ack=t.kind==='unfinished'?await post('b2_cancel_large_file',{fileId:t.generation}):await post('b2_delete_file_version',{fileName:name,fileId:t.generation});
+   if(!deleted||ack?.fileName!==name||ack.fileId!==t.generation||t.kind==='unfinished'&&(ack.accountId!==cfg.accountId||ack.bucketId!==cfg.bucketId))return fail();
    await inspect(0);await quiescent();
-   return Object.freeze({generation:t.generation,objectId:t.objectId,deleteAcknowledged:true as const,exactAbsence:true as const});
+   return Object.freeze({generation:t.generation,objectId:t.objectId,kind:t.kind,removalAcknowledged:true as const,exactAbsence:true as const});
   }finally{closed=true;}
  };
 }

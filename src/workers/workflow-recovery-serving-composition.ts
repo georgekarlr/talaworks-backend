@@ -16,7 +16,7 @@ import {normalizeStorageRequest} from './storage-request.ts';
 import {workflowRecoveryRoute,planWorkflowRecoveryRequest,WORKFLOW_RECOVERY_HEADERS,type WorkflowRecoverySurface} from './workflow-recovery-route.ts';
 type ProofSecrets=Readonly<{publishableKey:string;proofKey:Uint8Array}>;
 type InspectionSecrets=Readonly<ProofSecrets&{intentKey:Uint8Array;managed:readonly ByosTransferConfig[];byos:readonly ByosTransferConfig[]}>;
-type CleanupSecrets=Readonly<ProofSecrets&{intentKey:Uint8Array;cleanupCatalog:readonly Readonly<{mode:RuntimeDestination['mode'];config:unknown}>[]}>;
+type CleanupSecrets=Readonly<ProofSecrets&{intentKey:Uint8Array;cleanupCatalog:readonly Readonly<{mode:RuntimeDestination['mode'];config:unknown}>[];multipartCleanupCatalog?:readonly Readonly<{mode:RuntimeDestination['mode'];config:unknown}>[]}>;
 type Common=Readonly<{project:string;apiOrigin:string;frontendOrigin:string;candidateReviewed?:boolean;
  limit:(request:Request,signal:AbortSignal)=>Promise<boolean>;verify:(token:string,signal:AbortSignal)=>Promise<VerifiedActor>;
  // This provider supplies signing material only, not storage keys.
@@ -145,7 +145,7 @@ export function createWorkflowCleanupServingCandidate(c:WorkflowCleanupServingCo
   if(kind!=='removalExecute')return fail();
   const s=c.cleanupSecrets(context);
   const runtime=createWorkflowSignedRemovalRuntime({actor:context.actor,verify:context.verify,signal:context.signal,sign,transport,
-   cleanupCatalog:s.cleanupCatalog,intentKey:s.intentKey,providerHttp:context.transport('provider',c.http),
+   cleanupCatalog:s.cleanupCatalog,multipartCleanupCatalog:s.multipartCleanupCatalog,intentKey:s.intentKey,providerHttp:context.transport('provider',c.http),
    assertQuiescent:(target,signal)=>withinStorageDeadline(signal,()=>c.assertQuiescent(target,signal))});
   const v=await runtime.remove(jobId);
   if(v.status!=='removed')return fail();

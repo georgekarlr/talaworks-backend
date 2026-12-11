@@ -13,21 +13,21 @@ function exact(raw:unknown,keys:string){
  return raw as Record<string,unknown>;
 }
 export function parseWorkflowRemovalTarget(raw:unknown,jobId:string,destination:RuntimeDestination){
- const v=exact(raw,'attemptId,destinationId,expiresAt,fingerprint,generation,jobId,mode,objectId,reservationId');
+ const v=exact(raw,'attemptId,destinationId,expiresAt,fingerprint,generation,jobId,kind,mode,objectId,reservationId,sha256');
  if(v.jobId!==jobId||!storageId(jobId)||!storageId(v.attemptId)||!storageId(v.reservationId)||!storageId(v.objectId)||
  v.destinationId!==destination.destinationId||v.mode!==destination.mode||v.fingerprint!==destination.fingerprint||!opaque(v.generation)||
- typeof v.expiresAt!=='number'||!Number.isSafeInteger(v.expiresAt)||v.expiresAt<=Date.now())return fail();
+ (v.kind!=='final'&&v.kind!=='unfinished')||!hash(v.sha256)||typeof v.expiresAt!=='number'||!Number.isSafeInteger(v.expiresAt)||v.expiresAt<=Date.now())return fail();
  return Object.freeze({jobId,attemptId:v.attemptId,reservationId:v.reservationId,objectId:v.objectId,destinationId:destination.destinationId,
- mode:destination.mode,fingerprint:destination.fingerprint,generation:v.generation,expiresAt:v.expiresAt});
+ mode:destination.mode,fingerprint:destination.fingerprint,generation:v.generation,kind:v.kind,sha256:v.sha256,expiresAt:v.expiresAt});
 }
 type Target=ReturnType<typeof parseWorkflowRemovalTarget>;
-type Positive=Readonly<{generation:string;objectId:string;deleteAcknowledged:true;exactAbsence:true}>;
+type Positive=Readonly<{generation:string;objectId:string;kind:Target['kind'];removalAcknowledged:true;exactAbsence:true}>;
 type Config=Readonly<{actor:VerifiedActor;verify:()=>Promise<VerifiedActor>;signal:AbortSignal;destination:RuntimeDestination;intentKey:Uint8Array;
  target:(jobId:string,signal:AbortSignal)=>Promise<unknown>;
  spend:(jobId:string,operationId:string,intentDigest:string,signal:AbortSignal)=>Promise<unknown>;
  terminal:(jobId:string,operationId:string,intentDigest:string,generation:string,evidenceDigest:string,signal:AbortSignal)=>Promise<unknown>;
  // Trusted private adapter, not browser data. Must reject already absent,
- // ambiguous, unexpected versions, unfinished sessions and any failure.
+ // ambiguous, unexpected versions, wrong session kind and any failure.
  remove:(target:Target,signal:AbortSignal)=>Promise<Positive>;
 }>;
 export function createWorkflowTerminalRemoval(config:Config){
@@ -49,8 +49,8 @@ export function createWorkflowTerminalRemoval(config:Config){
    await live(target.expiresAt);
    if(await config.spend(jobId,operationId,intent,signal)!==true)return fail();
    await live(target.expiresAt);
-   const evidence=exact(await config.remove(target,signal),'deleteAcknowledged,exactAbsence,generation,objectId');
-   if(evidence.deleteAcknowledged!==true||evidence.exactAbsence!==true||evidence.generation!==target.generation||evidence.objectId!==target.objectId)return fail();
+   const evidence=exact(await config.remove(target,signal),'exactAbsence,generation,kind,objectId,removalAcknowledged');
+   if(evidence.removalAcknowledged!==true||evidence.kind!==target.kind||evidence.exactAbsence!==true||evidence.generation!==target.generation||evidence.objectId!==target.objectId)return fail();
    await live(target.expiresAt);
    if(await config.terminal(jobId,operationId,intent,target.generation,mac(['tw-workflow-removal-positive-v1',target,operationId,intent,evidence]),signal)!==true)return fail();
    await live();return Object.freeze({status:'removed' as const});

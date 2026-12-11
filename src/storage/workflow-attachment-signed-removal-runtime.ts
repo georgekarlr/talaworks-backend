@@ -14,6 +14,7 @@ type Config=Readonly<{
  sign:ReturnType<typeof createWorkflowProofSigner>;transport:(call:WorkflowSignedCall,signal:AbortSignal)=>Promise<unknown>;
  // Dedicated cleanup-only catalog; never obtained from the ordinary worker.
  cleanupCatalog:readonly Readonly<{mode:RuntimeDestination['mode'];config:unknown}>[];
+ multipartCleanupCatalog?:readonly Readonly<{mode:RuntimeDestination['mode'];config:unknown}>[];
  intentKey:Uint8Array;providerHttp:typeof fetch;
  assertQuiescent:(target:Target,signal:AbortSignal)=>Promise<boolean>;
 }>;
@@ -39,7 +40,10 @@ export function createWorkflowSignedRemovalRuntime(c:Config){
    const raw=await call('removalTarget',{jobId});
    if(!raw||typeof raw!=='object'||Array.isArray(raw))return fail();
    const v=raw as Record<string,unknown>,catalog=new Map<string,{destination:RuntimeDestination;config:ReturnType<typeof parseScopedByosKeyConfig>}>();
-   for(const entry of c.cleanupCatalog){
+   if(v.kind!=='final'&&v.kind!=='unfinished')return fail();
+   const source=v.kind==='unfinished'?c.multipartCleanupCatalog:c.cleanupCatalog;
+   if(!Array.isArray(source)||source.length>1024)return fail();
+   for(const entry of source){
     if(entry.mode!=='talaworks_managed'&&entry.mode!=='byos')return fail();
     const cfg=Object.freeze(parseScopedByosKeyConfig(entry.config));
     if(catalog.has(cfg.destinationId))return fail();
