@@ -27,7 +27,7 @@ export function parseWorkflowReservationPage(raw:unknown,s:WorkflowAttachmentSco
  const items=Object.freeze(v.items.map(row=>{
   const x=exact(row,'bytes,canCancel,fieldId,mime,reservationId,state');
   if(!storageId(x.reservationId)||last!==null&&x.reservationId<=last||x.fieldId!==s.fieldId||typeof x.bytes!=='number'||!Number.isSafeInteger(x.bytes)||x.bytes<1||x.bytes>10485760||
-   !isAttachmentMime(x.mime)||typeof x.state!=='string'||!['reserved','expired','unconfirmed','committed','cancelled'].includes(x.state)||x.canCancel!==['reserved','expired'].includes(x.state))return fail();
+   !isAttachmentMime(x.mime)||typeof x.state!=='string'||!['reserved','expired','unconfirmed','committed','cancelled','removed'].includes(x.state)||x.canCancel!==['reserved','expired'].includes(x.state))return fail();
   last=x.reservationId;return Object.freeze({...x});
  }));
  if(v.nextAfter!==null&&(!storageId(v.nextAfter)||v.nextAfter!==last||items.length!==limit))return fail();
