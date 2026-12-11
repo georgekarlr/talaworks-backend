@@ -12,7 +12,17 @@ import {parseOwnerAdmissionCommand} from './workflow-owner-admission-contract.ts
 import {isOwnerOperation,parseOwnerCommand} from './workflow-owner-command-contract.ts';
 import {workflowEnvelopeLimit} from './workflow-owner-limits.ts';
 import {isApplicantOperation,parseApplicantCommand} from './workflow-applicant-contract.ts';
+import {isStaffOperation,parseStaffCommand} from './workflow-staff-contract.ts';
 export const WORKFLOW_SIGNED_FIELDS={
+ staffVisits:['p_request'],
+ staffSteps:['p_request'],
+ staffUnits:['p_request'],
+ staffUnitDetail:['p_request'],
+ staffTemplates:['p_request'],
+ staffRequestAdditional:['p_request'],
+ staffAccept:['p_request'],
+ staffRoutes:['p_request'],
+ staffTransition:['p_request'],
  applicantAdmission:['p_request'],
  applicantStart:['p_request'],
  applicantSave:['p_request'],
@@ -129,6 +139,7 @@ export function workflowSignedPayload(op:WorkflowSignedOperation,raw:unknown){
  const p=raw as Record<string,unknown>;
  const keys=WORKFLOW_SIGNED_FIELDS[op] as readonly string[];
  if(Object.keys(p).sort().join(',')!==keys.join(','))return fail();
+ if(isStaffOperation(op))return Object.freeze({p_request:parseStaffCommand(op,p.p_request)});
  if(isApplicantOperation(op))return Object.freeze({p_request:parseApplicantCommand(op,p.p_request)});
  if(isOwnerOperation(op))return Object.freeze({p_request:parseOwnerCommand(op,p.p_request)});
  if(op==='admissionReadiness'||op==='admissionConfigure')return Object.freeze({p_request:parseOwnerAdmissionCommand(p.p_request,op==='admissionConfigure')});

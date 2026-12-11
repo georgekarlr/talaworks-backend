@@ -1,13 +1,14 @@
 // Separate unmounted operator surfaces. No overlap with ordinary storage.
 import {OWNER_PUBLICATION_BYTES,OWNER_PUBLICATION_RPC_BYTES,OWNER_DETAIL_BYTES,workflowEnvelopeLimit} from '../storage/workflow-owner-limits.ts';
 import {APPLICANT_WRITE_BYTES,APPLICANT_DETAIL_BYTES,applicantWrite,isApplicantLargeDetail,type ApplicantOperation} from '../storage/workflow-applicant-contract.ts';
+import {STAFF_WRITE_BYTES,STAFF_DETAIL_BYTES,staffWrite,isStaffLargeDetail,type StaffOperation} from '../storage/workflow-staff-contract.ts';
 import {ApiError} from '../http/gateway.ts';
 import {WORKFLOW_PRIVATE_RPC} from '../storage/workflow-attachment-private-transport.ts';
 import type {StorageOutboundLane} from './user-storage-outbound-policy.ts';
 const fail=():never=>{throw new ApiError(503,'SERVICE_UNAVAILABLE');};
 const bad=():never=>{throw new ApiError(400,'INVALID_REQUEST');};
-export type WorkflowRecoverySurface='inspection'|'cleanup'|'applicant';
-export type WorkflowRecoveryRouteKind=ApplicantOperation|'recoveryApprove'|'recoveryInspect'|'removalApprove'|'removalExecute'|'recoveryJobs'|'recoveryRenew'|'removalRenew'|'recoveryRecheckApprove'|'recoveryRecheck'|'removalSettle'|'retireClosed'|'closedReservationPage'|'retireUnspent'|'admissionReadiness'|'admissionConfigure'|'ownerVersions'|'ownerDestinations'|'ownerIncomingRoutes'|'ownerPublish'|'ownerAcceptRoute'|'ownerVersionDetail'|'ownerRouteTargets'|'ownerAllIncomingRoutes';
+export type WorkflowRecoverySurface='inspection'|'cleanup'|'applicant'|'staff';
+export type WorkflowRecoveryRouteKind=StaffOperation|ApplicantOperation|'recoveryApprove'|'recoveryInspect'|'removalApprove'|'removalExecute'|'recoveryJobs'|'recoveryRenew'|'removalRenew'|'recoveryRecheckApprove'|'recoveryRecheck'|'removalSettle'|'retireClosed'|'closedReservationPage'|'retireUnspent'|'admissionReadiness'|'admissionConfigure'|'ownerVersions'|'ownerDestinations'|'ownerIncomingRoutes'|'ownerPublish'|'ownerAcceptRoute'|'ownerVersionDetail'|'ownerRouteTargets'|'ownerAllIncomingRoutes';
 const prefix='/api/v1/workflow-attachment-recovery';
 const uuid='([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})';
 const patterns=[
@@ -32,7 +33,22 @@ const applicantPaths:Readonly<Record<string,ApplicantOperation>>=Object.freeze({
  '/api/v1/workflow-applicant/units/detail':'applicantUnitDetail',
  '/api/v1/workflow-applicant/guide':'applicantGuide',
 });
+const staffPaths:Readonly<Record<string,StaffOperation>>=Object.freeze({
+ '/api/v1/workflow-staff/visits/page':'staffVisits',
+ '/api/v1/workflow-staff/steps/page':'staffSteps',
+ '/api/v1/workflow-staff/units/page':'staffUnits',
+ '/api/v1/workflow-staff/units/detail':'staffUnitDetail',
+ '/api/v1/workflow-staff/templates/page':'staffTemplates',
+ '/api/v1/workflow-staff/additional/request':'staffRequestAdditional',
+ '/api/v1/workflow-staff/units/accept':'staffAccept',
+ '/api/v1/workflow-staff/routes':'staffRoutes',
+ '/api/v1/workflow-staff/transition':'staffTransition',
+});
 export function workflowRecoveryRoute(path:string,surface:WorkflowRecoverySurface){
+ if(surface==='staff'){
+  if(!Object.hasOwn(staffPaths,path))return undefined;
+  return Object.freeze({kind:staffPaths[path],method:'POST' as const,jobId:null});
+ }
  if(surface==='applicant'){
   if(!Object.hasOwn(applicantPaths,path))return undefined;
   return Object.freeze({kind:applicantPaths[path],method:'POST' as const,jobId:null});
@@ -68,13 +84,22 @@ export function planWorkflowRecoveryRequest(request:Request,surface:WorkflowReco
  const raw=h.get('content-length');
  if(raw!==null&&!/^[1-9][0-9]{0,9}$/.test(raw)||!request.body)return bad();
  const length=raw===null?null:Number(raw);
- const max=route.kind==='ownerPublish'?OWNER_PUBLICATION_BYTES:applicantWrite(route.kind)?APPLICANT_WRITE_BYTES:1024;
+ const max=route.kind==='ownerPublish'?OWNER_PUBLICATION_BYTES:applicantWrite(route.kind)?APPLICANT_WRITE_BYTES:staffWrite(route.kind)?STAFF_WRITE_BYTES:1024;
  if(length!==null&&length>max)throw new ApiError(413,'REQUEST_TOO_LARGE');
  const headers=new Headers();
  for(const key of [...WORKFLOW_RECOVERY_HEADERS,'origin']){const v=h.get(key);if(v!==null)headers.set(key,v);}
  return {route,body:{kind:'json' as const,length,max:length??max,headers}};
 }
 const operations:Record<WorkflowRecoveryRouteKind,readonly string[]>={
+ staffVisits:['workflow.staffVisits'],
+ staffSteps:['workflow.staffSteps'],
+ staffUnits:['workflow.staffUnits'],
+ staffUnitDetail:['workflow.staffUnitDetail'],
+ staffTemplates:['workflow.staffTemplates'],
+ staffRequestAdditional:['workflow.staffRequestAdditional'],
+ staffAccept:['workflow.staffAccept'],
+ staffRoutes:['workflow.staffRoutes'],
+ staffTransition:['workflow.staffTransition'],
  applicantAdmission:['workflow.applicantAdmission'],
  applicantStart:['workflow.applicantStart'],
  applicantSave:['workflow.applicantSave'],
@@ -110,7 +135,7 @@ export function workflowRecoveryOutboundLimit(project:string,kind:WorkflowRecove
   const v=JSON.parse(init.body);
   if(!v||Object.keys(v).sort().join(',')!=='p_envelope,p_operation,p_signature'||!operations[kind].includes(v.p_operation)||
    typeof v.p_envelope!=='string'||new TextEncoder().encode(v.p_envelope).byteLength>workflowEnvelopeLimit(v.p_operation)||typeof v.p_signature!=='string'||!/^[a-f0-9]{64}$/.test(v.p_signature))return fail();
-  return kind==='ownerVersionDetail'?OWNER_DETAIL_BYTES:isApplicantLargeDetail('workflow.'+kind)?APPLICANT_DETAIL_BYTES:65536;
+  return kind==='ownerVersionDetail'?OWNER_DETAIL_BYTES:isApplicantLargeDetail('workflow.'+kind)?APPLICANT_DETAIL_BYTES:isStaffLargeDetail('workflow.'+kind)?STAFF_DETAIL_BYTES:65536;
  }
  if(lane!=='provider'||(kind!=='recoveryInspect'&&kind!=='recoveryRecheck'&&kind!=='removalExecute'))return fail();
  if(method==='GET'&&u.hostname==='api.backblazeb2.com'&&u.pathname==='/b2api/v4/b2_authorize_account'&&!u.search)return 65536;

@@ -45,14 +45,14 @@ const timestamp=(x:unknown)=>typeof x==='string'&&x.length<=64&&Number.isFinite(
 const match=(v:Record<string,unknown>,q:Record<string,unknown>,fields:readonly string[])=>{
  for(const k of fields)if(v[k]!==q[k])return fail();
 };
-function progress(raw:unknown,q:Record<string,unknown>){
+export function parseWorkflowUnitProgress(raw:unknown,q:Record<string,unknown>){
  const p=exact(raw,['applicationId','visitId','visitRevision','stepInstanceId','stepRevision','stepState','submissionId','submissionRevision','submissionState','kind','required']);
  for(const k of ['applicationId','visitId','stepInstanceId','submissionId'])if(!storageId(p[k])||k in q&&p[k]!==q[k])return fail();
  for(const k of ['visitRevision','stepRevision','submissionRevision'])if(!integer(p[k]))return fail();
  if(!enumValue(p.stepState,stepStates)||!enumValue(p.submissionState,unitStates)||!enumValue(p.kind,['primary','additional'])||typeof p.required!=='boolean')return fail();
  return p;
 }
-function visitSummary(raw:unknown,q:Record<string,unknown>){
+export function parseWorkflowVisitSummary(raw:unknown,q:Record<string,unknown>){
  const v=exact(raw,['applicationId','visitId','groupId','groupName','version','visitNumber','visitRevision','visitState','createdAt','current']);
  for(const k of ['applicationId','visitId','groupId'])if(!storageId(v[k])||k in q&&v[k]!==q[k])return fail();
  for(const k of ['version','visitNumber','visitRevision'])if(!integer(v[k]))return fail();
@@ -70,7 +70,7 @@ export function parseApplicantResult(op:ApplicantOperation,raw:unknown,q:ReturnT
   if(!integer(v.version)||!text(v.title,80)||typeof v.canStart!=='boolean')return fail();return v;
  }
  if(op==='applicantStart'||applicantWrite(op)){
-  const p=progress(raw,q);
+  const p=parseWorkflowUnitProgress(raw,q);
   if(applicantWrite(op)){
    if(typeof q.visitRevision!=='number'||typeof q.submissionRevision!=='number'||typeof q.stepRevision!=='number'||
     p.visitRevision!==q.visitRevision+1||p.submissionRevision!==q.submissionRevision+1||p.stepRevision!==q.stepRevision+(op==='applicantSubmit'?1:0)||
@@ -90,14 +90,14 @@ export function parseApplicantResult(op:ApplicantOperation,raw:unknown,q:ReturnT
  if(op==='applicantUnitDetail'){
   if(!object(raw))return fail();
   const v=exact(raw,['progress','form','answers','requestInstructions','readyToProceed',...('conditional'in raw?['conditional']:[])]);
-  progress(v.progress,q);
+  parseWorkflowUnitProgress(v.progress,q);
   if(!object(v.form)||!(v.answers===null||object(v.answers))||!(v.requestInstructions===null||text(v.requestInstructions,2000))||typeof v.readyToProceed!=='boolean'||bytes(v)>APPLICANT_DETAIL_BYTES)return fail();
   if('conditional'in v){const c=exact(v.conditional,['visibilityRules','fieldVisibility']);if(!Array.isArray(c.visibilityRules)&&!object(c.visibilityRules))return fail();if(c.fieldVisibility!==null){const f=exact(c.fieldVisibility,['visibleFieldIds','hiddenFieldIds']);if(!Array.isArray(f.visibleFieldIds)||!Array.isArray(f.hiddenFieldIds)||![...f.visibleFieldIds,...f.hiddenFieldIds].every(storageId))return fail();}}
   return v;
  }
  const p=exact(raw,op==='applicantJourneys'?['items','nextAfter']:op==='applicantVisits'?['applicationId','items','nextAfter']:op==='applicantSteps'?['visit','items','nextAfter']:['visitId','stepInstanceId','visitRevision','stepRevision','items','nextAfter']);
  if(op==='applicantVisits')match(p,q,['applicationId']);
- if(op==='applicantSteps')visitSummary(p.visit,q);
+ if(op==='applicantSteps')parseWorkflowVisitSummary(p.visit,q);
  if(op==='applicantUnits'){match(p,q,['visitId','stepInstanceId']);if(!integer(p.visitRevision)||!integer(p.stepRevision))return fail();}
  if(!Array.isArray(p.items)||typeof q.limit!=='number'||p.items.length>q.limit||bytes(p)>APPLICANT_PAGE_BYTES)return fail();
  let last=q.after;
@@ -105,8 +105,8 @@ export function parseApplicantResult(op:ApplicantOperation,raw:unknown,q:ReturnT
   let id:unknown;
   if(op==='applicantJourneys'){
    const v=exact(raw,['applicationId','createdAt','current']);id=v.applicationId;
-   if(!storageId(id)||!timestamp(v.createdAt))return fail();if(v.current!==null)visitSummary(v.current,{applicationId:id});
-  }else if(op==='applicantVisits'){id=visitSummary(raw,q).visitNumber;}
+   if(!storageId(id)||!timestamp(v.createdAt))return fail();if(v.current!==null)parseWorkflowVisitSummary(v.current,{applicationId:id});
+  }else if(op==='applicantVisits'){id=parseWorkflowVisitSummary(raw,q).visitNumber;}
   else if(op==='applicantSteps'){
    const v=exact(raw,['stepInstanceId','stepId','title','sequence','revision','state']);id=v.sequence;
    if(!storageId(v.stepInstanceId)||!storageId(v.stepId)||!text(v.title,80)||!integer(id)||!integer(v.revision)||!enumValue(v.state,stepStates))return fail();
