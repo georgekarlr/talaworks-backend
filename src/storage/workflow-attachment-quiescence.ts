@@ -6,7 +6,7 @@ import type {VerifiedActor} from './transfer-repository.ts';
 import type {parseWorkflowRemovalTarget} from './workflow-attachment-terminal-removal.ts';
 import {storageId} from './user-storage-repository-scope.ts';
 type Target=ReturnType<typeof parseWorkflowRemovalTarget>;
-type Challenge=Readonly<{version:1;issuerId:string;challengeId:string;targetDigest:string;actorId:string;sessionId:string;requiredUntil:number}>;
+type Challenge=Readonly<{version:1;issuerId:string;challengeId:string;targetDigest:string;actorId:string;sessionId:string;requiredUntil:number;target:Target}>;
 export type WorkflowQuiescenceAuthority=Readonly<{
  issuerId:string;
  // Pinned Ed25519 SPKI DER bytes, supplied by trusted deployment config.
@@ -40,7 +40,7 @@ export function createWorkflowQuiescenceVerifier(authority:WorkflowQuiescenceAut
    // The authority must attest a durable exclusive writer fence (not a
    // lease that can expire mid-request), all previously admitted provider
    // writes positively drained, and no out-of-band writer to this scope.
-   const challenge:Challenge=Object.freeze({version:1,issuerId,challengeId:randomUUID(),targetDigest:digest,actorId:principalId,sessionId,requiredUntil:target.expiresAt});
+   const challenge:Challenge=Object.freeze({version:1,issuerId,challengeId:randomUUID(),targetDigest:digest,actorId:principalId,sessionId,requiredUntil:target.expiresAt,target:Object.freeze({...target})});
    const started=Date.now(),deadline=AbortSignal.any([signal,AbortSignal.timeout(5000)]);
    const raw=exact(await request(challenge,deadline),'payload,signature');
    if(deadline.aborted||typeof raw.payload!=='string'||Buffer.byteLength(raw.payload,'utf8')>4096||

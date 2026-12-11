@@ -8,7 +8,10 @@ import {WORKFLOW_SINGLE_LIMIT} from './workflow-attachment-transaction-contract.
 import {parseWorkflowRemovalCommand} from './workflow-attachment-removal-command.ts';
 import {parseRecoveryContinuationCommand} from './workflow-attachment-recovery-continuation.ts';
 import {parseWorkflowDetach,parseClosedRetirement,parseClosedReservationPageInput} from './workflow-attachment-retirement-contract.ts';
+import {parseOwnerAdmissionCommand} from './workflow-owner-admission-contract.ts';
 export const WORKFLOW_SIGNED_FIELDS={
+ admissionReadiness:['p_request'],
+ admissionConfigure:['p_request'],
  closedReservationPage:['p_request'],
  retireUnspent:['p_request'],
  detach:['p_request'],
@@ -105,6 +108,7 @@ export function workflowSignedPayload(op:WorkflowSignedOperation,raw:unknown){
  const p=raw as Record<string,unknown>;
  const keys=WORKFLOW_SIGNED_FIELDS[op] as readonly string[];
  if(Object.keys(p).sort().join(',')!==keys.join(','))return fail();
+ if(op==='admissionReadiness'||op==='admissionConfigure')return Object.freeze({p_request:parseOwnerAdmissionCommand(p.p_request,op==='admissionConfigure')});
  if(op==='closedReservationPage')return Object.freeze({p_request:parseClosedReservationPageInput(p.p_request)});
  if(op==='retireUnspent')return Object.freeze({p_request:parseClosedRetirement(p.p_request)});
  if(op==='detach'||op==='retireClosed')return Object.freeze({p_request:op==='detach'?parseWorkflowDetach(p.p_request):parseClosedRetirement(p.p_request)});
