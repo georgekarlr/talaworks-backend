@@ -1,0 +1,98 @@
+// Inactive separate signed D3 contract. No caller-selected path, ordinary
+// D2 RPC allowlist change, credential acquisition, or live transport.
+import {storageId} from './user-storage-repository-scope.ts';
+import {isAttachmentMime} from './attachment-formats.ts';
+import {parseWorkflowTransferRequest} from './workflow-attachment-contract.ts';
+import {WORKFLOW_SINGLE_LIMIT} from './workflow-attachment-transaction-contract.ts';
+export const WORKFLOW_SIGNED_FIELDS={
+  "claim": [
+    "p_destination",
+    "p_fingerprint",
+    "p_mode",
+    "p_request"
+  ],
+  "spend": [
+    "p_attempt",
+    "p_destination",
+    "p_fingerprint",
+    "p_intent",
+    "p_mode",
+    "p_operation",
+    "p_request"
+  ],
+  "observe": [
+    "p_attempt",
+    "p_destination",
+    "p_fingerprint",
+    "p_generation",
+    "p_intent",
+    "p_mode",
+    "p_operation",
+    "p_request",
+    "p_result"
+  ],
+  "storedTarget": [
+    "p_attempt",
+    "p_destination",
+    "p_fingerprint",
+    "p_mode",
+    "p_request"
+  ],
+  "publish": [
+    "p_attempt",
+    "p_bytes",
+    "p_destination",
+    "p_fingerprint",
+    "p_generation",
+    "p_mime",
+    "p_mode",
+    "p_request",
+    "p_sha256"
+  ],
+  "receipt": [
+    "p_attempt",
+    "p_destination",
+    "p_fingerprint",
+    "p_mode",
+    "p_request"
+  ]
+} as const;
+export type WorkflowSignedOperation=keyof typeof WORKFLOW_SIGNED_FIELDS;
+const fail=():never=>{throw Error('WORKFLOW_PROOF_UNAVAILABLE');};
+const hash=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
+const generation=(v:unknown):v is string=>typeof v==='string'&&/^[A-Za-z0-9._-]{1,512}$/.test(v);
+export function workflowSignedPayload(op:WorkflowSignedOperation,raw:unknown){
+ if(!Object.hasOwn(WORKFLOW_SIGNED_FIELDS,op)||!raw||typeof raw!=='object'||Array.isArray(raw))return fail();
+ const p=raw as Record<string,unknown>;
+ const keys=WORKFLOW_SIGNED_FIELDS[op] as readonly string[];
+ if(Object.keys(p).sort().join(',')!==keys.join(',')||
+ !storageId(p.p_destination)||(p.p_mode!=='byos'&&p.p_mode!=='talaworks_managed')||!hash(p.p_fingerprint))return fail();
+ const request=parseWorkflowTransferRequest(p.p_request);
+ for(const k of keys){
+  const v=p[k];
+  if((k==='p_attempt'||k==='p_operation')&&!storageId(v))return fail();
+  if(['p_intent','p_result','p_sha256'].includes(k)&&!hash(v))return fail();
+  if(k==='p_generation'&&!generation(v))return fail();
+  if(k==='p_bytes'&&(typeof v!=='number'||!Number.isSafeInteger(v)||v<1||v>WORKFLOW_SINGLE_LIMIT))return fail();
+  if(k==='p_mime'&&!isAttachmentMime(v))return fail();
+ }
+ return Object.freeze({...p,p_request:request});
+}
+type Actor=Readonly<{principalId:string;sessionId:string}>;
+export type WorkflowSignedCall=Readonly<{operation:string;p_envelope:string;p_signature:string}>;
+const encoder=new TextEncoder();
+export function createWorkflowProofSigner(key:Uint8Array,clock=Date.now){
+ if(!(key instanceof Uint8Array)||key.length!==32||key.every(x=>x===0)||typeof clock!=='function')return fail();
+ const copy=new Uint8Array(key);
+ const cryptoKey=crypto.subtle.importKey('raw',copy,{name:'HMAC',hash:'SHA-256'},false,['sign']).finally(()=>copy.fill(0));
+ return async(op:WorkflowSignedOperation,actor:Actor,raw:unknown):Promise<WorkflowSignedCall>=>{
+  if(!storageId(actor?.principalId)||!storageId(actor?.sessionId))return fail();
+  const payload=workflowSignedPayload(op,raw),now=Math.floor(clock()/1000);
+  if(!Number.isSafeInteger(now)||now<1||now>999999999900)return fail();
+  const operation='workflow.'+op;
+  const p_envelope=JSON.stringify({version:1,actorId:actor.principalId,sessionId:actor.sessionId,operation,expiresAt:now+60,nonce:crypto.randomUUID(),payload});
+  if(encoder.encode(p_envelope).byteLength>16384)return fail();
+  const bytes=new Uint8Array(await crypto.subtle.sign('HMAC',await cryptoKey,encoder.encode('talaworks-workflow-storage-proof-v1\n'+p_envelope)));
+  return Object.freeze({operation,p_envelope,p_signature:Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('')});
+ };
+}
