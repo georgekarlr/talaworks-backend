@@ -40,11 +40,16 @@ SQL
   assert_provider_state 1 1
 
   reset_provider_fixture
-  short_proof="$(make_provider_proof 2)"
-  expiry="$(cut -d '|' -f1 <<< "$short_proof")"
-  proof_sql="$(cut -d '|' -f2- <<< "$short_proof")"
-  [[ "$expiry" =~ ^[0-9]+$ ]]
-  disposable_race provider-expired-wait "SELECT singleton FROM tw_billing_private.provider_edge_config_v1 WHERE singleton FOR UPDATE;" "$proof_sql" 42501 "Provider admission expired" wait_for_provider_expiry
+  # Generate the short-lived proof inside the race subshell after the
+  # first transaction is holding the config lock, not before it starts.
+  prepare_provider_expiry() {
+    short_proof="$(make_provider_proof 2)"
+    expiry="$(cut -d '|' -f1 <<< "$short_proof")"
+    proof_sql="$(cut -d '|' -f2- <<< "$short_proof")"
+    [[ "$expiry" =~ ^[0-9]+$ && -n "$proof_sql" ]]
+    second="$proof_sql"
+  }
+  disposable_race provider-expired-wait "SELECT singleton FROM tw_billing_private.provider_edge_config_v1 WHERE singleton FOR UPDATE;" "" 42501 "Provider admission expired" wait_for_provider_expiry prepare_provider_expiry
   assert_provider_state 0 0
 
   reset_provider_fixture
