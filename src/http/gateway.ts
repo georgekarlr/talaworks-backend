@@ -1,3 +1,4 @@
+import {createSupabaseHttp} from './supabase-http.ts';
 export class ApiError extends Error {
   status: number;
   code: string;
@@ -5,34 +6,18 @@ export class ApiError extends Error {
     super(code); this.status = status; this.code = code;
   }
 }
-export interface OnlineConfig { url: string; publishableKey: string; allowedOrigin?: string; credentialConfig?: import('./credentials.ts').CredentialConfig; registrationEnabled?: boolean; renewalEnabled?: boolean; recoveryEnabled?: boolean; groupDirectoryEnabled?: boolean; groupIntakeSettingsEnabled?: boolean; dataIntakeEnabled?: boolean; dataProcessingEnabled?: boolean; attachmentPlanningEnabled?: boolean; attachmentPagesEnabled?: boolean; draftAttachmentPagesEnabled?: boolean; multipartHttpEnabled?: boolean }
+export interface OnlineConfig { organizationRoutesReviewed?: boolean; url: string; publishableKey: string; allowedOrigin?: string; credentialConfig?: import('./credentials.ts').CredentialConfig; registrationEnabled?: boolean; renewalEnabled?: boolean; recoveryEnabled?: boolean; groupDirectoryEnabled?: boolean; groupIntakeSettingsEnabled?: boolean; dataIntakeEnabled?: boolean; dataProcessingEnabled?: boolean; attachmentPlanningEnabled?: boolean; attachmentPagesEnabled?: boolean; draftAttachmentPagesEnabled?: boolean; multipartHttpEnabled?: boolean; staffMultipartHttpEnabled?: boolean }
 export interface SessionUser { id: string; email: string }
 type Fetch = typeof fetch;
 const validRefreshToken = (token: unknown): token is string =>
   typeof token === 'string' && /^[!-~]{1,2048}$/.test(token);
 type CanonicalBinding = { principalId: string; sessionId: string };
 export function createGateway(config: OnlineConfig, fetcher: Fetch = fetch) {
-  const url = new URL(config.url);
-  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && ['127.0.0.1','localhost'].includes(url.hostname))) throw new Error('Invalid auth service URL');
-  if (url.username || url.password || url.search || url.hash) throw new Error('Invalid auth service URL');
-  const base = url.href.replace(/\/$/, '');
-  if (!config.publishableKey || config.publishableKey.startsWith('sb_secret_')) throw new Error('Use a publishable or legacy anonymous key, not a privileged key');
-  // Legacy JWT keys must be anonymous, never service_role.
-  if (config.publishableKey.split('.').length === 3) {
-    try {
-      const claims = JSON.parse(Buffer.from(config.publishableKey.split('.')[1], 'base64url').toString());
-      if (claims.role !== 'anon') throw new Error();
-    } catch { throw new Error('Use an anonymous legacy key'); }
-  }
+  const transport = createSupabaseHttp(config, fetcher);
   async function request(path: string, token: string | undefined, body?: unknown, method: 'GET' | 'POST' | 'PUT' = body === undefined ? 'GET' : 'POST') {
     let response: Response;
     try {
-      response = await fetcher(base + path, {
-        method,
-        headers: { apikey: config.publishableKey, ...(token ? { authorization: 'Bearer ' + token } : {}), 'content-type': 'application/json' },
-        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-        signal: AbortSignal.timeout(10000), redirect: 'error',
-      });
+      response = await transport(path, token, body, method);
     } catch { throw new ApiError(503, 'SERVICE_UNAVAILABLE'); }
     const value = await response.json().catch(() => null);
     if (!response.ok) {

@@ -26,3 +26,21 @@ export function estimateMonthlySubscription(input: PricingInput) {
   const totalMinor = nonnegativeInteger(baseMinor + additionalMinor + recurringAddonsMinor, 'totalMinor');
   return { baseMinor, rate, billableMembers, includedMembers, additionalMembers, additionalMinor, recurringAddonsMinor, totalMinor };
 }
+
+// Standard organization estimate in USD cents. Keep the existing generic
+// estimate reusable for custom contracts and other currencies.
+import { organizationDatabasePlan } from './database-capacity.ts';
+
+export function estimateOrganizationSubscription(
+  input: PricingInput & { additionalDatabaseGb?: number }
+) {
+  const database = organizationDatabasePlan(input.additionalDatabaseGb ?? 0);
+  const subscription = estimateMonthlySubscription({
+    ...input,
+    recurringAddonsMinor: nonnegativeInteger(
+      (input.recurringAddonsMinor ?? 0) + database.monthlyExtensionCents,
+      'recurringAddonsMinor'
+    ),
+  });
+  return { ...subscription, database };
+}

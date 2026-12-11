@@ -36,7 +36,7 @@ create table tw_identity.multipart_upload_sessions(
  part_count integer not null check(part_count between 2 and 10000),
  confirmed_parts integer not null default 0 check(confirmed_parts>=0),
  state text not null default 'start_pending' check(state in ('start_pending','uploading','finalize_pending')),
- provider_file_id text check(provider_file_id ~ '^[A-Za-z0-9._-]{1,512}$'),
+ provider_file_id text check(char_length(provider_file_id) between 1 and 512 and provider_file_id ~ '^[A-Za-z0-9._-]+$'),
  created_at timestamptz not null default clock_timestamp(),expires_at timestamptz not null,
  unique(destination_id,provider_file_id),
  check((applicant_reservation_id is not null and output_reservation_id is null and output_draft_id is null and case_revision=draft_revision) or
@@ -155,7 +155,7 @@ create function tw_identity.multipart_record_started(p_session uuid,p_provider_i
 language plpgsql security definer set search_path='' as $$
 declare s tw_identity.multipart_upload_sessions%rowtype;
 begin
- if p_provider_id is null or p_provider_id !~ '^[A-Za-z0-9._-]{1,512}$' then raise exception 'Invalid provider evidence' using errcode='22023';end if;
+ if p_provider_id is null or (char_length(p_provider_id) not between 1 and 512 or p_provider_id !~ '^[A-Za-z0-9._-]+$') then raise exception 'Invalid provider evidence' using errcode='22023';end if;
  select * into strict s from tw_identity.multipart_upload_sessions where id=p_session for update;
  if s.provider_file_id is not null then
   if s.provider_file_id<>p_provider_id then raise exception 'Provider identity changed' using errcode='40001';end if;

@@ -19,8 +19,13 @@ export function createFileLifecycle(pool:TransferPool,destinationIds:readonly st
    case 'command':sql='SELECT tw_identity.service_file_command($1::uuid,$2::integer,$3::text,$4::jsonb,$5::uuid[]) AS value';params=[call.submissionId,call.revision,call.command,call.values===null?null:JSON.stringify(call.values),destinations];break;
   }
   const r=await c.query(sql,params);
-  const v=r.rows[0]?.value as Record<string,unknown>|undefined;
-  if(r.rows.length!==1||!v||typeof v!=='object'||('submissionId' in call?v.submissionId!==call.submissionId:v.organizationId!==call.orgId||v.groupId!==call.groupId)||((call.kind==='control'||call.kind==='open')&&v.intakeMode!=='files')||(call.kind==='open'&&v.status!=='active')||(call.kind==='create'&&(v.intakeMode!=='files'||v.ruleVersion!==call.version))||(call.kind==='command'&&v.intakeMode!=='files'))throw Error('FILE_LIFECYCLE_UNAVAILABLE');
-  return v;
+  if(r.rows.length!==1)throw Error('FILE_LIFECYCLE_UNAVAILABLE');
+  return fileLifecycleProjection(r.rows[0]?.value,call);
  },manifest);
+}
+
+export function fileLifecycleProjection(value:unknown,call:FileLifecycleCall){
+  const v=value as Record<string,unknown>|undefined;
+  if(!v||typeof v!=='object'||Array.isArray(v)||('submissionId' in call?v.submissionId!==call.submissionId:v.organizationId!==call.orgId||v.groupId!==call.groupId)||((call.kind==='control'||call.kind==='open')&&v.intakeMode!=='files')||(call.kind==='open'&&v.status!=='active')||(call.kind==='create'&&(v.intakeMode!=='files'||v.ruleVersion!==call.version))||(call.kind==='command'&&v.intakeMode!=='files'))throw Error('FILE_LIFECYCLE_UNAVAILABLE');
+  return v;
 }

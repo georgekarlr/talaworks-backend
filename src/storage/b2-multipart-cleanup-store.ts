@@ -10,8 +10,10 @@ export type MultipartCleanupKind='cancel'|'delete';
 function obj(x:unknown):Record<string,unknown>{if(!x||typeof x!=='object'||Array.isArray(x))return fail();return x as Record<string,unknown>;}
 // Dedicated cleanup candidate. B2 cancellation needs writeFiles, so never
 // reuse this credential in the normal upload runtime or expose raw requests.
-export function createB2MultipartCleanupStore(config:B2Config,http:typeof fetch=fetch){
- const {destinationId,bucketId,objectName,request,authorize}=createB2Access(config,http,true,false,true);
+function createB2MultipartEvidenceStore(config:B2Config,http:typeof fetch,inspection:boolean){
+ const {destinationId,bucketId,objectName,request,authorize}=inspection
+  ?createB2Access(config,http,false,false,false,true)
+  :createB2Access(config,http,true,false,true);
  type Auth=Awaited<ReturnType<typeof authorize>>;
  function validate(t:MultipartTarget,id:string|null,signal:AbortSignal){
   validateMultipartGeometry(t);
@@ -67,7 +69,7 @@ export function createB2MultipartCleanupStore(config:B2Config,http:typeof fetch=
   // frozen and quiescent session. Never infer cancellation from an HTTP error.
   async remove(input:MultipartTarget,id:string,kind:MultipartCleanupKind,signal:AbortSignal):Promise<RemovalOutcome>{
    try{
-    if(!opaque.test(id)||!['cancel','delete'].includes(kind))return 'unknown';
+    if(inspection||!opaque.test(id)||!['cancel','delete'].includes(kind))return 'unknown';
     const t=validate(input,id,signal),a=await authorize(signal),before=await observe(t,a,id,signal);
     if(before.state==='absent')return signal.aborted?'unknown':'verified_absent';
     if(before.state!==(kind==='cancel'?'unfinished':'finished'))return 'unknown';
@@ -78,8 +80,16 @@ export function createB2MultipartCleanupStore(config:B2Config,http:typeof fetch=
    }catch{return 'unknown';}
   },
   async verifyAbsent(input:MultipartTarget,id:string,signal:AbortSignal):Promise<RemovalOutcome>{
-   try{if(!opaque.test(id))return 'unknown';const t=validate(input,id,signal);return (await observe(t,await authorize(signal),id,signal)).state==='absent'&&!signal.aborted?'verified_absent':'unknown';}
+   try{if(inspection||!opaque.test(id))return 'unknown';const t=validate(input,id,signal);return (await observe(t,await authorize(signal),id,signal)).state==='absent'&&!signal.aborted?'verified_absent':'unknown';}
    catch{return 'unknown';}
   }
  };
+}
+
+export function createB2MultipartCleanupStore(config:B2Config,http:typeof fetch=fetch){
+ return createB2MultipartEvidenceStore(config,http,false);
+}
+export function createB2MultipartInspectionStore(config:B2Config,http:typeof fetch){
+ const store=createB2MultipartEvidenceStore(config,http,true);
+ return Object.freeze({destinationId:store.destinationId,inspect:store.inspect,recoverPart:store.recoverPart});
 }

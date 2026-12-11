@@ -1,6 +1,7 @@
 import { createPrivateKey, createPublicKey } from 'node:crypto';
-import { compactDecrypt, decodeProtectedHeader } from 'jose';
+import { compactDecrypt, decodeProtectedHeader, importPKCS8 } from 'jose';
 import { ApiError } from './gateway.ts';
+import {decodeCredentialKey} from './credential-key-format.ts';
 import type { OnlineGateway } from './gateway.ts';
 
 export interface CredentialConfig {
@@ -15,16 +16,30 @@ export const CREDENTIAL_AUDIENCE = 'talaworks:auth:v1';
 export type CredentialPurpose = 'sign-in' | 'register' | 'verify-email' | 'resend-confirmation' | 'request-recovery' | 'reset-password';
 export interface CredentialPayload { email: string; password?: string; code?: string }
 
+export const credentialInitializationStages=['credentialConfig','privateKeyFormat','privateKeyParse','privateKeyPolicy','publicKeyExport','publicKeyPolicy'] as const;
+export type CredentialInitializationStage=typeof credentialInitializationStages[number];
+export class CredentialInitializationError extends Error{
+  readonly stage:CredentialInitializationStage;
+  constructor(stage:CredentialInitializationStage,message:string){super(message);this.stage=stage;}
+}
+
 export function createCredentialService(config: CredentialConfig, gateway: OnlineGateway) {
   if (!/^[A-Za-z0-9_-]{1,80}$/.test(config.keyId) || !/^[0-9a-f]{64}$/.test(config.challengeSecret)) {
-    throw new Error('Invalid credential key configuration');
+    throw new CredentialInitializationError('credentialConfig','Invalid credential key configuration');
   }
-  const privateKey = createPrivateKey(config.privateKeyPem);
+  let material:ReturnType<typeof decodeCredentialKey>;
+  try{material=decodeCredentialKey(config.privateKeyPem);}catch{throw new CredentialInitializationError('privateKeyFormat','Invalid PKCS8 encoding');}
+  const {pem,der}=material;
+  let privateKey:ReturnType<typeof createPrivateKey>;
+  try{privateKey=createPrivateKey({key:der,format:'der',type:'pkcs8'});}catch{throw new CredentialInitializationError('privateKeyParse','Invalid private key');}
+  finally{der.fill(0);}
   if (privateKey.asymmetricKeyType !== 'rsa' || (privateKey.asymmetricKeyDetails?.modulusLength ?? 0) < 3072) {
-    throw new Error('Credential key must be RSA with at least 3072 bits');
+    throw new CredentialInitializationError('privateKeyPolicy','Credential key must be RSA with at least 3072 bits');
   }
-  const { n, e } = createPublicKey(privateKey).export({ format: 'jwk' });
-  if (!n || n.length < 512 || n.length > 2048 || e !== 'AQAB') throw new Error('Unsupported RSA credential public key');
+  let publicJwk:ReturnType<ReturnType<typeof createPublicKey>['export']>;
+  try{publicJwk=createPublicKey(privateKey).export({format:'jwk'});}catch{throw new CredentialInitializationError('publicKeyExport','Unable to export credential public key');}
+  const {n,e}=publicJwk as {n?:string;e?:string};
+  if (!n || n.length < 512 || n.length > 2048 || e !== 'AQAB') throw new CredentialInitializationError('publicKeyPolicy','Unsupported RSA credential public key');
   const publicKey = { kty: 'RSA', n, e, alg: algorithm, use: 'enc', kid: config.keyId };
   async function issue() {
     const c = await gateway.publicRpc('tw_c2_issue_challenge', { p_proof: config.challengeSecret, p_kid: config.keyId });
@@ -44,7 +59,9 @@ export function createCredentialService(config: CredentialConfig, gateway: Onlin
       const header = decodeProtectedHeader(body.encryptedPayload);
       if (Object.keys(header).sort().join(',') !== 'alg,enc,kid' ||
           header.alg !== algorithm || header.enc !== encryption || header.kid !== config.keyId) throw new Error();
-      const result = await compactDecrypt(body.encryptedPayload, privateKey, {
+      // Use an explicit WebCrypto key instead of JOSE's Node KeyObject conversion.
+      const decryptKey=await importPKCS8(pem,algorithm);
+      const result = await compactDecrypt(body.encryptedPayload, decryptKey, {
         keyManagementAlgorithms: [algorithm], contentEncryptionAlgorithms: [encryption],
       });
       payload = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(result.plaintext));

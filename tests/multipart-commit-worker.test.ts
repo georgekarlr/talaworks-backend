@@ -30,7 +30,7 @@ function fixture(mode:DestinationMode,fault?:'binding'|'account'|'public'|'gener
   return {rows:[]};},release(){}};}};
  const http:typeof fetch=async(input,init)=>{
   const u=new URL(String(input)),method=u.pathname.split('/')[3];calls.push(method);
-  assert.equal(init?.redirect,'error');assert.equal(init?.cache,'no-store');
+  assert.equal(init?.redirect,'manual');assert.equal(init?.cache,'no-store');
   if(method==='b2_authorize_account'){
    assert.equal(new Headers(init?.headers).get('Authorization'),'Basic '+Buffer.from(selected.keyId+':'+selected.applicationKey).toString('base64'));
    return Response.json({accountId:fault==='account'?'foreign':selected.accountId,authorizationToken:'token',apiInfo:{storageApi:{apiUrl:'https://api001.backblazeb2.com',downloadUrl:'https://f001.backblazeb2.com',allowed:{buckets:[{id:selected.bucketId}],namePrefix:selected.prefix+selected.destinationId+'/',capabilities:['readFiles','writeFiles','listBuckets']}}}});

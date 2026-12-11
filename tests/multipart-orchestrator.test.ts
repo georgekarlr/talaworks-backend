@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {createMultipartOrchestrator,parseMultipartWork,type MultipartRepository,type MultipartWork,type MultipartEvidence,type MultipartScope,type MultipartStore} from '../src/storage/multipart-orchestrator.ts';
+import {createMultipartBodyCollector,createMultipartOrchestrator,parseMultipartWork,type OwnedMultipartBody,type MultipartRepository,type MultipartWork,type MultipartEvidence,type MultipartScope,type MultipartStore} from '../src/storage/multipart-orchestrator.ts';
 import {createMultipartRepository} from '../src/storage/multipart-repository.ts';
 import {planMultipart,partGeometry,type PartIntent,type MultipartProgress} from '../src/storage/multipart-contract.ts';
 import type {TransferPool} from '../src/storage/transfer-repository.ts';
@@ -93,4 +93,36 @@ test('repository waits for commit, validates pinned binding and records facts wi
  const work=await repo.begin(scope),before=verified;
  assert.equal((await repo.record(work,{kind:'start',providerId})).state,'uploading');
  assert.equal(verified,before);assert.equal(calls.filter(x=>x.includes('attachment_bind_runtime')).length,3);
+});
+
+import {createTransferBodyCollector} from '../src/storage/attachment-transfer.ts';
+
+test('owned multipart bodies reject forged, cross-domain and replayed handles before status or claim',async()=>{
+ const f=fixture();await f.api.begin(scope,sig());const i=intents[0],g={partNumber:i.partNumber,offset:i.offset,bytes:i.bytes};
+ const source=Buffer.from(data.subarray(0,i.bytes)),collector=createMultipartBodyCollector(i.bytes);
+ collector.append(source);const handle=collector.seal();source.fill(0);
+ const cross=createTransferBodyCollector(i.bytes);cross.append(source);const foreign=cross.seal();
+ const before=f.calls.length;
+ for(const bad of [Object.freeze({}) as OwnedMultipartBody,foreign])await assert.rejects(f.api.uploadOwnedPart(scope,sessionId,g,bad,sig()));
+ assert.equal(f.calls.length,before);
+ assert.equal((await f.api.uploadOwnedPart(scope,sessionId,g,handle,sig())).confirmedParts,1);
+ const after=f.calls.length;
+ await assert.rejects(f.api.uploadOwnedPart(scope,sessionId,g,handle,sig()));assert.equal(f.calls.length,after);
+ assert.equal(f.calls.filter(x=>x==='write-part').length,1);
+});
+test('ordinary multipart snapshots source and pins intent before asynchronous status',async()=>{
+ const f=fixture();await f.api.begin(scope,sig());const i={...intents[0]},source=Buffer.from(data.subarray(0,i.bytes));
+ let enter!:()=>void,release!:()=>void;const started=new Promise<void>(r=>{enter=r;}),hold=new Promise<void>(r=>{release=r;});
+ const repo={...f.repo,async status(s:MultipartScope,id:string){enter();await hold;return f.repo.status(s,id);}};
+ const store={...f.store,async uploadPart(t:Parameters<MultipartStore['uploadPart']>[0],r:Parameters<MultipartStore['uploadPart']>[1],intent:PartIntent,b:Uint8Array,signal:AbortSignal){
+  assert.equal(createHash('sha256').update(b).digest('hex'),intents[0].sha256);assert.deepEqual(intent,intents[0]);return f.store.uploadPart(t,r,intent,b,signal);
+ }};
+ const api=createMultipartOrchestrator(repo,()=>store),pending=api.uploadPart(scope,sessionId,i,source,sig());await started;
+ source.fill(0);i.sha256='a'.repeat(64);i.partNumber=2;release();
+ assert.equal((await pending).confirmedParts,1);
+});
+test('owned part mismatch fails before claim and consumed handle cannot be retried',async()=>{
+ const f=fixture();await f.api.begin(scope,sig());const i=intents[0],c=createMultipartBodyCollector(i.bytes);c.append(data.subarray(0,i.bytes));const h=c.seal();
+ await assert.rejects(f.api.uploadOwnedPart(scope,sessionId,{partNumber:1,offset:1,bytes:i.bytes},h,sig()));
+ assert.equal(f.calls.includes('claim'),false);await assert.rejects(f.api.uploadOwnedPart(scope,sessionId,{partNumber:1,offset:0,bytes:i.bytes},h,sig()));
 });

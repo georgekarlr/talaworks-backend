@@ -8,7 +8,7 @@ function fixture(mode:string){
  let present=mode!=='already_absent',deletes=0,lists=0;
  const http:typeof fetch=async(input,init)=>{
   const u=new URL(String(input)),method=u.pathname.split('/').at(-1);
-  assert.equal(init?.redirect,'error');
+  assert.equal(init?.redirect,'manual');
   if(method==='b2_authorize_account')return Response.json({accountId:'account',authorizationToken:'token',apiInfo:{storageApi:{apiUrl:'https://api001.backblazeb2.com',downloadUrl:'https://f001.backblazeb2.com',allowed:{buckets:[{id:'bucket123'}],namePrefix:'fixture/'+destinationId+'/',capabilities:['listFiles','deleteFiles','listBuckets',...(mode==='broad_key'?['writeFiles']:[])]}}}});
   const body=JSON.parse(String(init?.body));
   if(method==='b2_list_buckets')return Response.json({buckets:[{bucketId:'bucket123',bucketType:mode==='public'?'allPublic':'allPrivate'}]});

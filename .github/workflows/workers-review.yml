@@ -1,11 +1,5 @@
 name: Workers compatibility review
 on:
-  push:
-    branches: [stage-1]
-    paths:
-      - 'src/**'
-      - 'tests/workers/**'
-      - '.github/workflows/workers-review.yml'
   workflow_dispatch:
 permissions:
   contents: read
@@ -27,7 +21,23 @@ jobs:
           d="$(mktemp -d)"
           printf '%s\n' '{"private":true,"dependencies":{"miniflare":"4.20260730.0","esbuild":"0.25.12"}}' > "$d/package.json"
           npm install --prefix "$d" --ignore-scripts --no-audit --no-fund
-          "$d/node_modules/.bin/esbuild" src/workers/compatibility-entry.ts --bundle --platform=node --format=esm --external:cloudflare:* --outfile="$d/worker.mjs"
+          "$d/node_modules/.bin/esbuild" src/workers/compatibility-entry.ts --bundle --platform=node --format=esm --external:cloudflare:* --outfile="$d/worker.mjs" --metafile="$d/compatibility-meta.json"
+          # Bundle graph checks only; the canonical entry remains unmounted.
+          "$d/node_modules/.bin/esbuild" src/workers/canonical-production-entry.ts --bundle --platform=node --format=esm --external:cloudflare:* --outfile="$d/canonical-review-only.mjs" --metafile="$d/canonical-review-meta.json"
+          node scripts/check-inactive-billing-bundle.mjs "$d/compatibility-meta.json" "$d/canonical-review-meta.json"
+          "$d/node_modules/.bin/esbuild" tests/workers/b2-probe-entry.ts --bundle --platform=node --format=esm --external:cloudflare:* --outfile="$d/b2-probe-test.mjs"
+          "$d/node_modules/.bin/esbuild" tests/workers/machine-identity-entry.ts --bundle --platform=node --format=esm --external:cloudflare:* --outfile="$d/machine-identity-test.mjs"
+          "$d/node_modules/.bin/esbuild" tests/workers/storage-edge-entry.ts --bundle --platform=node --format=esm --external:cloudflare:* --outfile="$d/storage-edge-test.mjs"
+          "$d/node_modules/.bin/esbuild" tests/workers/integrated-storage-entry.ts --bundle --platform=node --format=esm --external:cloudflare:* --outfile="$d/integrated-storage-test.mjs"
+          "$d/node_modules/.bin/esbuild" tests/workers/integrated-cleanup-entry.ts --bundle --platform=node --format=esm --external:cloudflare:* --outfile="$d/integrated-cleanup-test.mjs"
+          "$d/node_modules/.bin/esbuild" tests/workers/admission-do-entry.ts --bundle --platform=node --format=esm --external:cloudflare:* --outfile="$d/admission-do-test.mjs"
+          "$d/node_modules/.bin/esbuild" tests/workers/checkpoint-do-entry.ts --bundle --platform=node --format=esm --external:cloudflare:* --outfile="$d/checkpoint-do-test.mjs"
+          "$d/node_modules/.bin/esbuild" tests/workers/prepared-do-entry.ts --bundle --platform=node --format=esm --external:cloudflare:* --outfile="$d/prepared-do-test.mjs"
+          "$d/node_modules/.bin/esbuild" tests/workers/execution-ledger-do-entry.ts --bundle --platform=node --format=esm --external:cloudflare:* --outfile="$d/execution-ledger-do-test.mjs"
+          "$d/node_modules/.bin/esbuild" tests/workers/synthetic-broker-do-entry.ts --bundle --platform=node --format=esm --external:cloudflare:* --outfile="$d/synthetic-broker-do-test.mjs"
+          "$d/node_modules/.bin/esbuild" tests/workers/anchored-checkpoint-do-entry.ts --bundle --platform=node --format=esm --external:cloudflare:* --outfile="$d/anchored-checkpoint-do-test.mjs"
+          "$d/node_modules/.bin/esbuild" tests/workers/storage-admission-do-entry.ts --bundle --platform=node --format=esm --external:cloudflare:* --outfile="$d/storage-admission-do-test.mjs"
+          "$d/node_modules/.bin/esbuild" tests/workers/download-bridge-entry.ts --bundle --platform=node --format=esm --external:cloudflare:* --outfile="$d/download-bridge-test.mjs"
           printf 'WORKERS_TEST_DIR=%s\n' "$d" >> "$GITHUB_ENV"
       - name: Exercise actual Worker runtime without external networking
         run: |
@@ -35,3 +45,21 @@ jobs:
             ip link set lo up
             exec runuser -u "$1" -- env -i PATH="$2" HOME="$3" CI=true WORKERS_TEST_DIR="$4" node tests/workers/compatibility.mjs
           ' _ "$(id -un)" "$PATH" "$HOME" "$WORKERS_TEST_DIR"
+
+      - name: Package exact runtime-tested Worker
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/talaworks-worker-release"
+          cp "$WORKERS_TEST_DIR/worker.mjs" "$RUNNER_TEMP/talaworks-worker-release/worker.mjs"
+          cd "$RUNNER_TEMP/talaworks-worker-release"
+          sha256sum worker.mjs > SHA256SUMS
+          printf '%s\n' "$GITHUB_SHA" > source-commit.txt
+          printf '%s\n' '{"main_module":"worker.mjs","compatibility_date":"2026-07-30","compatibility_flags":["nodejs_compat","enable_nodejs_http_server_modules"]}' > runtime-metadata.json
+      - name: Publish reviewed bundle (no deployment)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: talaworks-worker-runtime-reviewed
+          path: ${{ runner.temp }}/talaworks-worker-release/
+          if-no-files-found: error
+          retention-days: 7

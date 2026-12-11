@@ -2,9 +2,11 @@ import {staffPageRequest,staffPageProjection,staffCommandInput,staffCommandRecei
 import {parseOutputCommand} from '../storage/output-management-repository.ts';
 import { createServer } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { ApiError, createGateway } from './gateway.ts';
+import type {VerifiedActor} from '../storage/transfer-repository.ts';
+import { ApiError } from './gateway.ts';
 import type { OnlineConfig } from './gateway.ts';
-import { createCredentialService, type CredentialPurpose } from './credentials.ts';
+import type { CredentialPurpose } from './credentials.ts';
+import {createIdentityRuntime,type IdentityRuntime} from './identity-runtime.ts';
 import { groupDirectoryInput } from './group-directory.ts';
 import { intakeInput } from './group-intake.ts';
 import { dataIntakeInput } from './data-intake.ts';
@@ -60,9 +62,8 @@ function authThrottle() {
     buckets.set(key,old?{...old,count:old.count+1}:{count:1,until:now+60000});
   };
 }
-export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch, attachmentService?: AttachmentService, multipartFactory?: MultipartServiceFactory) {
-  const gateway = config ? createGateway(config, fetcher) : null;
-  const credentials = gateway && config?.credentialConfig ? createCredentialService(config.credentialConfig,gateway) : null;
+export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch, attachmentService?: AttachmentService, multipartFactory?: MultipartServiceFactory, identity:IdentityRuntime=createIdentityRuntime(config,fetcher),storageAdmission?:(req:IncomingMessage,token:string)=>VerifiedActor) {
+  const {gateway,credentials}=identity;
   const throttle=authThrottle();
   const multipartHandler=config?.multipartHttpEnabled===true&&multipartFactory?createMultipartHttpHandler(multipartFactory):undefined;
   const dataEnabled=config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true;
@@ -73,7 +74,7 @@ export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch, 
   const staffOutputPagesEnabled=()=>filesEnabled&&typeof attachmentService?.staffOutputPage==='function'&&typeof attachmentService?.staffOutputCommand==='function';
   const staffOutputTransfersEnabled=()=>staffOutputPagesEnabled()&&typeof attachmentService?.reserveOutput==='function'&&typeof attachmentService?.transferOutput==='function';
   const attachmentMultipartEnabled=()=>filesEnabled&&typeof attachmentService?.fileLifecycle==='function'&&!!multipartHandler;
-  const staffOutputMultipartEnabled=()=>attachmentMultipartEnabled()&&staffOutputTransfersEnabled();
+  const staffOutputMultipartEnabled=()=>attachmentMultipartEnabled()&&staffOutputTransfersEnabled()&&config?.staffMultipartHttpEnabled!==false;
   const outputManagementEnabled=()=>filesEnabled&&typeof attachmentService?.outputManagement==='function';
   const outputPagesEnabled=()=>filesEnabled&&typeof attachmentService?.outputPage==='function'&&typeof attachmentService?.outputDownload==='function';
   const outputDownloadsEnabled=()=>filesEnabled&&typeof attachmentService?.outputList==='function'&&typeof attachmentService?.outputDownload==='function';
@@ -134,20 +135,29 @@ export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch, 
       }
       // External identity reauthentication is not yet implemented.
       if(path==='/api/v1/auth/identities/disconnect') throw new ApiError(503,'SERVICE_UNAVAILABLE');
-      const token=bearer(req); await gateway.verify(token);
+      const token=bearer(req);
+      const admitted=storageAdmission?.(req,token);
+      const verifyActor=async()=>{
+        const current=await gateway.verifiedTransferActor(token);
+        if(admitted&&(current.principalId!==admitted.principalId||current.sessionId!==admitted.sessionId))throw new ApiError(403,'ACCESS_DENIED');
+        return current;
+      };
+      // The candidate bridge must prove actor continuity before application
+      // parsing or caller RPCs; machine operations reverify the same binding.
+      if(admitted)await verifyActor();else await gateway.verify(token);
       if(path==='/api/v1/auth/sign-out' && method==='POST') {
         await gateway.signOut(token);return json(res,200,{status:'signed_out'});
       }
       if(path==='/api/v1/auth/session' && method==='GET') return json(res,200,await gateway.rpc('tw_c2_session',token));
       if(path==='/api/v1/capabilities' && method==='GET') {
-        return json(res,200,{contractVersion:'2026-11-30.v1',capabilities:{acceptedInvitationFlow:true,groupDirectory:config?.groupDirectoryEnabled===true,groupIntakeSettings:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true,dataIntake:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true,dataProcessing:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true,attachmentPlanning:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true&&config?.attachmentPlanningEnabled===true,attachmentDownload:Boolean(attachmentService?.download&&config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true&&config?.attachmentPlanningEnabled===true),fileLifecycle:Boolean(attachmentService?.fileLifecycle&&config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true&&config?.attachmentPlanningEnabled===true),attachmentPages:attachmentPagesEnabled(),draftAttachmentPages:draftAttachmentPagesEnabled(),approvalOutputManagement:outputManagementEnabled(),staffOutputPages:staffOutputPagesEnabled(),staffOutputTransfers:staffOutputTransfersEnabled(),attachmentMultipart:attachmentMultipartEnabled(),staffOutputMultipart:staffOutputMultipartEnabled(),approvalOutputDownloads:outputDownloadsEnabled(),releasedOutputPages:outputPagesEnabled(),attachmentTransfer:Boolean(attachmentService&&config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true&&config?.attachmentPlanningEnabled===true)}});
+        return json(res,200,{contractVersion:'2026-11-30.v1',capabilities:{acceptedInvitationFlow:config?.organizationRoutesReviewed!==false,organizationProfileEditing:false,organizationOwnershipTransfer:false,organizationMultiGroupAssignment:false,groupInvitationAcceptance:false,groupDirectory:config?.groupDirectoryEnabled===true,groupIntakeSettings:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true,dataIntake:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true,dataProcessing:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true,attachmentPlanning:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true&&config?.attachmentPlanningEnabled===true,attachmentDownload:Boolean(attachmentService?.download&&config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true&&config?.attachmentPlanningEnabled===true),fileLifecycle:Boolean(attachmentService?.fileLifecycle&&config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true&&config?.attachmentPlanningEnabled===true),attachmentPages:attachmentPagesEnabled(),draftAttachmentPages:draftAttachmentPagesEnabled(),approvalOutputManagement:outputManagementEnabled(),staffOutputPages:staffOutputPagesEnabled(),staffOutputTransfers:staffOutputTransfersEnabled(),attachmentMultipart:attachmentMultipartEnabled(),staffOutputMultipart:staffOutputMultipartEnabled(),approvalOutputDownloads:outputDownloadsEnabled(),releasedOutputPages:outputPagesEnabled(),attachmentTransfer:Boolean(attachmentService&&config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true&&config?.attachmentPlanningEnabled===true)}});
       }
       const fileControl=path.match(/^\/api\/v1\/organizations\/([^/]+)\/group-directory\/([^/]+)\/file-intake-control$/);
       const fileIntake=path.match(/^\/api\/v1\/file-intake\/([^/]+)\/([^/]+)\/(form|drafts)$/);
       const fileCommand=path.match(/^\/api\/v1\/data-submissions\/([^/]+)\/file-commands$/);
       if(fileControl||fileIntake||fileCommand){
         if(!dataEnabled||config?.dataProcessingEnabled!==true||config?.attachmentPlanningEnabled!==true||!attachmentService?.fileLifecycle)throw new ApiError(503,'SERVICE_UNAVAILABLE');
-        const verify=()=>gateway.verifiedTransferActor(token);
+        const verify=verifyActor;
         if(fileControl){
           const scope={orgId:id(fileControl[1]),groupId:id(fileControl[2])};
           if(method==='GET')return json(res,200,await attachmentService.fileLifecycle(verify,{kind:'control',...scope}));
@@ -180,7 +190,7 @@ export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch, 
         if(method!=='POST')throw new ApiError(405,'METHOD_NOT_ALLOWED');
         if(parsed.search)throw new ApiError(400,'INVALID_REQUEST');
         throttle('multipart:'+req.socket.remoteAddress);
-        return json(res,200,await multipartHandler(req,res,multipart,()=>gateway.verifiedTransferActor(token)));
+        return json(res,200,await multipartHandler(req,res,multipart,verifyActor));
         }catch(e){if(!req.complete&&!res.headersSent)res.setHeader('connection','close');throw e;}
       }
       const staffTransfer=path.match(/^\/api\/v1\/data-submissions\/([^/]+)\/output-drafts\/([^/]+)\/output-reservations(?:\/([^/]+)\/transfer)?$/);
@@ -188,7 +198,7 @@ export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch, 
         if(!staffOutputTransfersEnabled()||!attachmentService?.reserveOutput||!attachmentService.transferOutput)throw new ApiError(503,'SERVICE_UNAVAILABLE');
         if(method!=='POST')throw new ApiError(405,'METHOD_NOT_ALLOWED');
         if([...parsed.searchParams.keys()].length)throw new ApiError(400,'INVALID_REQUEST');
-        const submission=id(staffTransfer[1]),draft=id(staffTransfer[2]),verify=()=>gateway.verifiedTransferActor(token);
+        const submission=id(staffTransfer[1]),draft=id(staffTransfer[2]),verify=verifyActor;
         throttle('attachment:'+req.socket.remoteAddress);
         if(staffTransfer[3]){
           const reservation=id(staffTransfer[3]),headers=transferHeaders(req);
@@ -202,7 +212,7 @@ export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch, 
       const staffOutput=path.match(/^\/api\/v1\/data-submissions\/([^/]+)\/(staff-output-pages|staff-output-commands)$/);
       if(staffOutput){
         if(!staffOutputPagesEnabled()||!attachmentService?.staffOutputPage||!attachmentService.staffOutputCommand)throw new ApiError(503,'SERVICE_UNAVAILABLE');
-        const verify=()=>gateway.verifiedTransferActor(token);
+        const verify=verifyActor;
         throttle('approval-output:'+req.socket.remoteAddress);
         if(staffOutput[2]==='staff-output-pages'&&method==='GET'){
           const input=staffPageRequest(staffOutput[1],parsed.searchParams);
@@ -221,13 +231,13 @@ export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch, 
         if(method!=='GET')throw new ApiError(405,'METHOD_NOT_ALLOWED');
         const input=attachmentPageRequest(outputPage[1],parsed.searchParams);
         throttle('approval-output:'+req.socket.remoteAddress);
-        const raw=await attachmentService.outputPage(()=>gateway.verifiedTransferActor(token),input.submissionId,input.after,input.limit);
+        const raw=await attachmentService.outputPage(verifyActor,input.submissionId,input.after,input.limit);
         try{return json(res,200,parseReleasedOutputPage(raw,input));}catch{throw new ApiError(503,'SERVICE_UNAVAILABLE');}
       }
       const outputRoute=path.match(/^\/api\/v1\/data-submissions\/([^/]+)\/(approval-outputs|output-management)(?:\/([^/]+)\/download)?$/);
       if(outputRoute){
         if(!attachmentService||!(outputRoute[2]==='approval-outputs'?(outputDownloadsEnabled()||!!outputRoute[3]&&outputPagesEnabled()):outputManagementEnabled()))throw new ApiError(503,'SERVICE_UNAVAILABLE');
-        const submission=id(outputRoute[1]),verify=()=>gateway.verifiedTransferActor(token);
+        const submission=id(outputRoute[1]),verify=verifyActor;
         throttle('approval-output:'+req.socket.remoteAddress);
         if(outputRoute[2]==='approval-outputs'){
           if(!attachmentService.outputDownload||!outputRoute[3]&&!attachmentService.outputList)throw new ApiError(503,'SERVICE_UNAVAILABLE');
@@ -270,7 +280,7 @@ export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch, 
         const submission=id(downloads[1]);
         if(!downloads[2])return json(res,200,await gateway.rpc('tw_d2_submitted_attachments',token,{p_submission:submission}));
         throttle('attachment-read:'+req.socket.remoteAddress);
-        return await attachmentService.download(()=>gateway.verifiedTransferActor(token),submission,id(downloads[2]),res);
+        return await attachmentService.download(verifyActor,submission,id(downloads[2]),res);
       }
       const removal=path.match(/^\/api\/v1\/data-submissions\/([^/]+)\/attachment-reservations\/([^/]+)\/remove$/);
       if(removal){
@@ -283,7 +293,7 @@ export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch, 
       const fileRoute=path.match(/^\/api\/v1\/data-submissions\/([^/]+)\/(attachments|attachment-reservations)(?:\/([^/]+)\/transfer)?$/);
       if(fileRoute){
         if(!dataEnabled||config?.dataProcessingEnabled!==true||config?.attachmentPlanningEnabled!==true||!attachmentService)throw new ApiError(503,'SERVICE_UNAVAILABLE');
-        const submission=id(fileRoute[1]),verify=()=>gateway.verifiedTransferActor(token);
+        const submission=id(fileRoute[1]),verify=verifyActor;
         if(fileRoute[2]==='attachments'&&!fileRoute[3]&&method==='GET')return json(res,200,await gateway.rpc('tw_d2_my_attachment_status',token,{p_submission:submission}));
         if(fileRoute[2]==='attachment-reservations'&&method==='POST'){
           if(!attachmentService.fileLifecycle)throw new ApiError(503,'SERVICE_UNAVAILABLE');
@@ -370,12 +380,19 @@ export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch, 
       }
       if(path==='/api/v1/organizations') {
         if(method==='GET') return json(res,200,await gateway.rpc('tw_c2_orgs',token));
-        if(method==='POST') return json(res,201,await gateway.rpc('tw_c2_create_org',token,{p_name:str((await body(req)).name,120)}));
+        if(method==='POST') {
+          const b=await body(req);
+          if(Object.keys(b).join(',')!=='name')throw new ApiError(400,'INVALID_REQUEST');
+          return json(res,201,await gateway.rpc('tw_c2_create_org',token,{p_name:str(b.name,120)}));
+        }
         throw new ApiError(405,'METHOD_NOT_ALLOWED');
       }
       if(path==='/api/v1/invitations' && method==='GET') return json(res,200,await gateway.rpc('tw_c2_invites',token));
       const accept=path.match(/^\/api\/v1\/invitations\/([^/]+)\/accept$/);
-      if(accept && method==='POST') return json(res,200,await gateway.rpc('tw_c2_accept_invite',token,{p_invite:id(accept[1])}));
+      if(accept && method==='POST') {
+        if(Object.keys(await body(req)).length!==0)throw new ApiError(400,'INVALID_REQUEST');
+        return json(res,200,await gateway.rpc('tw_c2_accept_invite',token,{p_invite:id(accept[1])}));
+      }
       const org=path.match(/^\/api\/v1\/organizations\/([^/]+)(?:\/(invitations|members)(?:\/([^/]+))?)?$/);
       if(org) {
         const oid=id(org[1]);

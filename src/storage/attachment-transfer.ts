@@ -1,3 +1,4 @@
+import {createOwnedBodyBoundary,type OwnedBody} from './owned-binary-body.ts';
 import {createHash} from 'node:crypto';
 import {verifyStagedObject,MAX_STAGED_BYTES,type StagedReservation} from './staged-object-verifier.ts';
 import type {PrivateObjectStore,ObjectGeneration} from './private-object-store.ts';
@@ -13,23 +14,45 @@ export interface TransferRepository<R extends AttachmentReceipt=AttachmentReceip
 export class TransferUnavailable extends Error{
  constructor(){super('ATTACHMENT_TRANSFER_UNCONFIRMED');}
 }
-// Internal orchestration only. Keep provider generation and integrity evidence bound to the authorized reservation.
-// Unknown write/commit outcomes keep capacity charged; no automatic retry or deletion.
-export async function transferAttachment<R extends AttachmentReceipt>(input:{reservationId:string;expectedRevision:number;bytes:Uint8Array},repo:TransferRepository<R>,storage:PrivateObjectStore|((destinationId:string)=>PrivateObjectStore|undefined),signal=AbortSignal.timeout(45000)){
+// Separate single-transfer ownership domain.
+export type OwnedTransferBody=OwnedBody;
+const ownedBodies=createOwnedBodyBoundary(()=>{throw new TransferUnavailable();});
+export const createTransferBodyCollector=ownedBodies.collector;
+// Server-only, single-use handoff for the canonical runtime. Not a browser API.
+export const consumeOwnedTransferBody=ownedBodies.consume;
+type TransferInput={reservationId:string;expectedRevision:number;bytes:Uint8Array};
+export type OwnedTransferInput={reservationId:string;expectedRevision:number;body:OwnedTransferBody};
+type Store=PrivateObjectStore|((destinationId:string)=>PrivateObjectStore|undefined);
+// Ordinary callers retain the defensive snapshot before any asynchronous
+// claim. Only the internally allocated, sealed candidate body can skip it.
+export async function transferAttachment<R extends AttachmentReceipt>(input:TransferInput,repo:TransferRepository<R>,storage:Store,signal=AbortSignal.timeout(45000)){
  try{
-  if(signal.aborted||!Number.isInteger(input.expectedRevision)||input.expectedRevision<1||input.bytes.byteLength<1||input.bytes.byteLength>MAX_STAGED_BYTES)throw new TransferUnavailable();
-  const bytes=Buffer.from(input.bytes);
-  const claim=await repo.claim(input.reservationId,input.expectedRevision);
-  const store=typeof storage==='function'?storage(claim.destinationId):storage;
-  if(!store)throw new TransferUnavailable();
-  if(claim.reservationId!==input.reservationId||claim.draftRevision!==input.expectedRevision||claim.destinationId!==store.destinationId||claim.expectedBytes!==bytes.length||
-   createHash('sha256').update(bytes).digest('hex')!==claim.expectedSha256||Date.now()>=claim.expiresAt||signal.aborted)throw new TransferUnavailable();
-  const ref=await store.put(claim,bytes,signal);
-  if(ref.objectId!==claim.objectId||!ref.generation)throw new TransferUnavailable();
-  // Persist known provider generation before integrity verification, including after cancellation.
-  await repo.recordStored(claim,ref);
-  const evidence=await verifyStagedObject(claim,store.reader(ref),Date.now,signal);
-  if(signal.aborted||Date.now()>=claim.expiresAt)throw new TransferUnavailable();
-  return await repo.commitVerified(claim,ref,evidence);
+  const {reservationId,expectedRevision,bytes:source}=input;
+  if(signal.aborted||!Number.isInteger(expectedRevision)||expectedRevision<1||source.byteLength<1||source.byteLength>MAX_STAGED_BYTES)throw new TransferUnavailable();
+  return await transferSnapshot(reservationId,expectedRevision,Buffer.from(source),repo,storage,signal);
  }catch{throw new TransferUnavailable();}
+}
+export async function transferOwnedAttachment<R extends AttachmentReceipt>(input:OwnedTransferInput,repo:TransferRepository<R>,storage:Store,signal=AbortSignal.timeout(45000)){
+ try{
+  const {reservationId,expectedRevision,body}=input;
+  const bytes=ownedBodies.consume(body);
+  return await transferSnapshot(reservationId,expectedRevision,bytes,repo,storage,signal);
+ }catch{throw new TransferUnavailable();}
+}
+// Internal orchestration only. Keep provider generation and integrity evidence
+// bound to the authorized reservation. Unknown outcomes are never retried.
+async function transferSnapshot<R extends AttachmentReceipt>(reservationId:string,expectedRevision:number,bytes:Buffer,repo:TransferRepository<R>,storage:Store,signal:AbortSignal){
+ if(signal.aborted||!Number.isInteger(expectedRevision)||expectedRevision<1||bytes.length<1||bytes.length>MAX_STAGED_BYTES)throw new TransferUnavailable();
+ const claim=await repo.claim(reservationId,expectedRevision);
+ const store=typeof storage==='function'?storage(claim.destinationId):storage;
+ if(!store)throw new TransferUnavailable();
+ if(claim.reservationId!==reservationId||claim.draftRevision!==expectedRevision||claim.destinationId!==store.destinationId||claim.expectedBytes!==bytes.length||
+  createHash('sha256').update(bytes).digest('hex')!==claim.expectedSha256||Date.now()>=claim.expiresAt||signal.aborted)throw new TransferUnavailable();
+ const ref=await store.put(claim,bytes,signal);
+ if(ref.objectId!==claim.objectId||!ref.generation)throw new TransferUnavailable();
+ // Persist known generation before integrity verification, including after cancellation.
+ await repo.recordStored(claim,ref);
+ const evidence=await verifyStagedObject(claim,store.reader(ref),Date.now,signal);
+ if(signal.aborted||Date.now()>=claim.expiresAt)throw new TransferUnavailable();
+ return await repo.commitVerified(claim,ref,evidence);
 }

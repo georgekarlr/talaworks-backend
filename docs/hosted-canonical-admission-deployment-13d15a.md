@@ -1,0 +1,9 @@
+# 13D15A — private admission host deployment
+
+2026-12-10. Source parent ef5f56c8f3a4efc5f5d185560e8fc0c28d8db540. Owner approved one-time packaging and isolated deployment on existing free-tier account, one concurrent request, 120-second lease. No subscription check or upgrade.
+
+Cloudflare upload acknowledged: {"id":"talaworks-admission","etag":"eb19a7986b4de368746cbbdf98fcfc857018e0c32ac08d2b4fc9a291dd7da6af","migration_tag":"canonical-admission-v1","success":true}. Subdomain disable acknowledgment: {"disabled":true,"result":{"enabled":false,"previews_enabled":false}}. workers.dev and preview URL disable requested successfully.
+
+The uploaded modules are retained under deployment/canonical-admission. Exact source-specific TypeScript erasure of five modules, plus isolation of the existing ApiError class from the gateway to avoid unrelated dependencies. No CI, test, build beyond authorized packaging, post-deployment verification, public route or existing Worker modification. Migration uses new_sqlite_classes only, no delete/rename. New host is not bound to the serving Worker. Logical authority UUID and physical object ID are intentionally absent, constructor fails closed. No initial row, actual object initialization or storage activation. No credentials. No user manual change.
+
+Next: administrative allocation of one fresh object and exact physical ID, initialization against the approved unused namespace, then configure pinned IDs. Do not seed or bind ambiguous/used objects. Actual Auth and B2 configuration remains blocked. The hosting resources may consume free-tier usage; no claim that runtime fits quotas or is operational.
