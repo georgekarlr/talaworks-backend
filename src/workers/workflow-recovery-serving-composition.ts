@@ -9,6 +9,7 @@ import {createWorkflowProofSigner} from '../storage/workflow-attachment-signed-c
 import {createWorkflowPrivateTransport} from '../storage/workflow-attachment-private-transport.ts';
 import {createWorkflowRecoveryInspection} from '../storage/workflow-attachment-recovery-inspection.ts';
 import {createWorkflowSignedRemovalRuntime} from '../storage/workflow-attachment-signed-removal-runtime.ts';
+import {isOwnerOperation,parseOwnerCommand,parseOwnerResult} from '../storage/workflow-owner-command-contract.ts';
 import {parseOwnerAdmissionCommand,parseOwnerAdmissionReceipt} from '../storage/workflow-owner-admission-contract.ts';
 import {parseClosedRetirement,parseClosedRetirementReceipt,parseClosedReservationPageInput,parseClosedReservationPage,parseUnspentRetirementReceipt} from '../storage/workflow-attachment-retirement-contract.ts';
 import {parseRecoveryPageInput,parseRecoveryJobsPage,parseRecoveryRenewReceipt} from '../storage/workflow-attachment-recovery-continuation.ts';
@@ -77,7 +78,7 @@ function serving(config:Common,surface:WorkflowRecoverySurface,action:Action){
    const result=await admission.run(request,actor,verify,async context=>{
     const normalized=await normalizeStorageRequest(request,plan.body,undefined,context.signal);
     let raw:unknown;try{raw=await normalized.json();}catch{throw new ApiError(400,'INVALID_REQUEST');}
-    if(route.kind!=='recoveryApprove'&&route.kind!=='recoveryJobs'&&route.kind!=='retireClosed'&&route.kind!=='retireUnspent'&&route.kind!=='closedReservationPage'&&route.kind!=='admissionReadiness'&&route.kind!=='admissionConfigure')confirmation(raw);
+    if(route.kind!=='recoveryApprove'&&route.kind!=='recoveryJobs'&&route.kind!=='retireClosed'&&route.kind!=='retireUnspent'&&route.kind!=='closedReservationPage'&&route.kind!=='admissionReadiness'&&route.kind!=='admissionConfigure'&&!isOwnerOperation(route.kind))confirmation(raw);
     const proof=proofSecrets(context),sign=createWorkflowProofSigner(proof.proofKey);
     const transport=createWorkflowPrivateTransport({project,publishableKey:proof.publishableKey,authorization,actor:context.actor,signal:context.signal,http:context.transport('user-storage',http)});
     const value=await action(route.kind,route.jobId,raw,context,sign,transport);
@@ -95,6 +96,11 @@ function serving(config:Common,surface:WorkflowRecoverySurface,action:Action){
 export function createWorkflowInspectionServingCandidate(c:WorkflowInspectionServingConfig){
  if(typeof c.inspectionSecrets!=='function')return fail();
  return serving(c,'inspection',async(kind,jobId,raw,context,sign,transport)=>{
+  if(isOwnerOperation(kind)){
+   let q;try{q=parseOwnerCommand(kind,raw);}catch{throw new ApiError(400,'INVALID_REQUEST');}
+   const proof=await sign(kind,context.actor,{p_request:q});
+   const v=parseOwnerResult(kind,await transport(proof,context.signal),q);await context.verify();return v;
+  }
   if(kind==='admissionReadiness'||kind==='admissionConfigure'){
    const configure=kind==='admissionConfigure';let q;try{q=parseOwnerAdmissionCommand(raw,configure);}catch{throw new ApiError(400,'INVALID_REQUEST');}
    const proof=await sign(kind,context.actor,{p_request:q});

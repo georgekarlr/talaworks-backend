@@ -5,7 +5,7 @@ import type {StorageOutboundLane} from './user-storage-outbound-policy.ts';
 const fail=():never=>{throw new ApiError(503,'SERVICE_UNAVAILABLE');};
 const bad=():never=>{throw new ApiError(400,'INVALID_REQUEST');};
 export type WorkflowRecoverySurface='inspection'|'cleanup';
-export type WorkflowRecoveryRouteKind='recoveryApprove'|'recoveryInspect'|'removalApprove'|'removalExecute'|'recoveryJobs'|'recoveryRenew'|'removalRenew'|'recoveryRecheckApprove'|'recoveryRecheck'|'removalSettle'|'retireClosed'|'closedReservationPage'|'retireUnspent'|'admissionReadiness'|'admissionConfigure';
+export type WorkflowRecoveryRouteKind='recoveryApprove'|'recoveryInspect'|'removalApprove'|'removalExecute'|'recoveryJobs'|'recoveryRenew'|'removalRenew'|'recoveryRecheckApprove'|'recoveryRecheck'|'removalSettle'|'retireClosed'|'closedReservationPage'|'retireUnspent'|'admissionReadiness'|'admissionConfigure'|'ownerVersions'|'ownerDestinations'|'ownerIncomingRoutes'|'ownerPublish'|'ownerAcceptRoute';
 const prefix='/api/v1/workflow-attachment-recovery';
 const uuid='([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})';
 const patterns=[
@@ -19,6 +19,11 @@ const patterns=[
  ['cleanup','removalExecute',new RegExp('^'+prefix+'/jobs/'+uuid+'/remove$')]
 ] as const;
 export function workflowRecoveryRoute(path:string,surface:WorkflowRecoverySurface){
+ if(surface==='inspection'&&path===prefix+'/owner/versions/page')return Object.freeze({kind:'ownerVersions' as const,method:'POST' as const,jobId:null});
+ if(surface==='inspection'&&path===prefix+'/owner/destinations/page')return Object.freeze({kind:'ownerDestinations' as const,method:'POST' as const,jobId:null});
+ if(surface==='inspection'&&path===prefix+'/owner/routes/incoming')return Object.freeze({kind:'ownerIncomingRoutes' as const,method:'POST' as const,jobId:null});
+ if(surface==='inspection'&&path===prefix+'/owner/publish')return Object.freeze({kind:'ownerPublish' as const,method:'POST' as const,jobId:null});
+ if(surface==='inspection'&&path===prefix+'/owner/routes/accept')return Object.freeze({kind:'ownerAcceptRoute' as const,method:'POST' as const,jobId:null});
  if(surface==='inspection'&&path===prefix+'/admission/readiness')return Object.freeze({kind:'admissionReadiness' as const,method:'POST' as const,jobId:null});
  if(surface==='inspection'&&path===prefix+'/admission/configure')return Object.freeze({kind:'admissionConfigure' as const,method:'POST' as const,jobId:null});
  if(surface==='inspection'&&path===prefix+'/reservations/page')return Object.freeze({kind:'closedReservationPage' as const,method:'POST' as const,jobId:null});
@@ -42,12 +47,18 @@ export function planWorkflowRecoveryRequest(request:Request,surface:WorkflowReco
  const raw=h.get('content-length');
  if(raw!==null&&!/^[1-9][0-9]{0,9}$/.test(raw)||!request.body)return bad();
  const length=raw===null?null:Number(raw);
- if(length!==null&&length>1024)throw new ApiError(413,'REQUEST_TOO_LARGE');
+ const max=route.kind==='ownerPublish'?12288:1024;
+ if(length!==null&&length>max)throw new ApiError(413,'REQUEST_TOO_LARGE');
  const headers=new Headers();
  for(const key of [...WORKFLOW_RECOVERY_HEADERS,'origin']){const v=h.get(key);if(v!==null)headers.set(key,v);}
- return {route,body:{kind:'json' as const,length,max:length??1024,headers}};
+ return {route,body:{kind:'json' as const,length,max:length??max,headers}};
 }
 const operations:Record<WorkflowRecoveryRouteKind,readonly string[]>={
+ ownerVersions:['workflow.ownerVersions'],
+ ownerDestinations:['workflow.ownerDestinations'],
+ ownerIncomingRoutes:['workflow.ownerIncomingRoutes'],
+ ownerPublish:['workflow.ownerPublish'],
+ ownerAcceptRoute:['workflow.ownerAcceptRoute'],
  admissionReadiness:['workflow.admissionReadiness'],admissionConfigure:['workflow.admissionConfigure'],
  retireClosed:['workflow.retireClosed'],closedReservationPage:['workflow.closedReservationPage'],retireUnspent:['workflow.retireUnspent'],
  recoveryRecheckApprove:['workflow.recoveryRecheckApprove'],recoveryRecheck:['workflow.recoveryRecheckOpen','workflow.recoveryRecheckObserve'],removalSettle:['workflow.removalSettle'],
