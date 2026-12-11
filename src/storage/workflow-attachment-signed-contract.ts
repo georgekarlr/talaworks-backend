@@ -5,7 +5,12 @@ import {isAttachmentMime} from './attachment-formats.ts';
 import {parseWorkflowTransferRequest,parseWorkflowReservationInput,parseWorkflowAttachmentScope} from './workflow-attachment-contract.ts';
 import {parseWorkflowAttachmentReadScope} from './workflow-attachment-read-contract.ts';
 import {WORKFLOW_SINGLE_LIMIT} from './workflow-attachment-transaction-contract.ts';
+import {parseWorkflowRemovalCommand} from './workflow-attachment-removal-command.ts';
 export const WORKFLOW_SIGNED_FIELDS={
+ removalApprove:['p_request'],
+ removalTarget:['p_request'],
+ removalSpend:['p_request'],
+ removalTerminal:['p_request'],
  recoveryApprove:['p_request'],
  recoveryOpen:['p_request'],
  recoveryObserve:['p_request'],
@@ -86,6 +91,7 @@ export function workflowSignedPayload(op:WorkflowSignedOperation,raw:unknown){
  const p=raw as Record<string,unknown>;
  const keys=WORKFLOW_SIGNED_FIELDS[op] as readonly string[];
  if(Object.keys(p).sort().join(',')!==keys.join(','))return fail();
+ if(op==='removalApprove'||op==='removalTarget'||op==='removalSpend'||op==='removalTerminal')return Object.freeze({p_request:parseWorkflowRemovalCommand(op,p.p_request)});
  if(op==='recoveryApprove'||op==='recoveryOpen'||op==='recoveryObserve')return Object.freeze({p_request:parseWorkflowRecoveryCommand(op,p.p_request)});
  if(!['resolveDestination','reserve','page','downloadTarget','receiptLookup','cancel','reservationPage'].includes(op)&&(!storageId(p.p_destination)||(p.p_mode!=='byos'&&p.p_mode!=='talaworks_managed')||!hash(p.p_fingerprint)))return fail();
  const request=op==='cancel'?parseWorkflowCancellationInput(p.p_request):op==='reservationPage'?parseWorkflowAttachmentScope(p.p_request):op==='reserve'?parseWorkflowReservationInput(p.p_request):op==='page'||op==='downloadTarget'?parseWorkflowAttachmentReadScope(p.p_request):parseWorkflowTransferRequest(p.p_request);
