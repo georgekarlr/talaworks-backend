@@ -25,6 +25,26 @@ TAIL = tuple((f'docs/sql/hosted-d3-workflow-{name}-candidate.sql', sha) for name
     ('writer-completion-reserve', 'bad7f0d40e848b8a8f100fdfe96847ab710765e9'),
     ('writer-collector-checkpoint', '1e867d17a9ebcbbb81c99a283f814817d0f2d00f'),
 ))
+# Exact historical blobs that have no outer BEGIN/COMMIT. Do not wrap
+# self-managed candidates or silently accept edits to these reviewed files.
+EXTERNAL_TRANSACTIONS = {
+    'tests/sql/auth-fixture.sql': 'd30bef8ed673ae97e0d8d9fff816e4877e356859',
+    'docs/sql/hosted-canonical-ledger-13d10g.sql': '50daca549a35e15b17558d11ebfcf6a3c3afb2dc',
+    'docs/sql/hosted-canonical-operations-13d10h.sql': '3cff3b99ed9fe71e45cecb30fb0f50d93ec4ced7',
+    'docs/sql/hosted-canonical-publication-13d10i.sql': '63b5e636a82b045459ab8fbf3aa3fc62dcba3ba4',
+    'docs/sql/hosted-canonical-legacy-retirement-13d10j.sql': '20982186e390a5afb575476674a898367cf28e68',
+    'docs/sql/hosted-canonical-retention-inspection-13d10k.sql': '1030259ecc910ee64d81b43d4dab4e255c083377',
+    'docs/sql/hosted-canonical-lifecycle-13d10l.sql': 'de269d25a86a5b4e2870cdb47f0d087be413cc60',
+    'docs/sql/hosted-user-storage-proof-13d16a.sql': '33c65b2896c5a7278ee445dfc4709b3ffc76e3ea',
+    'docs/sql/hosted-user-session-operations-13d16b.sql': '3ffbdb8b10f84066b6dc6d1a045474597c712b94',
+    'docs/sql/hosted-user-storage-rpc-13d16c.sql': '1e174267ada6cd9213be86f486896cbd65470ba3',
+    'docs/sql/hosted-organization-database-quota-d3-candidate.sql': '33d0bf975f4d4879d975c3833abef92c7a90e7e0',
+    'docs/sql/hosted-ledger-concurrency-13d18.sql': '850cd21920d41f033006be9a5ff9c4b18224a65a',
+    'docs/sql/hosted-closed-user-rpc-delegation-13d21a.sql': '9e550d0a5ba8228960064a18c99f16758598cc38',
+    'docs/sql/hosted-request-destination-scope-13d21b.sql': '14ff3c135bd4a2b2fbaeb50690ad05b7fb74f0ef',
+    'docs/sql/hosted-user-recovery-inspection-13d21c.sql': 'bbf0261a5011c58328a4626cb0154ae25355bc49',
+}
+INCOMPATIBLE_BASELINE = 'docs/sql/hosted-organization-database-quota-13d17.sql'
 PROBE = 'tests/sql/d3-closed-writer-review.sql'
 MAX_FILE = 2 * 1024 * 1024
 MAX_TOTAL = 32 * 1024 * 1024
@@ -47,8 +67,20 @@ def blob_sha(data):
     return hashlib.sha1(f'blob {len(data)}\0'.encode() + data).hexdigest()
 
 
+def transaction_args(name, data):
+    """Reviewed source-specific wrapping; this is not a SQL parser."""
+    require(name != INCOMPATIBLE_BASELINE, 'Original 38-table quota baseline is incompatible with D3')
+    if name in EXTERNAL_TRANSACTIONS:
+        require(blob_sha(data) == EXTERNAL_TRANSACTIONS[name], 'Externally transactional SQL pin mismatch: ' + name)
+        return ['--single-transaction']
+    # A new candidate beginning with SET LOCAL needs explicit wrapper review.
+    first = next((line.strip() for line in data.decode('utf-8').splitlines() if line.strip() and not line.lstrip().startswith('--')), '')
+    require(not re.match(r'^SET\s+LOCAL\b', first, re.I), 'Unreviewed external transaction boundary: ' + name)
+    return []
+
+
 def read_sql(root, name):
-    require(isinstance(name, str) and re.fullmatch(r'(?:docs/sql|supabase/migrations|tests/sql/fixtures)/[A-Za-z0-9_/-]+\.sql', name), 'Invalid SQL path')
+    require(isinstance(name, str) and (name == 'tests/sql/auth-fixture.sql' or re.fullmatch(r'(?:docs/sql|supabase/migrations|tests/sql/fixtures)/[A-Za-z0-9_/-]+\.sql', name)), 'Invalid SQL path')
     parts = name.split('/')
     require(all(parts) and all(x not in ('.', '..') for x in parts), 'Invalid SQL path components')
     path = root
@@ -76,6 +108,7 @@ def verify_manifest(root, raw, required_tail=TAIL):
         require(isinstance(sha, str) and re.fullmatch(r'[a-f0-9]{40}', sha), 'Invalid Git blob SHA')
         data = read_sql(root, name)
         require(name not in paths and blob_sha(data) == sha, 'Duplicate SQL path or blob mismatch: ' + name)
+        transaction_args(name, data)
         paths.add(name)
         found.append((name, sha))
         total += len(data)
@@ -91,6 +124,7 @@ def run_disposable(staged, probe, pg_bin):
     require(pg_bin.is_absolute() and pg_bin.is_dir(), 'Provide an absolute PostgreSQL bin directory')
     for name in ('initdb', 'pg_ctl', 'psql', 'postgres'):
         require((pg_bin / name).is_file() and os.access(pg_bin / name, os.X_OK), 'Missing PostgreSQL binary: ' + name)
+    prepared = tuple((name, body, transaction_args(name, body)) for name, body in (*staged, (PROBE, probe)))
     work = Path(tempfile.mkdtemp(prefix='tw-d3-review-', dir='/tmp'))
     data, sock, home = work / 'data', work / 'socket', work / 'home'
     sock.mkdir(mode=0o700)
@@ -108,11 +142,11 @@ def run_disposable(staged, probe, pg_bin):
         client = ['-X', '-w', '-h', str(sock), '-p', '5432', '-U', 'postgres', '-d', 'postgres', '-v', 'ON_ERROR_STOP=1']
         check = command('psql', client + ['-Atc', "SELECT current_setting('data_directory') || '|' || current_setting('listen_addresses')"], capture_output=True, text=True)
         require(check.stdout.strip() == str(data) + '|', 'Unexpected database endpoint')
-        for i, (name, body) in enumerate((*staged, (PROBE, probe)), 1):
+        for i, (name, body, transaction) in enumerate(prepared, 1):
             sql = work / f'{i:03}.sql'
             sql.write_bytes(body)
             print(f'[{i}/{len(staged)+1}] {name}', flush=True)
-            command('psql', client + ['-f', str(sql)])
+            command('psql', client + transaction + ['-f', str(sql)])
         print('PASS: isolated SQL manifest and closed-writer probe. Not release authorization.')
     finally:
         # Stop only the newly created cluster; retain scratch if shutdown fails.
