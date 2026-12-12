@@ -62,6 +62,7 @@ export const WORKFLOW_SIGNED_FIELDS={
  removalEvidence:['p_request'],
  removalSettle:['p_request'],
  recoveryOperators:['p_request'],
+ recoveryAssignedJobs:['p_request'],
  recoveryJobs:['p_request'],
  recoveryRenew:['p_request'],
  removalRenew:['p_request'],
@@ -163,7 +164,7 @@ export function workflowSignedPayload(op:WorkflowSignedOperation,raw:unknown){
  if(op==='recoveryRecheckObserve')return Object.freeze({p_request:parseWorkflowRecoveryCommand('recoveryObserve',p.p_request)});
  if(op==='removalEvidence')return Object.freeze({p_request:parseWorkflowRemovalCommand('removalTerminal',p.p_request)});
  if(op==='recoveryOperators')return Object.freeze({p_request:parseRecoveryOperatorPageInput(p.p_request)});
- if(op==='recoveryJobs'||op==='recoveryRenew'||op==='removalRenew')return Object.freeze({p_request:parseRecoveryContinuationCommand(op,p.p_request)});
+ if(op==='recoveryJobs'||op==='recoveryAssignedJobs'||op==='recoveryRenew'||op==='removalRenew')return Object.freeze({p_request:parseRecoveryContinuationCommand(op,p.p_request)});
  if(op==='removalApprove'||op==='removalTarget'||op==='removalSpend'||op==='removalTerminal')return Object.freeze({p_request:parseWorkflowRemovalCommand(op,p.p_request)});
  if(op==='recoveryApprove'||op==='recoveryOpen'||op==='recoveryObserve')return Object.freeze({p_request:parseWorkflowRecoveryCommand(op,p.p_request)});
  if(!['resolveDestination','reserve','page','downloadTarget','receiptLookup','cancel','reservationPage'].includes(op)&&(!storageId(p.p_destination)||(p.p_mode!=='byos'&&p.p_mode!=='talaworks_managed')||!hash(p.p_fingerprint)))return fail();
