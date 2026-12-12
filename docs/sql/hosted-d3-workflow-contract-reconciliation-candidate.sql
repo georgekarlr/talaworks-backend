@@ -1,8 +1,13 @@
 -- Inactive D3 exact-key reconciliation. No gate, privilege or signature changes.
 -- Apply after the reviewed removal projection candidate, only in isolation.
 BEGIN;
+SET LOCAL lock_timeout='5s';
+SET LOCAL statement_timeout='90s';
+LOCK TABLE tw_identity.data_intake_gate,tw_identity.organization_database_quota_v1 IN SHARE ROW EXCLUSIVE MODE;
 DO $guard$ BEGIN
- IF NOT EXISTS(SELECT 1 FROM tw_identity.data_intake_gate g WHERE singleton
+ IF current_user<>'postgres' OR session_user<>'postgres'
+ OR EXISTS(SELECT 1 FROM tw_identity.organization_database_quota_v1 WHERE enforcement_enabled)
+ OR NOT EXISTS(SELECT 1 FROM tw_identity.data_intake_gate g WHERE singleton
   AND NOT workflow_owner_serving_enabled AND NOT workflow_attachment_recovery_enabled AND NOT workflow_attachment_removal_enabled
   AND NOT EXISTS(SELECT 1 FROM jsonb_each(to_jsonb(g)) e WHERE e.key ~ '^workflow_.*_enabled
  OR to_regprocedure('tw_identity.workflow_removal_settle_evidence_v1(jsonb)') IS NULL
