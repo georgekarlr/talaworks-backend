@@ -74,6 +74,8 @@ class ManagedFoundationTest(unittest.TestCase):
         names = ['tests/sql/auth-fixture.sql', checkpoint.PLATFORM, 'docs/sql/c2-identity.sql',
                  *[f'docs/sql/fixture-{i}.sql' for i in range(59)], checkpoint.FOUNDATION, checkpoint.ROLE_PROBE]
         names[13:16] = checkpoint.D2_LIFECYCLE_ORDER
+        for i, name in checkpoint.AUTH_ROLE_STEPS.items():
+            names[i-1] = name
         self.steps = []
         for i, name in enumerate(names):
             path = self.root / name
@@ -135,15 +137,50 @@ class ManagedFoundationTest(unittest.TestCase):
             checkpoint.run_checkpoint(self.runner, Path('/pg'), self.root)
         self.assertFalse(self.runner.started)
 
-    def test_execute_uses_bootstrap_only_for_first_two_steps(self):
+    def test_auth_test_scope_rejected_even_with_new_plan_pin(self):
+        self.steps[28], self.steps[29] = self.steps[29], self.steps[28]
+        with self.pin_plan(), self.assertRaisesRegex(ValueError, 'Authenticated test scope mismatch'):
+            checkpoint.run_checkpoint(self.runner, Path('/pg'), self.root)
+        self.assertFalse(self.runner.started)
+
+    def test_execute_uses_bootstrap_only_for_fixture_and_fixed_test_brackets(self):
         with self.pin_plan():
             checkpoint.run_checkpoint(self.runner, Path('/pg'), self.root)
         self.assertTrue(self.runner.closed)
-        self.assertEqual(len(self.runner.calls), 65)
-        self.assertEqual(self.runner.calls[0][1], self.runner.ROLE_BOOTSTRAP)
-        self.assertEqual([c[3] for c in self.runner.calls[:4]], [None, None, None, 'postgres'])
-        self.assertTrue(all(c[3] == 'postgres' for c in self.runner.calls[3:]))
-        self.assertTrue(self.runner.calls[-1][0].endswith(checkpoint.ROLE_PROBE))
+        calls = self.runner.calls
+        self.assertEqual(len(calls), 69)
+        self.assertEqual(calls[0][1], self.runner.ROLE_BOOTSTRAP)
+        self.assertEqual([c[3] for c in calls[:4]], [None, None, None, 'postgres'])
+        self.assertEqual([i for i, c in enumerate(calls[3:], 3) if c[3] is None], [29, 31, 39, 41])
+        for i in (29, 39):
+            self.assertEqual(calls[i][1], checkpoint.AUTH_TEST_GRANT)
+            self.assertEqual(calls[i+1][3], 'postgres')
+            self.assertEqual(calls[i+2][1], checkpoint.AUTH_TEST_REVOKE)
+        self.assertTrue(calls[-1][0].endswith(checkpoint.ROLE_PROBE))
+
+    def test_scoped_sql_failure_revokes_then_stops(self):
+        self.runner.fail_at = 31
+        with self.pin_plan(), self.assertRaises(subprocess.CalledProcessError):
+            checkpoint.run_checkpoint(self.runner, Path('/pg'), self.root)
+        self.assertTrue(self.runner.closed)
+        self.assertEqual(len(self.runner.calls), 32)
+        self.assertEqual(self.runner.calls[-1][1], checkpoint.AUTH_TEST_REVOKE)
+
+    def test_grant_failure_stops_without_running_candidate(self):
+        self.runner.fail_at = 30
+        with self.pin_plan(), self.assertRaises(subprocess.CalledProcessError):
+            checkpoint.run_checkpoint(self.runner, Path('/pg'), self.root)
+        self.assertTrue(self.runner.closed)
+        self.assertEqual(len(self.runner.calls), 30)
+        self.assertEqual(self.runner.calls[-1][1], checkpoint.AUTH_TEST_GRANT)
+
+    def test_revoke_failure_stops_before_next_candidate(self):
+        self.runner.fail_at = 32
+        with self.pin_plan(), self.assertRaises(subprocess.CalledProcessError):
+            checkpoint.run_checkpoint(self.runner, Path('/pg'), self.root)
+        self.assertTrue(self.runner.closed)
+        self.assertEqual(len(self.runner.calls), 32)
+        self.assertEqual(self.runner.calls[-1][1], checkpoint.AUTH_TEST_REVOKE)
 
     def test_sql_failure_stops_at_first_failure(self):
         self.runner.fail_at = 5

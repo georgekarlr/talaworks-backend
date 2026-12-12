@@ -20,6 +20,49 @@ D2_LIFECYCLE_ORDER = (
 )
 
 
+# The two archived migrations exercise closed RPCs as authenticated.
+# Grant only SET, only in the scratch cluster and only around those files.
+AUTH_ROLE_STEPS = {
+    29: 'docs/sql/d2-submitted-attachment-page-api-candidate.sql',
+    37: 'docs/sql/d2-draft-attachment-page-candidate.sql',
+}
+AUTH_TEST_CONTEXT = b"""BEGIN;
+SET LOCAL lock_timeout='5s';
+SET LOCAL statement_timeout='30s';
+DO $guard$ BEGIN
+ IF current_user<>'supabase_admin' OR session_user<>'supabase_admin' OR current_database()<>'postgres'
+ OR current_setting('server_version_num')::integer NOT BETWEEN 170000 AND 179999
+ OR current_setting('tw_review.disposable',true) IS DISTINCT FROM 'd3-fixture-v1'
+ OR current_setting('data_directory') !~ '^/tmp/tw-d3-review-[A-Za-z0-9_]+/data$'
+ OR current_setting('listen_addresses')<>''
+ OR NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname='postgres' AND rolcreaterole AND NOT (rolsuper OR rolinherit OR rolbypassrls))
+ OR NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname='authenticated' AND NOT (rolcanlogin OR rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls))
+ OR EXISTS(SELECT 1 FROM pg_auth_members m JOIN pg_roles r ON r.oid=m.member WHERE r.rolname='authenticated')
+ OR EXISTS(SELECT 1 FROM auth.users) OR EXISTS(SELECT 1 FROM auth.sessions)
+ OR EXISTS(SELECT 1 FROM tw_identity.data_intake_gate g CROSS JOIN LATERAL jsonb_each(to_jsonb(g)) j WHERE j.key~'enabled$' AND j.value='true'::jsonb)
+ THEN RAISE EXCEPTION 'Closed synthetic authenticated test context required';END IF;
+END $guard$;
+"""
+AUTH_TEST_MEMBERSHIP = b"""DO $membership$ BEGIN
+ IF (SELECT count(*) FROM pg_auth_members m JOIN pg_roles r ON r.oid=m.roleid WHERE r.rolname='authenticated')<>1
+ OR NOT EXISTS(SELECT 1 FROM pg_auth_members m JOIN pg_roles r ON r.oid=m.roleid JOIN pg_roles u ON u.oid=m.member JOIN pg_roles g ON g.oid=m.grantor
+ WHERE r.rolname='authenticated' AND u.rolname='postgres' AND g.rolname='supabase_admin' AND NOT m.admin_option AND NOT m.inherit_option AND m.set_option)
+ OR NOT pg_has_role('postgres','authenticated','SET') OR pg_has_role('postgres','authenticated','USAGE')
+ THEN RAISE EXCEPTION 'Unexpected synthetic authenticated test membership';END IF;
+END $membership$;
+"""
+AUTH_TEST_ABSENT = b"""DO $absent$ BEGIN
+ IF EXISTS(SELECT 1 FROM pg_auth_members m JOIN pg_roles r ON r.oid=m.roleid WHERE r.rolname='authenticated')
+ OR pg_has_role('postgres','authenticated','MEMBER')
+ THEN RAISE EXCEPTION 'Synthetic authenticated test membership must be absent';END IF;
+END $absent$;
+"""
+AUTH_TEST_GRANT = AUTH_TEST_CONTEXT + AUTH_TEST_ABSENT + b"""GRANT authenticated TO postgres WITH ADMIN FALSE, INHERIT FALSE, SET TRUE GRANTED BY supabase_admin;
+""" + AUTH_TEST_MEMBERSHIP + b"COMMIT;\n"
+AUTH_TEST_REVOKE = AUTH_TEST_CONTEXT + AUTH_TEST_MEMBERSHIP + b"""REVOKE authenticated FROM postgres GRANTED BY supabase_admin RESTRICT;
+""" + AUTH_TEST_ABSENT + b"COMMIT;\n"
+
+
 def load_runner():
     spec = importlib.util.spec_from_file_location('d3_disposable_review', ROOT / 'scripts/review-d3-disposable-postgres.py')
     review = importlib.util.module_from_spec(spec)
@@ -56,6 +99,7 @@ def prepare_checkpoint(review, root=ROOT):
     review.require(names[:3] == ('tests/sql/auth-fixture.sql', PLATFORM, 'docs/sql/c2-identity.sql')
                    and names[-2:] == (FOUNDATION, ROLE_PROBE), 'Unexpected checkpoint endpoints')
     review.require(names[13:16] == D2_LIFECYCLE_ORDER, 'D2 lifecycle dependency order mismatch')
+    review.require(all(names[i-1] == name for i, name in AUTH_ROLE_STEPS.items()), 'Authenticated test scope mismatch')
     return tuple(staged)
 
 
@@ -65,8 +109,15 @@ def run_checkpoint(review, pg_bin, root=ROOT):
     with review.disposable_cluster(pg_bin, managed_role_probe=True) as execute:
         execute('Create synthetic non-superuser installer', review.ROLE_BOOTSTRAP)
         for i, (name, body, transaction, role) in enumerate(staged, 1):
-            execute(f'[{i}/{len(staged)}] {name}', body, transaction,
-                    role='postgres' if role == 'postgres' else None)
+            scoped = AUTH_ROLE_STEPS.get(i) == name
+            if scoped:
+                execute(f'[{i}/{len(staged)}] Grant synthetic authenticated SET only', AUTH_TEST_GRANT)
+            try:
+                execute(f'[{i}/{len(staged)}] {name}', body, transaction,
+                        role='postgres' if role == 'postgres' else None)
+            finally:
+                if scoped:
+                    execute(f'[{i}/{len(staged)}] Revoke synthetic authenticated SET and verify absence', AUTH_TEST_REVOKE)
     print('PASS: fixed managed foundation through 13D10A and role probe only. Full D3 schema not verified.')
 
 
