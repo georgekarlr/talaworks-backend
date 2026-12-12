@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {generateKeyPairSync,sign} from 'node:crypto';
 import {planWorkflowWriterCompletionIngestion,reviewWorkflowWriterCompletionCapacity} from '../src/storage/workflow-writer-completion-ingestion-plan.ts';
 import type {WriterInventoryScope} from '../src/storage/workflow-writer-drain-inventory.ts';
+import {reviewWriterReserveAllocation,reviewWriterReserveConsumption,type WriterReserveReviewSnapshot} from '../src/storage/workflow-writer-completion-reserve-review.ts';
 const id=(n:number)=>'12345678-1234-4234-8234-'+String(n).padStart(12,'0');
 const hash=(n:number)=>n.toString(16).padStart(64,'0');
 const scope:WriterInventoryScope={jobId:id(1),attemptId:id(2),organizationId:id(3),reservationId:id(4),objectId:id(5),destinationId:id(6),bindingMode:'talaworks_managed',bindingFingerprint:hash(1),transferKind:'multipart',lastOperationId:id(8),lastIntentDigest:hash(8)};
@@ -34,3 +35,14 @@ test('capacity charges new rows only and rejects insufficient hypothetical capac
 test('quote must bind exact scope and ordered new receipt identities',()=>{const f=fixture(),p=f.plan([],[f.receipt(0),f.receipt(1)]),q=quote(p);for(const patch of [{jobId:id(99)},{attemptId:id(99)},{organizationId:id(99)},{storedAt:'invalid'},{items:[]},{items:[q.items[1],q.items[0]]},{items:[{...q.items[0],receiptDigest:hash(99)},q.items[1]]},{items:[{...q.items[0],operationId:id(99)},q.items[1]]},{extra:true}])assert.throws(()=>reviewWorkflowWriterCompletionCapacity(p,{...q,...patch},10000n),denied);});
 test('capacity requires safe positive row byte integers and nonnegative bigint budget',()=>{const f=fixture(),p=f.plan([],[f.receipt(0)]),q=quote(p);for(const bytes of [0,-1,1.5,Infinity,Number.MAX_SAFE_INTEGER+1,'1000'])assert.throws(()=>reviewWorkflowWriterCompletionCapacity(p,{...q,items:[{...q.items[0],rowBytes:bytes}]},10000n),denied);assert.throws(()=>reviewWorkflowWriterCompletionCapacity(p,q,-1n),denied);});
 test('sum uses exact bigint arithmetic even above safe numeric range',()=>{const f=fixture(),p=f.plan([],[f.receipt(0),f.receipt(1)]),q=quote(p,Number.MAX_SAFE_INTEGER);const total=2n*BigInt(Number.MAX_SAFE_INTEGER);assert.equal(reviewWorkflowWriterCompletionCapacity(p,q,total).proposedChargeBytes,total);});
+test('signed planner and dedicated reserve review compose without replay charge or surplus release',()=>{
+ const f=fixture(),a=f.receipt(0),b=f.receipt(1),p=f.plan([],[a]);
+ const s:WriterReserveReviewSnapshot={attemptId:p.attemptId,organizationId:p.organizationId,transferKind:p.transferKind,usedBytes:1000n,reservedBytes:2000n,limitBytes:100000n,legacyReservedBytes:2000n,otherEvidenceReservedBytes:0n,hold:null,storedRows:0,storedBytes:0n};
+ const allocation=reviewWriterReserveAllocation(s);assert.equal(allocation.capacity,'fits-review-budget');
+ const held={...s,reservedBytes:allocation.proposedReservedBytes!,hold:{initialBytes:allocation.proposedInitialBytes,remainingBytes:allocation.proposedInitialBytes}};
+ const first=reviewWriterReserveConsumption(p,quote(p,1200),held);
+ const next={...held,usedBytes:first.proposedUsedBytes,reservedBytes:first.proposedReservedBytes,storedRows:first.proposedStoredRows,storedBytes:first.proposedStoredBytes,hold:{...held.hold,remainingBytes:first.proposedRemainingBytes}};
+ const mixed=f.plan(p.candidates,[a,b]),second=reviewWriterReserveConsumption(mixed,quote(mixed,1400),next);
+ assert.deepEqual(mixed.replayedOperationIds,[id(7)]);assert.deepEqual(mixed.unresolvedOperationIds,[]);assert.equal(second.proposedChargeBytes,1400n);assert.equal(second.proposedStoredBytes,2600n);
+ assert.equal(second.proposedUsedBytes,3600n);assert.equal(second.proposedRemainingBytes,allocation.proposedInitialBytes-2600n);assert.equal(second.proposedUsedBytes+second.proposedReservedBytes,held.usedBytes+held.reservedBytes);assert.equal(second.physicalDrain,'unverified');
+});
