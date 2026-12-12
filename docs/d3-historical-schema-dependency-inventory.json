@@ -322,6 +322,43 @@
       ]
     },
     {
+      "id": "recovered-hosted-foundation-13d10a-f",
+      "status": "exact archived sources recovered; hosted catalog and role grantor compatibility unresolved",
+      "archiveCommit": "061cdae4fd9b6907623b73e5d57b55412edda2fc",
+      "entries": [
+        {
+          "path": "docs/sql/hosted-machine-foundation-13d10a.sql",
+          "blobSha": "9932ef5b2338eae21e94fe3336aec488f032bd5e",
+          "transaction": "external"
+        },
+        {
+          "path": "docs/sql/hosted-machine-guard-hook-13d10b.sql",
+          "blobSha": "9901b196e19ee8575bdaf3a7a37df28394c6e366",
+          "transaction": "external"
+        },
+        {
+          "path": "docs/sql/hosted-machine-issuer-13d10c.sql",
+          "blobSha": "ef7faa6e46da09bd344a13d37393c54698cb7edd",
+          "transaction": "external"
+        },
+        {
+          "path": "docs/sql/hosted-machine-session-boundary-13d10d.sql",
+          "blobSha": "defe802387271b4af523e2a6fb8da838c3f36a47",
+          "transaction": "external"
+        },
+        {
+          "path": "docs/sql/hosted-machine-operation-bindings-13d10e.sql",
+          "blobSha": "9a4327a27e03cd3143d1418b25f94e128e3e40b7",
+          "transaction": "external"
+        },
+        {
+          "path": "docs/sql/hosted-machine-domain-rpcs-13d10f.sql",
+          "blobSha": "6d179825aec7ea80581e948772a2473e046e9c45",
+          "transaction": "external"
+        }
+      ]
+    },
+    {
       "id": "canonical-ledger-13d10g-l",
       "status": "blocked on empty closed hosted registry and exact role grants",
       "entries": [
@@ -353,6 +390,18 @@
         {
           "path": "docs/sql/hosted-canonical-lifecycle-13d10l.sql",
           "blobSha": "de269d25a86a5b4e2870cdb47f0d087be413cc60",
+          "transaction": "external"
+        }
+      ]
+    },
+    {
+      "id": "recovered-subject-isolation-13d11a",
+      "status": "exact archived source; precedes operator-specific 13D15C disabled registry transition",
+      "archiveCommit": "061cdae4fd9b6907623b73e5d57b55412edda2fc",
+      "entries": [
+        {
+          "path": "docs/sql/hosted-machine-subject-isolation-13d11a.sql",
+          "blobSha": "5c2ac5d7e02caee3cb39d6ccf043a61b205d78d0",
           "transaction": "external"
         }
       ]
@@ -634,11 +683,17 @@
     }
   ],
   "blockers": [
-    "Supabase-compatible closed role/schema/bootstrap and pgcrypto extension ownership",
-    "Exact closed machine-registry foundation and historical role grants for 13D10G–L",
-    "Reviewed empty-registry to one-disabled-transfer-row transition before 13D16A",
+    "Supabase-compatible closed role/schema/bootstrap, PostgreSQL 17 role grantor semantics, Auth ownership/catalog and pgcrypto extension placement",
+    "Reconcile recovered 13D10A–F and 13D11A with the earlier D2 schema, exact legacy ACLs and restricted-runtime prerequisites",
+    "13D15C was an operator-specific historical registration, not a reusable archived migration; design and review a synthetic disabled-tombstone fixture without the real account or credentials",
     "Actual 55-table D3 quota baseline and preceding role/ACL compatibility",
     "Full historical ordering, ownership, function and lock dependencies not proven"
   ],
-  "inventoryComplete": true
+  "inventoryComplete": true,
+  "archiveEvidence": {
+    "commit": "061cdae4fd9b6907623b73e5d57b55412edda2fc",
+    "registrationRecord": "docs/hosted-canonical-machine-registration-13d15c.md",
+    "registrationRecordBlob": "f400d8d5df1fbba71a611b8e9455662755d9c30d",
+    "disposition": "Historical narrative only. Not executable. No real subject or credential copied."
+  }
 }
