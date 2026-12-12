@@ -167,6 +167,91 @@
           "path": "docs/sql/d2-staff-output-page-candidate.sql",
           "blobSha": "9408486d05553e27561e22f691e0be4053b63f22",
           "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/d2-staff-output-page-service-candidate.sql",
+          "blobSha": "5855b3a51268b4ccc3afed9335c91bdc84909123",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/d2-staff-output-transfer-service-candidate.sql",
+          "blobSha": "f1f15611ca4033a32fc16f2ba2d063e1f7bd4c4d",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/d2-attachment-readiness-candidate.sql",
+          "blobSha": "8716cbf55d6096bceb83a7053fd13356cc0d9e3d",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/d2-draft-attachment-page-candidate.sql",
+          "blobSha": "29538acac5abbce50a20cc88579f1564297612ba",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/d2-multipart-ledger-candidate.sql",
+          "blobSha": "c5ddb913c7ef111a062b18e89ca7333728478a85",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/d2-multipart-orchestration-candidate.sql",
+          "blobSha": "aaa6bcdfcacd8c2b092f6031cb90a71f42e5e236",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/d2-multipart-cleanup-candidate.sql",
+          "blobSha": "777d0de2d6b92201acf983f413eaec01f2446cc4",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/d2-multipart-recovery-release-candidate.sql",
+          "blobSha": "fe5022d7f014ea8d1f191e8869bf5fb7afa931fe",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/d2-multipart-commit-candidate.sql",
+          "blobSha": "5599482d3b3e7170b085d95faa7502f35b226488",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/d2-multipart-receipt-lookup-candidate.sql",
+          "blobSha": "366c4307561d58640218ef47e919ea3811e662ac",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/d2-multipart-committed-cleanup-candidate.sql",
+          "blobSha": "05ad6b1707046f3b0759133431c2e646882c5585",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/d3-workflow-foundation-candidate.sql",
+          "blobSha": "3cc49f26ff809b30086e6296836f0747f1557d8b",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/d3-workflow-publication-candidate.sql",
+          "blobSha": "c55079deafab9c811eb4e574daf7f3dffe9f950c",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/d3-workflow-lifecycle-candidate.sql",
+          "blobSha": "e97cf2f0c5af20064695dd02d9bd4b9179e796cd",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/d3-workflow-transition-candidate.sql",
+          "blobSha": "6a4e2a393f51e7eb3285424d4ff6287afbee109d",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/d3-workflow-guidance-candidate.sql",
+          "blobSha": "7b7982034b0e4f2a3849abfaa6323575b88eaf33",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/d3-workflow-conversation-candidate.sql",
+          "blobSha": "ae7d4eb640ac10cebe7f7950026354a946ad7c18",
+          "transaction": "self-managed"
         }
       ]
     }
