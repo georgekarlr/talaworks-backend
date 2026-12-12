@@ -16,6 +16,7 @@ import {isOwnerOperation,parseOwnerCommand,parseOwnerResult} from '../storage/wo
 import {parseOwnerAdmissionCommand,parseOwnerAdmissionReceipt} from '../storage/workflow-owner-admission-contract.ts';
 import {parseClosedRetirement,parseClosedRetirementReceipt,parseClosedReservationPageInput,parseClosedReservationPage,parseUnspentRetirementReceipt} from '../storage/workflow-attachment-retirement-contract.ts';
 import {parseRecoveryPageInput,parseRecoveryJobsPage,parseRecoveryRenewReceipt} from '../storage/workflow-attachment-recovery-continuation.ts';
+import {parseRecoveryOperatorPageInput,parseRecoveryOperatorPage} from '../storage/workflow-recovery-operator-contract.ts';
 import {parseWorkflowRecoveryCommand} from '../storage/workflow-attachment-recovery-contract.ts';
 import {createLedgerRequestAdmission,withinStorageDeadline,type LedgerRequestContext} from './ledger-request-admission.ts';
 import {normalizeStorageRequest} from './storage-request.ts';
@@ -81,7 +82,7 @@ function serving(config:Common,surface:WorkflowRecoverySurface,action:Action){
    const result=await admission.run(request,actor,verify,async context=>{
     const normalized=await normalizeStorageRequest(request,plan.body,undefined,context.signal);
     let raw:unknown;try{raw=await normalized.json();}catch{throw new ApiError(400,'INVALID_REQUEST');}
-    if(route.kind!=='recoveryApprove'&&route.kind!=='recoveryJobs'&&route.kind!=='retireClosed'&&route.kind!=='retireUnspent'&&route.kind!=='closedReservationPage'&&route.kind!=='admissionReadiness'&&route.kind!=='admissionConfigure'&&!isOwnerOperation(route.kind)&&!isApplicantOperation(route.kind)&&!isStaffOperation(route.kind)&&!isConversationOperation(route.kind)&&!isAssignmentOperation(route.kind))confirmation(raw);
+    if(route.kind!=='recoveryApprove'&&route.kind!=='recoveryJobs'&&route.kind!=='recoveryOperators'&&route.kind!=='retireClosed'&&route.kind!=='retireUnspent'&&route.kind!=='closedReservationPage'&&route.kind!=='admissionReadiness'&&route.kind!=='admissionConfigure'&&!isOwnerOperation(route.kind)&&!isApplicantOperation(route.kind)&&!isStaffOperation(route.kind)&&!isConversationOperation(route.kind)&&!isAssignmentOperation(route.kind))confirmation(raw);
     const proof=proofSecrets(context),sign=createWorkflowProofSigner(proof.proofKey);
     const transport=createWorkflowPrivateTransport({project,publishableKey:proof.publishableKey,authorization,actor:context.actor,signal:context.signal,http:context.transport('user-storage',http)});
     const value=await action(route.kind,route.jobId,raw,context,sign,transport);
@@ -101,6 +102,11 @@ function serving(config:Common,surface:WorkflowRecoverySurface,action:Action){
 export type WorkflowOwnerServingConfig=Common;
 export function createWorkflowOwnerServingCandidate(c:WorkflowOwnerServingConfig){
  return serving(c,'owner',async(kind,_jobId,raw,context,sign,transport)=>{
+  if(kind==='recoveryOperators'){
+   let q;try{q=parseRecoveryOperatorPageInput(raw);}catch{throw new ApiError(400,'INVALID_REQUEST');}
+   const proof=await sign('recoveryOperators',context.actor,{p_request:q});
+   const result=parseRecoveryOperatorPage(await transport(proof,context.signal),q,context.actor.principalId);await context.verify();return result;
+  }
   if(isAssignmentOperation(kind)){
    let q;try{q=parseAssignmentCommand(kind,raw);}catch{throw new ApiError(400,'INVALID_REQUEST');}
    const proof=await sign(kind,context.actor,{p_request:q});
