@@ -683,9 +683,9 @@
     }
   ],
   "blockers": [
-    "Supabase-compatible closed role/schema/bootstrap, PostgreSQL 17 role grantor semantics, Auth ownership/catalog and pgcrypto extension placement",
-    "Reconcile recovered 13D10A–F and 13D11A with the earlier D2 schema, exact legacy ACLs and restricted-runtime prerequisites",
-    "13D15C was an operator-specific historical registration, not a reusable archived migration; design and review a synthetic disabled-tombstone fixture without the real account or credentials",
+    "Synthetic platform prelude is prepared but not executed; exact PostgreSQL 17 hosted role grantor semantics, Auth ownership/catalog and pgcrypto extension compatibility remain unverified",
+    "Reconcile recovered 13D10A–F and 13D11A with the earlier D2 schema, exact legacy ACLs and restricted-runtime prerequisites; new read-only grantor probe must not be bypassed",
+    "Synthetic 13D15C disabled-tombstone fixture prepared; actual isolated execution and historical identity fence behavior unverified",
     "Actual 55-table D3 quota baseline and preceding role/ACL compatibility",
     "Full historical ordering, ownership, function and lock dependencies not proven"
   ],
@@ -695,5 +695,28 @@
     "registrationRecord": "docs/hosted-canonical-machine-registration-13d15c.md",
     "registrationRecordBlob": "f400d8d5df1fbba71a611b8e9455662755d9c30d",
     "disposition": "Historical narrative only. Not executable. No real subject or credential copied."
+  },
+  "syntheticReviewFixtures": {
+    "status": "source-only, unexecuted, disposable runner only; no executable manifest approval",
+    "entries": [
+      {
+        "path": "tests/sql/fixtures/d3-hosted-platform-review.sql",
+        "blobSha": "ebcb013256bb6cf2eeb5e3847717b45f85f25eac",
+        "transaction": "self-managed",
+        "placement": "after minimal Auth fixture; before c2-identity"
+      },
+      {
+        "path": "tests/sql/fixtures/d3-hosted-role-baseline-probe.sql",
+        "blobSha": "0cc4debcda19b7b087ce090ba536d886b93ba1d8",
+        "transaction": "self-managed",
+        "placement": "after 13D10A; before 13D10B"
+      },
+      {
+        "path": "tests/sql/fixtures/d3-disabled-registry-tombstone-review.sql",
+        "blobSha": "9d237233ca4b03a2afad08c5ebf616f14cca36a8",
+        "transaction": "self-managed",
+        "placement": "after 13D11A; before 13D16A"
+      }
+    ]
   }
 }
