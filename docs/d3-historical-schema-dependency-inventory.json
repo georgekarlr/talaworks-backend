@@ -414,6 +414,92 @@
           "transaction": "external"
         }
       ]
+    },
+    {
+      "id": "hosted-d3-middle",
+      "status": "proposed relative order from documents and inspected entry guards; dependency closure not verified",
+      "entries": [
+        {
+          "path": "docs/sql/hosted-d3-completion-reserve-candidate.sql",
+          "blobSha": "ecec8f401a862814c98faadfe633f33ffad15661",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/hosted-d3-workflow-lifecycle-reserve-candidate.sql",
+          "blobSha": "b19fafed20622e36e252d7e2e7d1226fc805fb72",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/hosted-d3-object-attempt-identity-candidate.sql",
+          "blobSha": "ad8f159fdd999fdafce82ec48f90c72f0f9b6fc0",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/hosted-d3-admission-observation-candidate.sql",
+          "blobSha": "621417c233e326711b2cc6ff83d6e58493958ad9",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/hosted-d3-generation-receipt-terminal-candidate.sql",
+          "blobSha": "17644c535698fa3526bd7f201e39aac3da11e9f3",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/hosted-d3-private-publication-operations-candidate.sql",
+          "blobSha": "d0b256951f98e3fb577e64e624f24b7b1382004a",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/hosted-d3-signed-transaction-candidate.sql",
+          "blobSha": "3c587859aadc83bbe74863ea3da4ce0f6727d091",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/hosted-d3-closed-transport-candidate.sql",
+          "blobSha": "707d3bd7e58b8ae859e53bac3667b33120cfc296",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/hosted-d3-destination-binding-selection-candidate.sql",
+          "blobSha": "028d010531d717014611dd814e9de07cf62d8da2",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/hosted-d3-workflow-attachment-completion-candidate.sql",
+          "blobSha": "0535e1b99d813534332f39ba205e02fc7fa74bea",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/hosted-d3-workflow-attachment-read-candidate.sql",
+          "blobSha": "ae2c8b710629efec9e6e494ad750e43da50d361e",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/hosted-d3-workflow-attachment-endpoints-candidate.sql",
+          "blobSha": "87365ff73b645a2333b5bd7e57c2b8c48239bab6",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/hosted-d3-workflow-cancellation-candidate.sql",
+          "blobSha": "a51c2195d9a11b096188dc80ba8113e327e493bf",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/hosted-d3-workflow-multipart-ledger-candidate.sql",
+          "blobSha": "aef765131aa84ca9187c4b0e448e7671b6ade39a",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/hosted-d3-workflow-multipart-publication-candidate.sql",
+          "blobSha": "cfa5f1cf3ea8f35a1072958b78b957eaaf7f7026",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/hosted-d3-workflow-multipart-signed-candidate.sql",
+          "blobSha": "3ce654ff20bebc6ac413c73e2743ea7e68365466",
+          "transaction": "self-managed"
+        }
+      ]
     }
   ],
   "blockers": [
