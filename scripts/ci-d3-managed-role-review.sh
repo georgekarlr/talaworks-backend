@@ -31,4 +31,8 @@ docker run --rm --network none --user postgres --read-only \
     python3 -B -m unittest discover -s tests -p "test_d3*.py" -v
     echo "=== Actual PostgreSQL 17 role-creation experiment ==="
     python3 -B scripts/review-d3-disposable-postgres.py --review-role-creation --pg-bin /usr/lib/postgresql/17/bin
+    echo "=== Fixed managed foundation SQL source preflight ==="
+    python3 -B scripts/review-d3-managed-foundation.py --check
+    echo "=== Actual PostgreSQL 17 managed foundation checkpoint ==="
+    python3 -B scripts/review-d3-managed-foundation.py --run --pg-bin /usr/lib/postgresql/17/bin
   '
