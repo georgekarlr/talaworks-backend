@@ -13,10 +13,11 @@ const inventory={...identity,operations:ops,physicalDrain:'unverified',externalW
 const denied=/WORKFLOW_WRITER_(INGESTION|COMPLETION|INVENTORY)_UNVERIFIED/;
 function fixture(){
  const now=Date.now(),{privateKey,publicKey}=generateKeyPairSync('ed25519');
- const trust={collectorId:id(20),publicKeyDer:publicKey.export({type:'spki',format:'der'})};
+ const collectorId=id(20);
+ const trust={requiredRevision:1,registry:{revision:1,organizationId:scope.organizationId,destinationId:scope.destinationId,bindingMode:scope.bindingMode,bindingFingerprint:scope.bindingFingerprint,keys:[{collectorId,publicKeyDer:publicKey.export({type:'spki',format:'der'}),notBefore:now-30000,notAfter:now+60000,state:'active' as const}]}};
  const admission={writerPrincipalId:id(21),writerSessionId:id(22),operations:ops.map((o,i)=>({operationId:o.operationId,admittedAt:now-10000+i*1000}))};
  function receipt(i:number,changes:Record<string,unknown>={}){
-  const {ledgerAcknowledged,...op}=ops[i];const p={...identity,...op,version:1,collectorId:trust.collectorId,writerPrincipalId:admission.writerPrincipalId,writerSessionId:admission.writerSessionId,admittedAt:admission.operations[i].admittedAt,completedAt:now-1000,recordedAt:now-500,terminalOutcome:'provider-terminal-confirmed',providerEvidenceDigest:hash(30+i),...changes};
+  const {ledgerAcknowledged,...op}=ops[i];const p={...identity,...op,version:1,collectorId,writerPrincipalId:admission.writerPrincipalId,writerSessionId:admission.writerSessionId,admittedAt:admission.operations[i].admittedAt,completedAt:now-1000,recordedAt:now-500,terminalOutcome:'provider-terminal-confirmed',providerEvidenceDigest:hash(30+i),...changes};
   const payload=JSON.stringify(Object.fromEntries(Object.entries(p).sort(([a],[b])=>a<b?-1:a>b?1:0)));
   return {payload,signature:sign(null,Buffer.from('talaworks-workflow-writer-completion-v1\n'+payload),privateKey).toString('base64url')};
  }
