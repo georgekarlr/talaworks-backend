@@ -575,6 +575,62 @@
           "transaction": "self-managed"
         }
       ]
+    },
+    {
+      "id": "mandatory-tail",
+      "status": "reviewed relative tail; no SQL execution",
+      "entries": [
+        {
+          "path": "docs/sql/hosted-d3-workflow-recovery-operator-discovery-candidate.sql",
+          "blobSha": "e595316c45b4adedddcb65d98af4280279270b67",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/hosted-d3-workflow-recovery-assigned-inspection-candidate.sql",
+          "blobSha": "c6ce115433da675b2ff8f463a35cc3ad17ab2885",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/hosted-d3-workflow-recovery-recheck-projection-candidate.sql",
+          "blobSha": "3d33da19a6dd1435639e46a14713ee7d9ddfe81e",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/hosted-d3-workflow-recovery-removal-projection-candidate.sql",
+          "blobSha": "cd78e08f34cc80e54c77a3869874fc03abc8513d",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/hosted-d3-workflow-contract-reconciliation-candidate.sql",
+          "blobSha": "8778823b3a38f24b23e8d3c853e9dd9b72a8cf5b",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/hosted-d3-workflow-writer-drain-inventory-candidate.sql",
+          "blobSha": "f12496a1059d88108ec2f11fb8a74d58d64ebf8d",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/hosted-d3-workflow-writer-completion-evidence-candidate.sql",
+          "blobSha": "0da14f49f0778c4220ce0ef4784cabf4726eace1",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/hosted-d3-workflow-writer-completion-quote-candidate.sql",
+          "blobSha": "d393c5ee97514b7403e378c423d4aa7e20af529c",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/hosted-d3-workflow-writer-completion-reserve-candidate.sql",
+          "blobSha": "bad7f0d40e848b8a8f100fdfe96847ab710765e9",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/hosted-d3-workflow-writer-collector-checkpoint-candidate.sql",
+          "blobSha": "1e867d17a9ebcbbb81c99a283f814817d0f2d00f",
+          "transaction": "self-managed"
+        }
+      ]
     }
   ],
   "blockers": [
@@ -583,5 +639,6 @@
     "Reviewed empty-registry to one-disabled-transfer-row transition before 13D16A",
     "Actual 55-table D3 quota baseline and preceding role/ACL compatibility",
     "Full historical ordering, ownership, function and lock dependencies not proven"
-  ]
+  ],
+  "inventoryComplete": true
 }
