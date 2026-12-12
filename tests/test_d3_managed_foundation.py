@@ -91,6 +91,70 @@ class ManagedFoundationTest(unittest.TestCase):
         (self.root / checkpoint.CHECKPOINT).write_bytes(raw)
         return patch.object(checkpoint, 'CHECKPOINT_SHA', self.runner.blob_sha(raw))
 
+    def seed_extension(self):
+        self.runner.EXTERNAL_TRANSACTIONS = {}
+        for i, name in enumerate(checkpoint.EXTENDED_STEPS):
+            body = f'-- synthetic extension {i}\\nSELECT 1;\\n'.encode()
+            target = self.root / name
+            target.write_bytes(body)
+            self.runner.EXTERNAL_TRANSACTIONS[name] = self.runner.blob_sha(body)
+        original = self.runner.transaction_args
+        self.runner.transaction_args = lambda name, body: (
+            ['--single-transaction'] if name in self.runner.EXTERNAL_TRANSACTIONS
+            else original(name, body))
+
+    def test_extension_preserves_prefix_and_fixed_order(self):
+        self.seed_extension()
+        with self.pin_plan():
+            prefix = checkpoint.prepare_checkpoint(self.runner, self.root)
+            staged = checkpoint.prepare_extended_checkpoint(self.runner, self.root)
+        self.assertEqual(staged[:64], prefix)
+        self.assertEqual(len(staged), 70)
+        self.assertEqual(tuple(s[0] for s in staged[64:]), checkpoint.EXTENDED_STEPS)
+        self.assertTrue(all(s[2:] == (('--single-transaction',), 'postgres') for s in staged[64:]))
+
+    def test_extension_changed_sql_fails_before_cluster(self):
+        self.seed_extension()
+        (self.root / checkpoint.EXTENDED_STEPS[-1]).write_bytes(b'changed')
+        with self.pin_plan(), self.assertRaisesRegex(ValueError, 'Extended SQL pin mismatch'):
+            checkpoint.run_checkpoint(self.runner, Path('/pg'), self.root, extended=True)
+        self.assertFalse(self.runner.started)
+
+    def test_extension_missing_external_pin_fails_before_cluster(self):
+        self.seed_extension()
+        del self.runner.EXTERNAL_TRANSACTIONS[checkpoint.EXTENDED_STEPS[0]]
+        with self.pin_plan(), self.assertRaisesRegex(ValueError, 'Extended SQL pin mismatch'):
+            checkpoint.run_checkpoint(self.runner, Path('/pg'), self.root, extended=True)
+        self.assertFalse(self.runner.started)
+
+    def test_extension_transaction_mismatch_fails_before_cluster(self):
+        self.seed_extension()
+        original = self.runner.transaction_args
+        self.runner.transaction_args = lambda name, body: (
+            [] if name == checkpoint.EXTENDED_STEPS[-1] else original(name, body))
+        with self.pin_plan(), self.assertRaisesRegex(ValueError, 'Extended transaction boundary mismatch'):
+            checkpoint.run_checkpoint(self.runner, Path('/pg'), self.root, extended=True)
+        self.assertFalse(self.runner.started)
+
+    def test_extension_runs_after_probe_revocation_under_installer(self):
+        self.seed_extension()
+        with self.pin_plan():
+            checkpoint.run_checkpoint(self.runner, Path('/pg'), self.root, extended=True)
+        self.assertTrue(self.runner.closed)
+        self.assertEqual(len(self.runner.calls), 77)
+        self.assertEqual(self.runner.calls[70][1], checkpoint.SETTINGS_TEST_REVOKE)
+        self.assertEqual([c[0].split('] ', 1)[1] for c in self.runner.calls[71:]], list(checkpoint.EXTENDED_STEPS))
+        self.assertTrue(all(c[2:] == (('--single-transaction',), 'postgres') for c in self.runner.calls[71:]))
+
+    def test_extension_failure_stops_before_next_candidate(self):
+        self.seed_extension()
+        self.runner.fail_at = 72
+        with self.pin_plan(), self.assertRaises(subprocess.CalledProcessError), patch('builtins.print') as printed:
+            checkpoint.run_checkpoint(self.runner, Path('/pg'), self.root, extended=True)
+        printed.assert_not_called()
+        self.assertTrue(self.runner.closed)
+        self.assertEqual(len(self.runner.calls), 72)
+
     def test_fixed_staging_snapshots_bytes_and_role_boundaries(self):
         with self.pin_plan():
             staged = checkpoint.prepare_checkpoint(self.runner, self.root)
