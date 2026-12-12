@@ -12,11 +12,12 @@ END $guard$;
 -- Duplicate, null and multidimensional expected arrays remain invalid.
 CREATE OR REPLACE FUNCTION tw_identity.workflow_exact_keys(p jsonb,k text[])
 RETURNS boolean LANGUAGE sql IMMUTABLE SET search_path='' AS $keys$
- SELECT CASE WHEN jsonb_typeof(p)='object' AND k IS NOT NULL
-  AND coalesce(array_ndims(k),1)=1 AND array_position(k,NULL) IS NULL
- THEN coalesce((SELECT array_agg(x ORDER BY x COLLATE "C") FROM jsonb_object_keys(p) x),'{}'::text[])
+ SELECT CASE WHEN jsonb_typeof(p) IS DISTINCT FROM 'object' OR k IS NULL
+  OR coalesce(array_ndims(k),1)<>1 THEN false
+ WHEN array_position(k,NULL) IS NOT NULL THEN false
+ ELSE coalesce((SELECT array_agg(x ORDER BY x COLLATE "C") FROM jsonb_object_keys(p) x),'{}'::text[])
    =coalesce((SELECT array_agg(x ORDER BY x COLLATE "C") FROM unnest(k) x),'{}'::text[])
- ELSE false END
+ END
 $keys$;
 -- Self-check in an isolated candidate transaction; no application rows.
 DO $check$ BEGIN
@@ -28,6 +29,7 @@ DO $check$ BEGIN
  OR tw_identity.workflow_exact_keys('{"a":1}'::jsonb,ARRAY['a',NULL]) IS DISTINCT FROM false
  OR tw_identity.workflow_exact_keys('{"a":1}'::jsonb,NULL::text[]) IS DISTINCT FROM false
  OR tw_identity.workflow_exact_keys('["a"]'::jsonb,ARRAY['a']) IS DISTINCT FROM false
+ OR tw_identity.workflow_exact_keys('{"a":1}'::jsonb,ARRAY[['a'],['b']]) IS DISTINCT FROM false
  OR tw_identity.workflow_exact_keys(NULL::jsonb,ARRAY[]::text[]) IS DISTINCT FROM false
  THEN RAISE EXCEPTION 'D3 exact key contract failed';END IF;
 END $check$;
