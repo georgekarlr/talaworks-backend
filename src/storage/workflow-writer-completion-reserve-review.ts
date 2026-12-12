@@ -30,6 +30,25 @@ function checked(s:WriterReserveReviewSnapshot){
  if(s.reservedBytes!==s.legacyReservedBytes+s.otherEvidenceReservedBytes+(s.hold?.remainingBytes??0n))return fail();
  return {slots,initial};
 }
+// Private SQL projection uses decimal strings for exact byte quantities.
+function exact(raw:unknown,keys:string){
+ if(!raw||typeof raw!=='object'||Array.isArray(raw)||Object.keys(raw).sort().join(',')!==keys)return fail();
+ return raw as Record<string,unknown>;
+}
+function decimal(x:unknown){
+ if(typeof x!=='string'||!/^(0|[1-9][0-9]{0,15})$/.test(x))return fail();
+ const n=BigInt(x);if(!bytes(n))return fail();return n;
+}
+export function parseWriterReserveReviewSnapshot(raw:unknown,expected:Readonly<Pick<WriterReserveReviewSnapshot,'attemptId'|'organizationId'|'transferKind'>>){
+ const p=exact(raw,'attemptId,hold,legacyReservedBytes,limitBytes,organizationId,otherEvidenceReservedBytes,reservedBytes,storedBytes,storedRows,transferKind,usedBytes');
+ if(!expected||p.attemptId!==expected.attemptId||p.organizationId!==expected.organizationId||p.transferKind!==expected.transferKind||typeof p.storedRows!=='number')return fail();
+ const h=p.hold===null?null:exact(p.hold,'initialBytes,remainingBytes');
+ const s=Object.freeze({attemptId:expected.attemptId,organizationId:expected.organizationId,transferKind:expected.transferKind,
+  usedBytes:decimal(p.usedBytes),reservedBytes:decimal(p.reservedBytes),limitBytes:p.limitBytes===null?null:decimal(p.limitBytes),
+  legacyReservedBytes:decimal(p.legacyReservedBytes),otherEvidenceReservedBytes:decimal(p.otherEvidenceReservedBytes),
+  hold:h===null?null:Object.freeze({initialBytes:decimal(h.initialBytes),remainingBytes:decimal(h.remainingBytes)}),storedRows:p.storedRows,storedBytes:decimal(p.storedBytes)});
+ checked(s);return s;
+}
 export function reviewWriterReserveAllocation(s:WriterReserveReviewSnapshot){
  const {initial}=checked(s);
  if(s.hold!==null)return fail();
