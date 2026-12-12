@@ -33,10 +33,15 @@ export function planWorkflowWriterCompletionIngestion(rawInventory:unknown,scope
   if(prior){
    if(Object.keys(row).some(k=>prior[k as keyof typeof row]!==row[k as keyof typeof row]))return fail();
    replayedOperationIds.push(row.operation_id);
-  }else{candidates.push(row);current.set(row.operation_id,row);}
+  }else{
+   // Historical keys may authenticate exact stored history, never new rows.
+   if(!receipt.eligibleForNewReceipt)return fail();
+   candidates.push(row);current.set(row.operation_id,row);
+  }
  }
  // Recheck the union to bind coverage to all canonical admissions, not just the new batch.
  const combined=review([...current.values()].map(x=>({payload:x.payload,signature:x.signature})));
+ if(candidates.some(row=>!combined.receipts.find(r=>r.operationId===row.operation_id)?.eligibleForNewReceipt))return fail();
  return Object.freeze({status:'review-only' as const,jobId:s.jobId,attemptId:s.attemptId,organizationId:s.organizationId,transferKind:s.transferKind,
   existingReceiptCount:existing.length,admittedOperationCount:combined.receipts.length+combined.unresolvedOperationIds.length,
   candidates:Object.freeze(candidates),replayedOperationIds:Object.freeze(replayedOperationIds),unresolvedOperationIds:combined.unresolvedOperationIds,
