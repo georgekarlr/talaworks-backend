@@ -40,7 +40,8 @@ export function parseAssignedRecoveryJobsPage(raw:unknown,q:ReturnType<typeof pa
  const p=parseRecoveryJobsPage(raw,q);
  const items=Object.freeze(p.items.map(x=>{
   if(!storageId(x.jobId)||x.canRenew!==false||x.status==='awaiting-approval-held')return fail();
-  return Object.freeze({...x,jobId:x.jobId,canRenew:false as const});
+  if(!storageId(x.attemptId)||!storageId(x.operationId)||!storageId(x.groupId)||!storageId(x.submissionId)||!storageId(x.fieldId)||typeof x.bytes!=='number'||typeof x.action!=='string'||typeof x.status!=='string')return fail();
+  return Object.freeze({attemptId:x.attemptId,operationId:x.operationId,groupId:x.groupId,submissionId:x.submissionId,fieldId:x.fieldId,bytes:x.bytes,action:x.action,status:x.status,jobId:x.jobId,canRenew:false as const});
  }));
  return Object.freeze({...p,items,nextAfter:p.nextAfter as string|null});
 }
