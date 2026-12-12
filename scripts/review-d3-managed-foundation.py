@@ -13,6 +13,15 @@ CHECKPOINT_SHA = '55f4e46cada82db4f2fc9aba1ff5ba0138da2157'
 PLATFORM = 'tests/sql/fixtures/d3-managed-platform-checkpoint.sql'
 FOUNDATION = 'docs/sql/hosted-machine-foundation-13d10a.sql'
 ROLE_PROBE = 'tests/sql/fixtures/d3-hosted-role-baseline-probe.sql'
+# Fixed next checkpoint: only historical B-G, with original external transaction pins.
+EXTENDED_STEPS = (
+    'docs/sql/hosted-machine-guard-hook-13d10b.sql',
+    'docs/sql/hosted-machine-issuer-13d10c.sql',
+    'docs/sql/hosted-machine-session-boundary-13d10d.sql',
+    'docs/sql/hosted-machine-operation-bindings-13d10e.sql',
+    'docs/sql/hosted-machine-domain-rpcs-13d10f.sql',
+    'docs/sql/hosted-canonical-ledger-13d10g.sql',
+)
 D2_LIFECYCLE_ORDER = (
     'docs/sql/d2-cleanup-worker-candidate.sql',
     'docs/sql/d2-attachment-download-candidate.sql',
@@ -144,9 +153,28 @@ def prepare_checkpoint(review, root=ROOT):
     return tuple(staged)
 
 
-def run_checkpoint(review, pg_bin, root=ROOT):
+def prepare_extended_checkpoint(review, root=ROOT):
+    prefix = prepare_checkpoint(review, root)
+    staged = list(prefix)
+    seen = {step[0] for step in prefix}
+    total = sum(len(step[1]) for step in prefix)
+    for name in EXTENDED_STEPS:
+        body = review.read_sql(root, name)
+        review.require(name not in seen and name in review.EXTERNAL_TRANSACTIONS
+                       and review.blob_sha(body) == review.EXTERNAL_TRANSACTIONS[name],
+                       'Extended SQL pin mismatch: ' + name)
+        args = tuple(review.transaction_args(name, body))
+        review.require(args == ('--single-transaction',), 'Extended transaction boundary mismatch: ' + name)
+        total += len(body)
+        review.require(total <= review.MAX_TOTAL, 'Extended checkpoint byte budget exceeded')
+        staged.append((name, body, args, 'postgres'))
+        seen.add(name)
+    return tuple(staged)
+
+
+def run_checkpoint(review, pg_bin, root=ROOT, *, extended=False):
     # Validate and snapshot every fixed input before starting a database.
-    staged = prepare_checkpoint(review, root)
+    staged = prepare_extended_checkpoint(review, root) if extended else prepare_checkpoint(review, root)
     with review.disposable_cluster(pg_bin, managed_role_probe=True) as execute:
         execute('Create synthetic non-superuser installer', review.ROLE_BOOTSTRAP)
         for i, (name, body, transaction, role) in enumerate(staged, 1):
@@ -159,7 +187,10 @@ def run_checkpoint(review, pg_bin, root=ROOT):
             finally:
                 if bracket is not None:
                     execute(f'[{i}/{len(staged)}] {bracket[2]}', bracket[3])
-    print('PASS: fixed managed foundation through 13D10A and role probe only. Full D3 schema not verified.')
+    if extended:
+        print('PASS: fixed managed extension through 13D10G. Empty ledger foundation only; full D3 schema not verified.')
+    else:
+        print('PASS: fixed managed foundation through 13D10A and role probe only. Full D3 schema not verified.')
 
 
 def main():
@@ -168,14 +199,15 @@ def main():
     mode.add_argument('--check', action='store_true')
     mode.add_argument('--run', action='store_true')
     parser.add_argument('--pg-bin', type=Path)
+    parser.add_argument('--extended', action='store_true', help='Also review fixed 13D10B-G after the original checkpoint')
     args = parser.parse_args()
     review = load_runner()
     if args.check:
-        staged = prepare_checkpoint(review)
+        staged = prepare_extended_checkpoint(review) if args.extended else prepare_checkpoint(review)
         print(f'PASS: {len(staged)} fixed SQL pins and transaction boundaries; no database execution.')
         return
     review.require(args.pg_bin is not None, 'Provide --pg-bin')
-    run_checkpoint(review, args.pg_bin)
+    run_checkpoint(review, args.pg_bin, extended=args.extended)
 
 
 if __name__ == '__main__':
