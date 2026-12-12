@@ -57,6 +57,115 @@ BEGIN
 END $page$;
 REVOKE ALL ON FUNCTION tw_identity.workflow_recovery_operators_page_v1(jsonb) FROM PUBLIC,anon,authenticated,service_role,authenticator,supabase_auth_admin,tw_attachment_http_transfer,tw_attachment_http_cleanup,tw_attachment_http_owner,tw_attachment_http_cleanup_owner,tw_attachment_http_guard_owner,tw_attachment_http_hook_owner,tw_attachment_service,tw_attachment_cleanup,tw_storage_v2_registry_owner;
 
+-- Correct the expected key ordering for the three existing owner recovery calls.
+-- The canonical helper sorts actual keys but not its expected array.
+CREATE OR REPLACE FUNCTION tw_identity.workflow_recovery_approve_v1(q jsonb)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $approve$
+DECLARE r tw_identity.workflow_attachment_reservations%rowtype;op jsonb;j tw_identity.workflow_recovery_jobs_v1%rowtype;
+BEGIN
+ IF NOT coalesce(tw_identity.workflow_exact_keys(q,ARRAY['attemptId','confirm','operationId','operatorId']),false) OR q->'confirm' IS DISTINCT FROM 'true'::jsonb
+ THEN RAISE EXCEPTION 'Recovery confirmation required';END IF;
+ r:=tw_identity.workflow_recovery_scope_v1((q->>'attemptId')::uuid,tw_identity.actor(),(q->>'operatorId')::uuid);
+ op:=tw_identity.workflow_recovery_pending_v1((q->>'attemptId')::uuid);
+ IF op->>'operationId' IS DISTINCT FROM q->>'operationId' THEN RAISE EXCEPTION 'Recovery operation changed';END IF;
+ INSERT INTO tw_identity.workflow_recovery_jobs_v1(attempt_id,org_id,destination_id,operation_id,intent_digest,approved_by,operator_id,expires_at)
+ VALUES((q->>'attemptId')::uuid,r.org_id,r.destination_id,(op->>'operationId')::uuid,op->>'intentDigest',tw_identity.actor(),(q->>'operatorId')::uuid,clock_timestamp()+interval '9 minutes') RETURNING * INTO j;
+ RETURN jsonb_build_object('jobId',j.job_id,'status','approved-held');
+END $approve$;
+
+CREATE OR REPLACE FUNCTION tw_identity.workflow_recovery_renew_v1(p_phase text,q jsonb)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $f$
+DECLARE j tw_identity.workflow_recovery_jobs_v1%rowtype;a tw_identity.workflow_removal_approvals_v1%rowtype;r tw_identity.workflow_attachment_reservations%rowtype;op jsonb;original timestamptz;renewed timestamptz;
+BEGIN
+ IF tw_attachment_http_private.user_storage_context_ok() IS DISTINCT FROM true OR tw_identity.actor() IS DISTINCT FROM auth.uid()
+ OR p_phase IS NULL OR p_phase NOT IN ('inspection','removal') OR NOT coalesce(tw_identity.workflow_exact_keys(q,ARRAY['confirm','jobId']),false)
+ OR jsonb_typeof(q->'jobId') IS DISTINCT FROM 'string' OR q->'confirm' IS DISTINCT FROM 'true'::jsonb
+ THEN RAISE EXCEPTION 'Renewal denied' USING errcode='42501';END IF;
+ PERFORM tw_identity.storage_lock_budget_v2();
+ SELECT * INTO STRICT j FROM tw_identity.workflow_recovery_jobs_v1 WHERE job_id=(q->>'jobId')::uuid FOR UPDATE;
+ IF j.approved_by IS DISTINCT FROM tw_identity.actor() THEN RAISE EXCEPTION 'Owner approval required' USING errcode='42501';END IF;
+ r:=tw_identity.workflow_recovery_scope_v1(j.attempt_id,j.approved_by,j.operator_id);
+ op:=tw_identity.workflow_recovery_pending_v1(j.attempt_id);
+ IF (op->>'operationId',op->>'intentDigest') IS DISTINCT FROM (j.operation_id::text,j.intent_digest)
+ OR EXISTS(SELECT 1 FROM tw_identity.workflow_recovery_renewals_v1 WHERE job_id=j.job_id AND phase=p_phase)
+ THEN RAISE EXCEPTION 'Renewal unavailable';END IF;
+ IF p_phase='inspection' THEN
+  original:=j.expires_at;
+  IF EXISTS(SELECT 1 FROM tw_identity.workflow_recovery_opens_v1 WHERE job_id=j.job_id)
+  OR EXISTS(SELECT 1 FROM tw_identity.workflow_recovery_evidence_v1 WHERE job_id=j.job_id) THEN RAISE EXCEPTION 'Inspection already opened';END IF;
+ ELSE
+  PERFORM tw_identity.workflow_removal_scope_v1(j.job_id);
+  SELECT * INTO STRICT a FROM tw_identity.workflow_removal_approvals_v1 WHERE job_id=j.job_id FOR UPDATE;
+  original:=a.expires_at;
+  IF EXISTS(SELECT 1 FROM tw_identity.workflow_removal_spends_v1 WHERE job_id=j.job_id)
+  OR EXISTS(SELECT 1 FROM tw_identity.workflow_removal_terminals_v1 WHERE job_id=j.job_id) THEN RAISE EXCEPTION 'Removal already spent';END IF;
+ END IF;
+ IF original>clock_timestamp() THEN RAISE EXCEPTION 'Approval still current';END IF;
+ renewed:=clock_timestamp()+interval '9 minutes';
+ INSERT INTO tw_identity.workflow_recovery_renewals_v1(job_id,org_id,phase,approved_by,expires_at)
+ VALUES(j.job_id,r.org_id,p_phase,j.approved_by,renewed);
+ RETURN jsonb_build_object('jobId',j.job_id,'phase',p_phase,'status','renewed-held','expiresAt',floor(extract(epoch from renewed)*1000)::bigint);
+END $f$;
+
+CREATE OR REPLACE FUNCTION tw_identity.workflow_recovery_jobs_page_v1(q jsonb)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $f$
+DECLARE actor_id uuid:=tw_identity.actor();org uuid;after_id uuid;lim integer;items jsonb:='[]';last_id uuid;n integer:=0;more boolean:=false;x record;state text;ie timestamptz;re timestamptz;
+BEGIN
+ IF tw_attachment_http_private.user_storage_context_ok() IS DISTINCT FROM true OR actor_id IS DISTINCT FROM auth.uid()
+ OR NOT EXISTS(SELECT 1 FROM tw_identity.data_intake_gate WHERE singleton AND workflow_attachment_recovery_enabled)
+ OR NOT coalesce(tw_identity.workflow_exact_keys(q,ARRAY['after','limit','organizationId']),false)
+ OR jsonb_typeof(q->'organizationId') IS DISTINCT FROM 'string' OR jsonb_typeof(q->'after') NOT IN ('null','string')
+ OR NOT coalesce(tw_identity.workflow_integer(q->'limit',1,10),false)
+ THEN RAISE EXCEPTION 'Recovery page denied' USING errcode='42501';END IF;
+ org:=(q->>'organizationId')::uuid;after_id:=(q->>'after')::uuid;lim:=(q->>'limit')::integer;
+ IF NOT tw_identity.member_of(org,actor_id) THEN RAISE EXCEPTION 'Recovery page denied' USING errcode='42501';END IF;
+ FOR x IN
+ SELECT a.attempt_id,a.transfer_kind,r.group_id,r.submission_id,r.field_id,r.expected_bytes,r.expires_at,
+  pending.operation_id,pending.action,j.job_id,j.operator_id,j.expires_at AS inspection_expiry,
+  o.job_id IS NOT NULL AS opened,e.job_id IS NOT NULL AS observed,
+  m.expires_at AS removal_expiry,s.job_id IS NOT NULL AS spent,ev.job_id IS NOT NULL AS positive_removal,t.job_id IS NOT NULL AND h.remaining_bytes=0 AS settled,
+  ir.job_id IS NOT NULL AS inspection_renewed,mr.job_id IS NOT NULL AS removal_renewed,
+  z.owner_id=actor_id AS is_owner
+ FROM tw_identity.workflow_attachment_attempts_v1 a
+ JOIN tw_identity.workflow_attachment_reservations r ON r.id=a.reservation_id AND r.org_id=a.org_id
+ JOIN tw_identity.organizations z ON z.id=a.org_id AND z.status='active'
+ JOIN tw_identity.groups g ON g.id=r.group_id AND g.org_id=r.org_id AND g.status='active'
+ JOIN tw_identity.database_workflow_transfer_completion_v1 h ON h.attempt_id=a.attempt_id AND h.org_id=a.org_id
+ JOIN tw_identity.workflow_recovery_operation_v1 pending ON pending.attempt_id=a.attempt_id
+ LEFT JOIN tw_identity.workflow_recovery_jobs_v1 j ON j.attempt_id=a.attempt_id
+ LEFT JOIN tw_identity.workflow_recovery_opens_v1 o ON o.job_id=j.job_id
+ LEFT JOIN tw_identity.workflow_recovery_evidence_v1 e ON e.job_id=j.job_id
+ LEFT JOIN tw_identity.workflow_removal_approvals_v1 m ON m.job_id=j.job_id
+ LEFT JOIN tw_identity.workflow_removal_spends_v1 s ON s.job_id=j.job_id
+ LEFT JOIN tw_identity.workflow_removal_evidence_v1 ev ON ev.job_id=j.job_id
+ LEFT JOIN tw_identity.workflow_removal_terminals_v1 t ON t.job_id=j.job_id
+ LEFT JOIN tw_identity.workflow_recovery_renewals_v1 ir ON ir.job_id=j.job_id AND ir.phase='inspection'
+ LEFT JOIN tw_identity.workflow_recovery_renewals_v1 mr ON mr.job_id=j.job_id AND mr.phase='removal'
+ WHERE a.org_id=org AND (after_id IS NULL OR a.attempt_id>after_id)
+ AND r.expires_at+interval '120 seconds'<=clock_timestamp()
+ AND NOT EXISTS(SELECT 1 FROM tw_identity.workflow_attachment_publications_v1 p WHERE p.attempt_id=a.attempt_id AND NOT EXISTS(SELECT 1 FROM tw_identity.workflow_attachment_retirements_v1 x WHERE x.reservation_id=p.reservation_id AND x.attachment_id=p.attachment_id AND x.kind='draft-detached'))
+ AND ((z.owner_id=actor_id AND (j.job_id IS NULL OR j.approved_by=actor_id))
+  OR (j.operator_id=actor_id AND j.approved_by=z.owner_id
+   AND coalesce(tw_identity.data_staff_role(r.org_id,r.group_id,actor_id) IN ('Owner','Manager'),false)
+   AND tw_identity.workflow_staff_step_allowed(r.org_id,r.group_id,r.version,r.step_id,actor_id)))
+ ORDER BY a.attempt_id LIMIT lim+1
+ LOOP
+  IF n=lim THEN more:=true;EXIT;END IF;
+  ie:=tw_identity.workflow_recovery_effective_expiry_v1(x.job_id,'inspection',x.inspection_expiry);
+  re:=tw_identity.workflow_recovery_effective_expiry_v1(x.job_id,'removal',x.removal_expiry);
+  state:=CASE WHEN x.settled THEN 'removed' WHEN x.positive_removal THEN 'removal-evidence-held' WHEN x.spent THEN 'removal-unconfirmed-held'
+   WHEN x.removal_expiry IS NOT NULL THEN CASE WHEN re<=clock_timestamp() THEN 'removal-expired-held' ELSE 'removal-approved-held' END
+   WHEN x.observed THEN 'observed-held' WHEN x.opened THEN 'inspection-unconfirmed-held'
+   WHEN x.job_id IS NULL THEN 'awaiting-approval-held'
+   WHEN ie<=clock_timestamp() THEN 'inspection-expired-held' ELSE 'approved-held' END;
+  items:=items||jsonb_build_array(jsonb_build_object('attemptId',x.attempt_id,'jobId',x.job_id,'operationId',x.operation_id,
+   'groupId',x.group_id,'submissionId',x.submission_id,'fieldId',x.field_id,'bytes',x.expected_bytes,'action',x.action,'status',state,
+   'canRenew',x.is_owner AND ((state='inspection-expired-held' AND NOT x.inspection_renewed) OR (state='removal-expired-held' AND NOT x.removal_renewed))));
+  last_id:=x.attempt_id;n:=n+1;
+ END LOOP;
+ RETURN jsonb_build_object('organizationId',org,'items',items,'nextAfter',CASE WHEN more THEN last_id ELSE NULL END);
+END $f$;
+
 -- Preserve the prior signed inventory and proof domain; add only the new page.
 CREATE OR REPLACE FUNCTION tw_attachment_http_private.authorize_workflow_storage_call_v1(p_expected_operation text, p_envelope text, p_signature text)
  RETURNS jsonb
