@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Manual, offline D3 database review. No DSN or existing cluster accepted."""
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -160,14 +161,14 @@ def verify_manifest(root, raw, required_tail=TAIL):
     return tuple(staged)
 
 
-def run_disposable(staged, probe, pg_bin):
+@contextmanager
+def disposable_cluster(pg_bin, *, managed_role_probe=False):
     require(sys.platform == 'linux' and os.geteuid() != 0, 'Run as an unprivileged Linux user')
     require({name for _, name in socket.if_nameindex()} == {'lo'}, 'Use an isolated network namespace with loopback only')
     require(pg_bin.is_absolute() and pg_bin.is_dir(), 'Provide an absolute PostgreSQL bin directory')
     for name in ('initdb', 'pg_ctl', 'psql', 'postgres'):
         require((pg_bin / name).is_file() and os.access(pg_bin / name, os.X_OK), 'Missing PostgreSQL binary: ' + name)
-    validate_fixture_order(staged)
-    prepared = tuple((name, body, transaction_args(name, body)) for name, body in (*staged, (PROBE, probe)))
+    bootstrap = "supabase_admin" if managed_role_probe else "postgres"
     work = Path(tempfile.mkdtemp(prefix='tw-d3-review-', dir='/tmp'))
     data, sock, home = work / 'data', work / 'socket', work / 'home'
     sock.mkdir(mode=0o700)
@@ -177,22 +178,27 @@ def run_disposable(staged, probe, pg_bin):
         return subprocess.run([str(pg_bin / name), *args], env=env, cwd=work, timeout=timeout, check=True, stdin=subprocess.DEVNULL, **kwargs)
     attempted_start = False
     try:
-        command('initdb', ['-D', str(data), '--username=postgres', '--auth=trust', '--encoding=UTF8', '--no-locale'])
+        command('initdb', ['-D', str(data), '--username='+bootstrap, '--auth=trust', '--encoding=UTF8', '--no-locale'])
         # Paths come from mkdtemp under /tmp, not caller-supplied server options.
         options = f"-c listen_addresses='' -c unix_socket_directories={sock} -c unix_socket_permissions=0700 -c port=5432 -c tw_review.disposable={FIXTURE_MARKER}"
         attempted_start = True
         command('pg_ctl', ['-D', str(data), '-l', str(work / 'server.log'), '-o', options, '-w', '-t', '30', 'start'], timeout=40)
-        client = ['-X', '-w', '-h', str(sock), '-p', '5432', '-U', 'postgres', '-d', 'postgres', '-v', 'ON_ERROR_STOP=1']
+        client = ['-X', '-w', '-h', str(sock), '-p', '5432', '-U', bootstrap, '-d', 'postgres', '-v', 'ON_ERROR_STOP=1']
         check = command('psql', client + ['-Atc', "SELECT current_setting('data_directory') || '|' || current_setting('listen_addresses') || '|' || current_setting('server_version_num') || '|' || current_setting('tw_review.disposable',true)"], capture_output=True, text=True)
         fields = check.stdout.strip().split('|')
         require(len(fields) == 4 and fields[0] == str(data) and fields[1] == '' and fields[3] == FIXTURE_MARKER, 'Unexpected database endpoint')
         require(re.fullmatch(r'[0-9]{6}', fields[2]) is not None and 170000 <= int(fields[2]) <= 179999, 'PostgreSQL 17 required for historical review')
-        for i, (name, body, transaction) in enumerate(prepared, 1):
-            sql = work / f'{i:03}.sql'
+        def execute(name, body, transaction=(), *, role=None):
+            # Only the fixed managed-role experiment can use a second identity.
+            require(role is None or (managed_role_probe and role == 'postgres'), 'Unexpected review identity')
+            args = client.copy()
+            if role is not None:
+                args[args.index('-U')+1] = role
+            sql = work / 'review.sql'
             sql.write_bytes(body)
-            print(f'[{i}/{len(staged)+1}] {name}', flush=True)
-            command('psql', client + transaction + ['-f', str(sql)])
-        print('PASS: isolated SQL manifest and closed-writer probe. Not release authorization.')
+            print(name, flush=True)
+            command('psql', args + list(transaction) + ['-f', str(sql)])
+        yield execute
     finally:
         # Stop only the newly created cluster; retain scratch if shutdown fails.
         if attempted_start and (data / 'postmaster.pid').exists():
@@ -205,17 +211,90 @@ def run_disposable(staged, probe, pg_bin):
         shutil.rmtree(work)
 
 
+def run_disposable(staged, probe, pg_bin):
+    validate_fixture_order(staged)
+    prepared = tuple((name, body, transaction_args(name, body)) for name, body in (*staged, (PROBE, probe)))
+    with disposable_cluster(pg_bin) as execute:
+        for i, (name, body, transaction) in enumerate(prepared, 1):
+            execute(f'[{i}/{len(prepared)}] {name}', body, transaction)
+    print('PASS: isolated SQL manifest and closed-writer probe. Not release authorization.')
+
+
+# Isolated role semantics experiment only. No real historical roles, Auth,
+# registry, or application schema. Both scripts are fixed, not manifest inputs.
+ROLE_BOOTSTRAP = b"""BEGIN;
+DO $guard$ BEGIN
+ IF current_user<>'supabase_admin' OR session_user<>'supabase_admin'
+ OR NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname=current_user AND rolsuper)
+ OR EXISTS(SELECT 1 FROM pg_roles WHERE rolname IN ('postgres','d3_review_owner'))
+ THEN RAISE EXCEPTION 'Unexpected fresh role probe baseline'; END IF;
+END $guard$;
+CREATE ROLE postgres LOGIN NOINHERIT NOSUPERUSER NOCREATEDB CREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD NULL;
+COMMIT;
+"""
+ROLE_CREATION_PROBE = b"""BEGIN;
+SET LOCAL lock_timeout='5s';
+SET LOCAL statement_timeout='30s';
+SET LOCAL createrole_self_grant='';
+DO $guard$ BEGIN
+ IF current_user<>'postgres' OR session_user<>'postgres'
+ OR NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname=current_user AND rolcreaterole AND NOT rolsuper AND NOT rolbypassrls)
+ THEN RAISE EXCEPTION 'Non-superuser creator required';END IF;
+END $guard$;
+CREATE ROLE d3_review_owner NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+DO $before$ BEGIN
+ IF (SELECT count(*) FROM pg_auth_members m JOIN pg_roles r ON r.oid=m.roleid WHERE r.rolname='d3_review_owner')<>1
+ OR NOT EXISTS(SELECT 1 FROM pg_auth_members m JOIN pg_roles r ON r.oid=m.roleid JOIN pg_roles u ON u.oid=m.member JOIN pg_roles g ON g.oid=m.grantor
+  WHERE r.rolname='d3_review_owner' AND u.rolname='postgres' AND g.rolname='supabase_admin' AND m.admin_option AND NOT m.inherit_option AND NOT m.set_option)
+ OR pg_has_role(current_user,'d3_review_owner','USAGE') OR pg_has_role(current_user,'d3_review_owner','SET')
+ THEN RAISE EXCEPTION 'Automatic creator membership differs from historical baseline';END IF;
+END $before$;
+-- Exercise the historical scoped grant/revoke syntax, not grantor repair.
+GRANT d3_review_owner TO postgres WITH INHERIT FALSE GRANTED BY postgres;
+DO $during$ BEGIN
+ IF NOT pg_has_role(current_user,'d3_review_owner','SET') OR pg_has_role(current_user,'d3_review_owner','USAGE')
+ THEN RAISE EXCEPTION 'Temporary membership differs';END IF;
+END $during$;
+SET LOCAL ROLE d3_review_owner;
+DO $switched$ BEGIN
+ IF current_user<>'d3_review_owner' OR session_user<>'postgres' THEN RAISE EXCEPTION 'Role switch mismatch';END IF;
+END $switched$;
+RESET ROLE;
+REVOKE d3_review_owner FROM postgres GRANTED BY postgres RESTRICT;
+DO $after$ BEGIN
+ IF (SELECT count(*) FROM pg_auth_members m JOIN pg_roles r ON r.oid=m.roleid WHERE r.rolname='d3_review_owner')<>1
+ OR NOT EXISTS(SELECT 1 FROM pg_auth_members m JOIN pg_roles r ON r.oid=m.roleid JOIN pg_roles u ON u.oid=m.member JOIN pg_roles g ON g.oid=m.grantor
+  WHERE r.rolname='d3_review_owner' AND u.rolname='postgres' AND g.rolname='supabase_admin' AND m.admin_option AND NOT m.inherit_option AND NOT m.set_option)
+ OR pg_has_role(current_user,'d3_review_owner','USAGE') OR pg_has_role(current_user,'d3_review_owner','SET')
+ THEN RAISE EXCEPTION 'Original creator membership not restored';END IF;
+END $after$;
+ROLLBACK;
+"""
+
+
+def run_role_creation_probe(pg_bin):
+    with disposable_cluster(pg_bin, managed_role_probe=True) as execute:
+        execute('Create local non-superuser installer', ROLE_BOOTSTRAP)
+        execute('Review automatic creator grant and scoped membership restoration', ROLE_CREATION_PROBE, role='postgres')
+    print('PASS: isolated PG17 role semantics only. Historical schema compatibility not verified.')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--print-tail', action='store_true')
     mode.add_argument('--check', action='store_true')
     mode.add_argument('--run', action='store_true')
+    mode.add_argument('--review-role-creation', action='store_true')
     parser.add_argument('--manifest', type=Path)
     parser.add_argument('--pg-bin', type=Path)
     args = parser.parse_args()
     if args.print_tail:
         print(json.dumps({'version': 1, 'steps': [{'path': p, 'blobSha': s} for p, s in TAIL]}, indent=2))
+        return
+    if args.review_role_creation:
+        require(args.manifest is None and args.pg_bin is not None, 'Role probe requires --pg-bin and no manifest')
+        run_role_creation_probe(args.pg_bin)
         return
     require(args.manifest is not None and args.manifest.is_file() and args.manifest.stat().st_size <= 65536, 'Provide a reviewed ordered manifest')
     staged = verify_manifest(ROOT, args.manifest.read_bytes())
