@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Manual CI only: build a disposable runtime, then execute with no network.
+set -euo pipefail
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+mkdir "$work/context"
+# Do not send the checkout, credentials, or build secrets to the image build.
+docker build --pull --iidfile "$work/image-id" --file - "$work/context" <<'DOCKERFILE'
+FROM debian:trixie-slim
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends python3 postgresql-17 \
+    && rm -rf /var/lib/apt/lists/*
+DOCKERFILE
+image=$(cat "$work/image-id")
+[[ "$image" =~ ^sha256:[a-f0-9]{64}$ ]]
+printf 'Disposable runtime image: %s\n' "$image"
+# Only the source checkout is mounted; no Docker socket, production secrets,
+# host service sockets or writable repository. The Python harness itself
+# requires a non-root user, a private scratch cluster, and loopback-only networking.
+docker run --rm --network none --user postgres --read-only \
+  --cap-drop ALL --security-opt no-new-privileges=true \
+  --pids-limit 128 --memory 1g --cpus 2 \
+  --tmpfs /tmp:rw,exec,nosuid,nodev,size=512m,mode=1777 \
+  --mount "type=bind,src=$root,dst=/review,readonly" \
+  --workdir /review --entrypoint /bin/sh "$image" -ec '
+    /usr/lib/postgresql/17/bin/postgres --version
+    python3 --version
+    dpkg-query -W postgresql-17 python3
+    echo "=== Python harness regression tests (mocked database commands) ==="
+    python3 -B -m unittest discover -s tests -p "test_d3*.py" -v
+    echo "=== Actual PostgreSQL 17 role-creation experiment ==="
+    python3 -B scripts/review-d3-disposable-postgres.py --review-role-creation --pg-bin /usr/lib/postgresql/17/bin
+  '
