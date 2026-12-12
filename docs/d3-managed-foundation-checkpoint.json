@@ -1,0 +1,390 @@
+{
+  "format": "d3-managed-foundation-checkpoint-v1",
+  "scope": "disposable-only-prefix-through-13d10a",
+  "steps": [
+    {
+      "path": "tests/sql/auth-fixture.sql",
+      "blobSha": "d30bef8ed673ae97e0d8d9fff816e4877e356859",
+      "transaction": "external",
+      "role": "supabase_admin"
+    },
+    {
+      "path": "tests/sql/fixtures/d3-managed-platform-checkpoint.sql",
+      "blobSha": "9706f5516fb7bae440a94a8aa2391c4e7a9a7621",
+      "transaction": "self-managed",
+      "role": "supabase_admin"
+    },
+    {
+      "path": "docs/sql/c2-identity.sql",
+      "blobSha": "2176833db8380e603aadab538d4a7ab0a05dea29",
+      "transaction": "self-managed",
+      "role": "postgres"
+    },
+    {
+      "path": "docs/sql/c2-fk-indexes.sql",
+      "blobSha": "f1d07d937d9c2cd8cc03aa4847477230e360b16f",
+      "transaction": "self-managed",
+      "role": "postgres"
+    },
+    {
+      "path": "docs/sql/c3-group-directory-candidate.sql",
+      "blobSha": "32a37feb2596a33b4c8b8096113a034c3ee93334",
+      "transaction": "self-managed",
+      "role": "postgres"
+    },
+    {
+      "path": "docs/sql/c3-group-intake-candidate.sql",
+      "blobSha": "59364da3c75e0c4d2cc978159bfdd428af88a1a5",
+      "transaction": "self-managed",
+      "role": "postgres"
+    },
+    {
+      "path": "docs/sql/d1-data-intake-candidate.sql",
+      "blobSha": "9684f55d45a2440f54b3f0b79c29be3aedde46a0",
+      "transaction": "self-managed",
+      "role": "postgres"
+    },
+    {
+      "path": "docs/sql/d1-data-processing-candidate.sql",
+      "blobSha": "042558949a857b240d90664f1facafc39c47d1e2",
+      "transaction": "self-managed",
+      "role": "postgres"
+    },
+    {
+      "path": "docs/sql/d2-attachment-planning-candidate.sql",
+      "blobSha": "9ffc811a0ce6d0dee47775adda64d34575594832",
+      "transaction": "self-managed",
+      "role": "postgres"
+    },
+    {
+      "path": "docs/sql/d2-attachment-publication-candidate.sql",
+      "blobSha": "d298b8db8c43aa6f896f852e54553803d78b10cf",
+      "transaction": "self-managed",
+      "role": "postgres"
+    },
+    {
+      "path": "docs/sql/d2-attachment-transfer-candidate.sql",
+      "blobSha": "024e57569e6a7afb015bcff5df7df838a0e2162a",
+      "transaction": "self-managed",
+      "role": "postgres"
+    },
+    {
+      "path": "docs/sql/d2-attachment-service-candidate.sql",
+      "blobSha": "9bbeb204e015d1c5d0744cf10453208b0962f80a",
+      "transaction": "self-managed",
+      "role": "postgres"
+    },
+    {
+      "path": "docs/sql/d2-attachment-cleanup-candidate.sql",
+      "blobSha": "30b7e201a9f7f23573f1fa0bb9046a8ca13ffcd0",
+      "transaction": "self-managed",
+      "role": "postgres"
+    },
+    {
+      "path": "docs/sql/d2-file-lifecycle-candidate.sql",
+      "blobSha": "abe734102c9200c29579efecdcd401b572836ea8",
+      "transaction": "self-managed",
+      "role": "postgres"
+    },
+    {
+      "path": "docs/sql/d2-cleanup-worker-candidate.sql",
+      "blobSha": "876c30752623cb240264b0cd15e095acf3ee5020",
+      "transaction": "self-managed",
+      "role": "postgres"
+    },
+    {
+      "path": "docs/sql/d2-attachment-download-candidate.sql",
+      "blobSha": "abdfa723196f31cd2b30f5208fc6cd5663a590df",
+      "transaction": "self-managed",
+      "role": "postgres"
+    },
+    {
+      "path": "docs/sql/d2-runtime-preflight-candidate.sql",
+      "blobSha": "eb4fad4c82b9f0dc634bad69af5f3d260b1a1d5f",
+      "transaction": "self-managed",
+      "role": "postgres"
+    },
+    {
+      "path": "docs/sql/d2-file-service-candidate.sql",
+      "blobSha": "b92f54e753edb876d1981c0182dc3aaf685b7912",
+      "transaction": "self-managed",
+      "role": "postgres"
+    },
+    {
+      "path": "docs/sql/d2-byos-binding-candidate.sql",
+      "blobSha": "0ae0a7a39ec00266350534f1665f0a35db48aff1",
+      "transaction": "self-managed",
+      "role": "postgres"
+    },
+    {
+      "path": "docs/sql/d2-mixed-runtime-candidate.sql",
+      "blobSha": "27b18148c808dca0151f3047dbe46cfcafec63a5",
+      "transaction": "self-managed",
+      "role": "postgres"
+    },
+    {
+      "path": "docs/sql/d2-bound-byos-cleanup-candidate.sql",
+      "blobSha": "7cf258465e0c77b29ae829a24cc6a421a407f68c",
+      "transaction": "self-managed",
+      "role": "postgres"
+    },
+    {
+      "path": "docs/sql/d2-managed-binding-candidate.sql",
+      "blobSha": "e2b5e7802742153b1e289db09e5c6013f907a02d",
+      "transaction": "self-managed",
+      "role": "postgres"
+    },
+    {
+      "path": "docs/sql/d2-approval-output-foundation-candidate.sql",
+      "blobSha": "7686cfa3ae9de83e588c25c0e71e87e12d95f999",
+      "transaction": "self-managed",
+      "role": "postgres"
+    },
+    {
+      "path": "docs/sql/d2-output-staging-candidate.sql",
+      "blobSha": "caf8cd3f26f00180b720953e02d3a39d9d4f18a5",
+      "transaction": "self-managed",
+      "role": "postgres"
+    },
+    {
+      "path": "docs/sql/d2-output-release-candidate.sql",
+      "blobSha": "9240f4c4b05a85f7de5a989b088236b6aa0f446d",
+      "transaction": "self-managed",
+      "role": "postgres"
+    },
+    {
+      "path": "docs/sql/d2-output-visibility-candidate.sql",
+      "blobSha": "9d56de5a48bd3f195ffd84403ed64690c126794a",
+      "transaction": "self-managed",
+      "role": "postgres"
+    },
+    {
+      "path": "docs/sql/d2-output-command-candidate.sql",
+      "blobSha": "f81f1224d311c93718702c32156fa9573976e4b0",
+      "transaction": "self-managed",
+      "role": "postgres"
+    },
+    {
+      "path": "docs/sql/d2-submitted-attachment-page-candidate.sql",
+      "blobSha": "96beb491d285ff912be254d11ad49d0cff27a301",
+      "transaction": "self-managed",
+      "role": "postgres"
+    },
+    {
+      "path": "docs/sql/d2-submitted-attachment-page-api-candidate.sql",
+      "blobSha": "367d631b3abfd78e0490a96593cd2460ed2aefcc",
+      "transaction": "self-managed",
+      "role": "postgres"
+    },
+    {
+      "path": "docs/sql/d2-released-output-page-candidate.sql",
+      "blobSha": "b1003611e9f1572e421f13cddd0db5ac088e5ba9",
+      "transaction": "self-managed",
+      "role": "postgres"
+    },
+    {
+      "path": "docs/sql/d2-released-output-page-service-candidate.sql",
+      "blobSha": "2f13da49714869425bd3dd6908254949b4a98e13",
+      "transaction": "self-managed",
+      "role": "postgres"
+    },
+    {
+      "path": "docs/sql/d2-staff-output-readiness-candidate.sql",
+      "blobSha": "ea3b1dcdd0f30697a6b25fa0514d1d87b2f21e5c",
+      "transaction": "self-managed",
+      "role": "postgres"
+    },
+    {
+      "path": "docs/sql/d2-staff-output-page-candidate.sql",
+      "blobSha": "9408486d05553e27561e22f691e0be4053b63f22",
+      "transaction": "self-managed",
+      "role": "postgres"
+    },
+    {
+      "path": "docs/sql/d2-staff-output-page-service-candidate.sql",
+      "blobSha": "5855b3a51268b4ccc3afed9335c91bdc84909123",
+      "transaction": "self-managed",
+      "role": "postgres"
+    },
+    {
+      "path": "docs/sql/d2-staff-output-transfer-service-candidate.sql",
+      "blobSha": "f1f15611ca4033a32fc16f2ba2d063e1f7bd4c4d",
+      "transaction": "self-managed",
+      "role": "postgres"
+    },
+    {
+      "path": "docs/sql/d2-attachment-readiness-candidate.sql",
+      "blobSha": "8716cbf55d6096bceb83a7053fd13356cc0d9e3d",
+      "transaction": "self-managed",
+      "role": "postgres"
+    },
+    {
+      "path": "docs/sql/d2-draft-attachment-page-candidate.sql",
+      "blobSha": "29538acac5abbce50a20cc88579f1564297612ba",
+      "transaction": "self-managed",
+      "role": "postgres"
+    },
+    {
+      "path": "docs/sql/d2-multipart-ledger-candidate.sql",
+      "blobSha": "c5ddb913c7ef111a062b18e89ca7333728478a85",
+      "transaction": "self-managed",
+      "role": "postgres"
+    },
+    {
+      "path": "docs/sql/d2-multipart-orchestration-candidate.sql",
+      "blobSha": "aaa6bcdfcacd8c2b092f6031cb90a71f42e5e236",
+      "transaction": "self-managed",
+      "role": "postgres"
+    },
+    {
+      "path": "docs/sql/d2-multipart-cleanup-candidate.sql",
+      "blobSha": "777d0de2d6b92201acf983f413eaec01f2446cc4",
+      "transaction": "self-managed",
+      "role": "postgres"
+    },
+    {
+      "path": "docs/sql/d2-multipart-recovery-release-candidate.sql",
+      "blobSha": "fe5022d7f014ea8d1f191e8869bf5fb7afa931fe",
+      "transaction": "self-managed",
+      "role": "postgres"
+    },
+    {
+      "path": "docs/sql/d2-multipart-commit-candidate.sql",
+      "blobSha": "5599482d3b3e7170b085d95faa7502f35b226488",
+      "transaction": "self-managed",
+      "role": "postgres"
+    },
+    {
+      "path": "docs/sql/d2-multipart-receipt-lookup-candidate.sql",
+      "blobSha": "366c4307561d58640218ef47e919ea3811e662ac",
+      "transaction": "self-managed",
+      "role": "postgres"
+    },
+    {
+      "path": "docs/sql/d2-multipart-committed-cleanup-candidate.sql",
+      "blobSha": "05ad6b1707046f3b0759133431c2e646882c5585",
+      "transaction": "self-managed",
+      "role": "postgres"
+    },
+    {
+      "path": "docs/sql/d2-multipart-restricted-runtime-candidate.sql",
+      "blobSha": "da47379a064efc6a83491e427db67feb604d305d",
+      "transaction": "self-managed",
+      "role": "postgres"
+    },
+    {
+      "path": "docs/sql/d2-restricted-login-staging-candidate.sql",
+      "blobSha": "d0bcf8bec3e9853f3ecbe90e77d7f5e0b4162256",
+      "transaction": "self-managed",
+      "role": "postgres"
+    },
+    {
+      "path": "docs/sql/d3-workflow-foundation-candidate.sql",
+      "blobSha": "3cc49f26ff809b30086e6296836f0747f1557d8b",
+      "transaction": "self-managed",
+      "role": "postgres"
+    },
+    {
+      "path": "docs/sql/d3-workflow-publication-candidate.sql",
+      "blobSha": "c55079deafab9c811eb4e574daf7f3dffe9f950c",
+      "transaction": "self-managed",
+      "role": "postgres"
+    },
+    {
+      "path": "docs/sql/d3-workflow-lifecycle-candidate.sql",
+      "blobSha": "e97cf2f0c5af20064695dd02d9bd4b9179e796cd",
+      "transaction": "self-managed",
+      "role": "postgres"
+    },
+    {
+      "path": "docs/sql/d3-workflow-transition-candidate.sql",
+      "blobSha": "6a4e2a393f51e7eb3285424d4ff6287afbee109d",
+      "transaction": "self-managed",
+      "role": "postgres"
+    },
+    {
+      "path": "docs/sql/d3-workflow-guidance-candidate.sql",
+      "blobSha": "7b7982034b0e4f2a3849abfaa6323575b88eaf33",
+      "transaction": "self-managed",
+      "role": "postgres"
+    },
+    {
+      "path": "docs/sql/d3-workflow-conversation-candidate.sql",
+      "blobSha": "ae7d4eb640ac10cebe7f7950026354a946ad7c18",
+      "transaction": "self-managed",
+      "role": "postgres"
+    },
+    {
+      "path": "docs/sql/d3-workflow-step-access-candidate.sql",
+      "blobSha": "2aa1712e043b4ba81c12813b7a621fdf8b13646f",
+      "transaction": "self-managed",
+      "role": "postgres"
+    },
+    {
+      "path": "docs/sql/d3-workflow-outcome-directions-candidate.sql",
+      "blobSha": "111d3d3761fc885430dd3934a05a97ae02f2b5ef",
+      "transaction": "self-managed",
+      "role": "postgres"
+    },
+    {
+      "path": "docs/sql/d3-workflow-conditions-candidate.sql",
+      "blobSha": "33af58c2c1ad31cc2d4f4ec38c5fce664f6e6542",
+      "transaction": "self-managed",
+      "role": "postgres"
+    },
+    {
+      "path": "docs/sql/d3-workflow-advanced-publication-candidate.sql",
+      "blobSha": "c470c2d08527bbff40407c8628d095a808330fe0",
+      "transaction": "self-managed",
+      "role": "postgres"
+    },
+    {
+      "path": "docs/sql/d3-workflow-conditional-submission-candidate.sql",
+      "blobSha": "666e151691aa4a064f0df0a632f1da1d77195a92",
+      "transaction": "self-managed",
+      "role": "postgres"
+    },
+    {
+      "path": "docs/sql/d3-workflow-conditional-routes-candidate.sql",
+      "blobSha": "4473c6e0d52559fdaaa5f66c33fba17a7a74421b",
+      "transaction": "self-managed",
+      "role": "postgres"
+    },
+    {
+      "path": "docs/sql/d3-workflow-conditional-detail-candidate.sql",
+      "blobSha": "0d6a75a7875aca9daf4988a57407a15f10626d4d",
+      "transaction": "self-managed",
+      "role": "postgres"
+    },
+    {
+      "path": "docs/sql/d3-workflow-conditional-guide-candidate.sql",
+      "blobSha": "7c74598d03b5f84ac5f1b8507ed719258669f1d2",
+      "transaction": "self-managed",
+      "role": "postgres"
+    },
+    {
+      "path": "docs/sql/d3-workflow-attachment-ownership-candidate.sql",
+      "blobSha": "8c431abe0baa2a08dda3d73d25b390b63f3c7d93",
+      "transaction": "self-managed",
+      "role": "postgres"
+    },
+    {
+      "path": "docs/sql/d3-workflow-attachment-reservation-candidate.sql",
+      "blobSha": "946b7eea2f6ca5f072f76f3368aa2f4191fc29c0",
+      "transaction": "self-managed",
+      "role": "postgres"
+    },
+    {
+      "path": "docs/sql/hosted-machine-foundation-13d10a.sql",
+      "blobSha": "9932ef5b2338eae21e94fe3336aec488f032bd5e",
+      "transaction": "external",
+      "role": "postgres"
+    },
+    {
+      "path": "tests/sql/fixtures/d3-hosted-role-baseline-probe.sql",
+      "blobSha": "0cc4debcda19b7b087ce090ba536d886b93ba1d8",
+      "transaction": "self-managed",
+      "role": "postgres"
+    }
+  ]
+}
