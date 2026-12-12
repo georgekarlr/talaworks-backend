@@ -304,6 +304,116 @@
           "transaction": "self-managed"
         }
       ]
+    },
+    {
+      "id": "restricted-runtime-prerequisites",
+      "status": "placement and ACL compatibility unresolved",
+      "entries": [
+        {
+          "path": "docs/sql/d2-multipart-restricted-runtime-candidate.sql",
+          "blobSha": "da47379a064efc6a83491e427db67feb604d305d",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/d2-restricted-login-staging-candidate.sql",
+          "blobSha": "d0bcf8bec3e9853f3ecbe90e77d7f5e0b4162256",
+          "transaction": "self-managed"
+        }
+      ]
+    },
+    {
+      "id": "canonical-ledger-13d10g-l",
+      "status": "blocked on empty closed hosted registry and exact role grants",
+      "entries": [
+        {
+          "path": "docs/sql/hosted-canonical-ledger-13d10g.sql",
+          "blobSha": "50daca549a35e15b17558d11ebfcf6a3c3afb2dc",
+          "transaction": "external"
+        },
+        {
+          "path": "docs/sql/hosted-canonical-operations-13d10h.sql",
+          "blobSha": "3cff3b99ed9fe71e45cecb30fb0f50d93ec4ced7",
+          "transaction": "external"
+        },
+        {
+          "path": "docs/sql/hosted-canonical-publication-13d10i.sql",
+          "blobSha": "63b5e636a82b045459ab8fbf3aa3fc62dcba3ba4",
+          "transaction": "external"
+        },
+        {
+          "path": "docs/sql/hosted-canonical-legacy-retirement-13d10j.sql",
+          "blobSha": "20982186e390a5afb575476674a898367cf28e68",
+          "transaction": "external"
+        },
+        {
+          "path": "docs/sql/hosted-canonical-retention-inspection-13d10k.sql",
+          "blobSha": "1030259ecc910ee64d81b43d4dab4e255c083377",
+          "transaction": "external"
+        },
+        {
+          "path": "docs/sql/hosted-canonical-lifecycle-13d10l.sql",
+          "blobSha": "de269d25a86a5b4e2870cdb47f0d087be413cc60",
+          "transaction": "external"
+        }
+      ]
+    },
+    {
+      "id": "user-session-proof-13d16a-c",
+      "status": "blocked on independently reviewed disabled registry transition",
+      "entries": [
+        {
+          "path": "docs/sql/hosted-user-storage-proof-13d16a.sql",
+          "blobSha": "33c65b2896c5a7278ee445dfc4709b3ffc76e3ea",
+          "transaction": "external"
+        },
+        {
+          "path": "docs/sql/hosted-user-session-operations-13d16b.sql",
+          "blobSha": "3ffbdb8b10f84066b6dc6d1a045474597c712b94",
+          "transaction": "external"
+        },
+        {
+          "path": "docs/sql/hosted-user-storage-rpc-13d16c.sql",
+          "blobSha": "1e174267ada6cd9213be86f486896cbd65470ba3",
+          "transaction": "external"
+        }
+      ]
+    },
+    {
+      "id": "d3-quota-and-held-index",
+      "status": "D3-aware quota alternative; verify placement before hosted reserve",
+      "entries": [
+        {
+          "path": "docs/sql/hosted-organization-database-quota-d3-candidate.sql",
+          "blobSha": "33d0bf975f4d4879d975c3833abef92c7a90e7e0",
+          "transaction": "external"
+        },
+        {
+          "path": "docs/sql/hosted-ledger-concurrency-13d18.sql",
+          "blobSha": "850cd21920d41f033006be9a5ff9c4b18224a65a",
+          "transaction": "external"
+        }
+      ]
+    },
+    {
+      "id": "closed-user-session-followups",
+      "status": "placement relative to D3 accounting and historical ACL transitions unresolved",
+      "entries": [
+        {
+          "path": "docs/sql/hosted-closed-user-rpc-delegation-13d21a.sql",
+          "blobSha": "9e550d0a5ba8228960064a18c99f16758598cc38",
+          "transaction": "external"
+        },
+        {
+          "path": "docs/sql/hosted-request-destination-scope-13d21b.sql",
+          "blobSha": "14ff3c135bd4a2b2fbaeb50690ad05b7fb74f0ef",
+          "transaction": "external"
+        },
+        {
+          "path": "docs/sql/hosted-user-recovery-inspection-13d21c.sql",
+          "blobSha": "bbf0261a5011c58328a4626cb0154ae25355bc49",
+          "transaction": "external"
+        }
+      ]
     }
   ],
   "blockers": [
