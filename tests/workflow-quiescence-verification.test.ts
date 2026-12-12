@@ -82,3 +82,39 @@ test('unavailable authority does not manufacture positive evidence',async()=>{
  const f=fixture(),v=createWorkflowQuiescenceVerifier(f.authority(async()=>{throw Error('fixture authority unavailable');}),actor,async()=>actor);
  await assert.rejects(v(target(),signal()),/fixture authority unavailable/);
 });
+
+test('aborted authority ignoring its signal cannot return a late positive proof',async()=>{
+ const f=fixture(),c=new AbortController();let late:(value:unknown)=>void=()=>{};let reply:unknown;
+ const v=createWorkflowQuiescenceVerifier(f.authority(async q=>{reply=f.receipt(q);return new Promise(resolve=>{late=resolve;});}),actor,async()=>actor);
+ const result=v(target(),c.signal);await new Promise(resolve=>setImmediate(resolve));c.abort();
+ await assert.rejects(result,denied);late(reply);await assert.rejects(v(target(),signal()),denied);
+});
+test('aborted actor check that ignores cancellation cannot reach authority',async()=>{
+ const f=fixture(),c=new AbortController();let calls=0,finish:()=>void=()=>{};
+ const v=createWorkflowQuiescenceVerifier(f.authority(async q=>{calls++;return f.receipt(q);}),actor,()=>new Promise(resolve=>{finish=()=>resolve(actor);}));
+ const result=v(target(),c.signal);await new Promise(resolve=>setImmediate(resolve));c.abort();
+ await assert.rejects(result,denied);finish();assert.equal(calls,0);
+});
+test('abort during final actor revalidation cannot produce a positive digest',async()=>{
+ const f=fixture(),c=new AbortController();let checks=0,finish:()=>void=()=>{};
+ const v=createWorkflowQuiescenceVerifier(f.authority(),actor,()=>++checks===1?Promise.resolve(actor):new Promise(resolve=>{finish=()=>resolve(actor);}));
+ const result=v(target(),c.signal);await new Promise(resolve=>setImmediate(resolve));assert.equal(checks,2);c.abort();
+ await assert.rejects(result,denied);finish();
+});
+test('an invalid signed proof poisons the verifier for the rest of the action',async()=>{
+ const f=fixture(),t=target();let calls=0;
+ const v=createWorkflowQuiescenceVerifier(f.authority(async q=>f.receipt(q,{priorWritesDrained:++calls>1})),actor,async()=>actor);
+ await assert.rejects(v(t,signal()),denied);await assert.rejects(v(t,signal()),denied);assert.equal(calls,1);
+});
+test('a changed fence is rejected even for the same target',async()=>{
+ const f=fixture(),t=target();let calls=0;
+ const v=createWorkflowQuiescenceVerifier(f.authority(async q=>f.receipt(q,{fenceId:++calls===1?id(8):id(10)})),actor,async()=>actor);
+ await v(t,signal());await assert.rejects(v(t,signal()),denied);assert.equal(calls,2);
+});
+test('target expiry bounds a stalled authority even when cancellation is ignored',async()=>{
+ const f=fixture(),t={...target(),expiresAt:Date.now()+60};
+ const v=createWorkflowQuiescenceVerifier(f.authority(async()=>new Promise(()=>{})),actor,async()=>actor);
+ // Keep the isolated Node test process alive while AbortSignal.timeout fires.
+ const keepAlive=setTimeout(()=>{},250);
+ try{await assert.rejects(v(t,signal()),denied);}finally{clearTimeout(keepAlive);}
+});
