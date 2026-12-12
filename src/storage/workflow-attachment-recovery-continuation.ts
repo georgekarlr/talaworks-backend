@@ -1,7 +1,7 @@
 // Metadata-only discovery and bounded, explicit renewal commands.
 import {storageId} from './user-storage-repository-scope.ts';
 const fail=():never=>{throw Error('WORKFLOW_RECOVERY_CONTINUATION_UNAVAILABLE');};
-export type ContinuationOperation='recoveryJobs'|'recoveryRenew'|'removalRenew';
+export type ContinuationOperation='recoveryJobs'|'recoveryAssignedJobs'|'recoveryRenew'|'removalRenew';
 function exact(raw:unknown,keys:string){
  if(!raw||typeof raw!=='object'||Array.isArray(raw)||Object.keys(raw).sort().join(',')!==keys)return fail();
  return raw as Record<string,unknown>;
@@ -17,7 +17,7 @@ export function parseRecoveryRenewInput(raw:unknown){
  return Object.freeze({jobId:q.jobId,confirm:true});
 }
 export function parseRecoveryContinuationCommand(op:ContinuationOperation,raw:unknown){
- return op==='recoveryJobs'?parseRecoveryPageInput(raw):parseRecoveryRenewInput(raw);
+ return op==='recoveryJobs'||op==='recoveryAssignedJobs'?parseRecoveryPageInput(raw):parseRecoveryRenewInput(raw);
 }
 const states=['removed','removal-unconfirmed-held','removal-evidence-held','removal-expired-held','removal-approved-held','observed-held','inspection-unconfirmed-held','awaiting-approval-held','inspection-expired-held','approved-held'];
 export function parseRecoveryJobsPage(raw:unknown,q:ReturnType<typeof parseRecoveryPageInput>){
@@ -34,6 +34,15 @@ export function parseRecoveryJobsPage(raw:unknown,q:ReturnType<typeof parseRecov
  }));
  if(p.nextAfter!==null&&(!storageId(p.nextAfter)||p.nextAfter!==last||items.length!==q.limit))return fail();
  return Object.freeze({organizationId:q.organizationId,items,nextAfter:p.nextAfter});
+}
+// The operator projection must never contain owner-only records or renewal permissions.
+export function parseAssignedRecoveryJobsPage(raw:unknown,q:ReturnType<typeof parseRecoveryPageInput>){
+ const p=parseRecoveryJobsPage(raw,q);
+ const items=Object.freeze(p.items.map(x=>{
+  if(!storageId(x.jobId)||x.canRenew!==false||x.status==='awaiting-approval-held')return fail();
+  return Object.freeze({...x,jobId:x.jobId,canRenew:false as const});
+ }));
+ return Object.freeze({...p,items,nextAfter:p.nextAfter as string|null});
 }
 export function parseRecoveryRenewReceipt(raw:unknown,jobId:string,phase:'inspection'|'removal'){
  const p=exact(raw,'expiresAt,jobId,phase,status');
