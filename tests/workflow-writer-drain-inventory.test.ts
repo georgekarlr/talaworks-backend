@@ -43,3 +43,7 @@ test('validated inventory is an immutable normalized copy',()=>{
  const rows=full.map(o=>({...o}));const v=parseWorkflowWriterDrainInventory(wire(scope,rows),scope);rows[0].ledgerAcknowledged=false;
  assert.equal(v.operations[0].ledgerAcknowledged,true);assert.ok(Object.isFrozen(v)&&Object.isFrozen(v.operations)&&Object.isFrozen(v.operations[0]));
 });
+test('sparse input cannot hide an admitted operation',()=>{
+ const rows=[...full];delete rows[1];
+ assert.throws(()=>parseWorkflowWriterDrainInventory(wire(scope,rows),scope),denied);
+});
