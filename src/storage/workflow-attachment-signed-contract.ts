@@ -7,6 +7,7 @@ import {parseWorkflowAttachmentReadScope} from './workflow-attachment-read-contr
 import {WORKFLOW_SINGLE_LIMIT} from './workflow-attachment-transaction-contract.ts';
 import {parseWorkflowRemovalCommand} from './workflow-attachment-removal-command.ts';
 import {parseRecoveryContinuationCommand} from './workflow-attachment-recovery-continuation.ts';
+import {parseRecoveryOperatorPageInput} from './workflow-recovery-operator-contract.ts';
 import {parseWorkflowDetach,parseClosedRetirement,parseClosedReservationPageInput} from './workflow-attachment-retirement-contract.ts';
 import {parseOwnerAdmissionCommand} from './workflow-owner-admission-contract.ts';
 import {isOwnerOperation,parseOwnerCommand} from './workflow-owner-command-contract.ts';
@@ -60,6 +61,7 @@ export const WORKFLOW_SIGNED_FIELDS={
  recoveryRecheckObserve:['p_request'],
  removalEvidence:['p_request'],
  removalSettle:['p_request'],
+ recoveryOperators:['p_request'],
  recoveryJobs:['p_request'],
  recoveryRenew:['p_request'],
  removalRenew:['p_request'],
@@ -160,6 +162,7 @@ export function workflowSignedPayload(op:WorkflowSignedOperation,raw:unknown){
  if(op==='recoveryRecheckOpen')return Object.freeze({p_request:parseWorkflowRemovalCommand('removalTarget',p.p_request)});
  if(op==='recoveryRecheckObserve')return Object.freeze({p_request:parseWorkflowRecoveryCommand('recoveryObserve',p.p_request)});
  if(op==='removalEvidence')return Object.freeze({p_request:parseWorkflowRemovalCommand('removalTerminal',p.p_request)});
+ if(op==='recoveryOperators')return Object.freeze({p_request:parseRecoveryOperatorPageInput(p.p_request)});
  if(op==='recoveryJobs'||op==='recoveryRenew'||op==='removalRenew')return Object.freeze({p_request:parseRecoveryContinuationCommand(op,p.p_request)});
  if(op==='removalApprove'||op==='removalTarget'||op==='removalSpend'||op==='removalTerminal')return Object.freeze({p_request:parseWorkflowRemovalCommand(op,p.p_request)});
  if(op==='recoveryApprove'||op==='recoveryOpen'||op==='recoveryObserve')return Object.freeze({p_request:parseWorkflowRecoveryCommand(op,p.p_request)});
