@@ -252,6 +252,56 @@
           "path": "docs/sql/d3-workflow-conversation-candidate.sql",
           "blobSha": "ae7d4eb640ac10cebe7f7950026354a946ad7c18",
           "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/d3-workflow-step-access-candidate.sql",
+          "blobSha": "2aa1712e043b4ba81c12813b7a621fdf8b13646f",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/d3-workflow-outcome-directions-candidate.sql",
+          "blobSha": "111d3d3761fc885430dd3934a05a97ae02f2b5ef",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/d3-workflow-conditions-candidate.sql",
+          "blobSha": "33af58c2c1ad31cc2d4f4ec38c5fce664f6e6542",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/d3-workflow-advanced-publication-candidate.sql",
+          "blobSha": "c470c2d08527bbff40407c8628d095a808330fe0",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/d3-workflow-conditional-submission-candidate.sql",
+          "blobSha": "666e151691aa4a064f0df0a632f1da1d77195a92",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/d3-workflow-conditional-routes-candidate.sql",
+          "blobSha": "4473c6e0d52559fdaaa5f66c33fba17a7a74421b",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/d3-workflow-conditional-detail-candidate.sql",
+          "blobSha": "0d6a75a7875aca9daf4988a57407a15f10626d4d",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/d3-workflow-conditional-guide-candidate.sql",
+          "blobSha": "7c74598d03b5f84ac5f1b8507ed719258669f1d2",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/d3-workflow-attachment-ownership-candidate.sql",
+          "blobSha": "8c431abe0baa2a08dda3d73d25b390b63f3c7d93",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/d3-workflow-attachment-reservation-candidate.sql",
+          "blobSha": "946b7eea2f6ca5f072f76f3368aa2f4191fc29c0",
+          "transaction": "self-managed"
         }
       ]
     }
