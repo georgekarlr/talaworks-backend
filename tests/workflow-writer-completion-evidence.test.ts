@@ -32,3 +32,14 @@ test('duplicate or conflicting evidence, unknown fields and alternate JSON encod
 test('incomplete, reordered, sparse or future canonical admission context is rejected',()=>{const f=fixture(),a=f.admission;const sparse=[...a.operations];delete sparse[1];for(const operations of [a.operations.slice(1),[a.operations[1],a.operations[0],...a.operations.slice(2)],sparse,a.operations.map((o,i)=>i===0?{...o,admittedAt:f.now+60000}:o)])assert.throws(()=>f.review([],{...a,operations}),denied);});
 test('sparse receipt input cannot hide a supplied record',()=>{const f=fixture(),rows=[f.receipt(0),f.receipt(1)];delete rows[0];assert.throws(()=>f.review(rows),denied);});
 test('receipt digest is deterministic and binds the signed evidence',()=>{const f=fixture(),r=f.receipt(0);assert.equal(f.review([r]).receipts[0].receiptDigest,f.review([r]).receipts[0].receiptDigest);assert.notEqual(f.review([r]).receipts[0].receiptDigest,f.review([f.receipt(0,{providerEvidenceDigest:hash(99)})]).receipts[0].receiptDigest);});
+test('single put uses the same exact signed evidence contract and remains non-authorizing',()=>{
+ const f=fixture(),s:WriterInventoryScope={...scope,transferKind:'single',lastOperationId:ops[0].operationId,lastIntentDigest:ops[0].intentDigest};
+ const source={...inventory,transferKind:'single',operations:[{...ops[0],action:'put'}]};
+ const context={...f.admission,operations:[f.admission.operations[0]]};
+ const x=reviewWorkflowWriterCompletionEvidence(source,s,context,[f.receipt(0,{transferKind:'single',action:'put'})],f.trust);
+ assert.equal(x.receipts.length,1);assert.deepEqual(x.unresolvedOperationIds,[]);assert.equal(x.physicalDrain,'unverified');
+});
+test('oversized signed payload and noncanonical signature encoding fail closed',()=>{
+ const f=fixture(),r=f.receipt(0);assert.throws(()=>f.review([f.signed(r.payload+' '.repeat(2048))]),denied);
+ assert.throws(()=>f.review([{...r,signature:r.signature+'='}]),denied);
+});
