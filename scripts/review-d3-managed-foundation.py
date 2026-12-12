@@ -9,10 +9,15 @@ import sys
 
 ROOT = Path(__file__).resolve().parent.parent
 CHECKPOINT = 'docs/d3-managed-foundation-checkpoint.json'
-CHECKPOINT_SHA = '8ad17b8b624d5df484cbc67bc8e0c478a171a8b9'
+CHECKPOINT_SHA = '55f4e46cada82db4f2fc9aba1ff5ba0138da2157'
 PLATFORM = 'tests/sql/fixtures/d3-managed-platform-checkpoint.sql'
 FOUNDATION = 'docs/sql/hosted-machine-foundation-13d10a.sql'
 ROLE_PROBE = 'tests/sql/fixtures/d3-hosted-role-baseline-probe.sql'
+D2_LIFECYCLE_ORDER = (
+    'docs/sql/d2-cleanup-worker-candidate.sql',
+    'docs/sql/d2-attachment-download-candidate.sql',
+    'docs/sql/d2-file-lifecycle-candidate.sql',
+)
 
 
 def load_runner():
@@ -50,6 +55,7 @@ def prepare_checkpoint(review, root=ROOT):
     names = tuple(s[0] for s in staged)
     review.require(names[:3] == ('tests/sql/auth-fixture.sql', PLATFORM, 'docs/sql/c2-identity.sql')
                    and names[-2:] == (FOUNDATION, ROLE_PROBE), 'Unexpected checkpoint endpoints')
+    review.require(names[13:16] == D2_LIFECYCLE_ORDER, 'D2 lifecycle dependency order mismatch')
     return tuple(staged)
 
 

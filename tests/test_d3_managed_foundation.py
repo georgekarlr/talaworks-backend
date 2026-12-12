@@ -73,6 +73,7 @@ class ManagedFoundationTest(unittest.TestCase):
         self.runner = FixtureRunner()
         names = ['tests/sql/auth-fixture.sql', checkpoint.PLATFORM, 'docs/sql/c2-identity.sql',
                  *[f'docs/sql/fixture-{i}.sql' for i in range(59)], checkpoint.FOUNDATION, checkpoint.ROLE_PROBE]
+        names[13:16] = checkpoint.D2_LIFECYCLE_ORDER
         self.steps = []
         for i, name in enumerate(names):
             path = self.root / name
@@ -127,6 +128,12 @@ class ManagedFoundationTest(unittest.TestCase):
         self.steps[-2], self.steps[-1] = self.steps[-1], self.steps[-2]
         with self.pin_plan(), self.assertRaisesRegex(ValueError, 'checkpoint endpoints'):
             checkpoint.prepare_checkpoint(self.runner, self.root)
+
+    def test_lifecycle_dependency_order_rejected_even_with_new_plan_pin(self):
+        self.steps[13:16] = [self.steps[15], self.steps[13], self.steps[14]]
+        with self.pin_plan(), self.assertRaisesRegex(ValueError, 'D2 lifecycle dependency order mismatch'):
+            checkpoint.run_checkpoint(self.runner, Path('/pg'), self.root)
+        self.assertFalse(self.runner.started)
 
     def test_execute_uses_bootstrap_only_for_first_two_steps(self):
         with self.pin_plan():

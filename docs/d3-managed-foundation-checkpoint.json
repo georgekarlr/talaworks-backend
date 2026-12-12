@@ -81,12 +81,6 @@
       "role": "postgres"
     },
     {
-      "path": "docs/sql/d2-file-lifecycle-candidate.sql",
-      "blobSha": "abe734102c9200c29579efecdcd401b572836ea8",
-      "transaction": "self-managed",
-      "role": "postgres"
-    },
-    {
       "path": "docs/sql/d2-cleanup-worker-candidate.sql",
       "blobSha": "876c30752623cb240264b0cd15e095acf3ee5020",
       "transaction": "self-managed",
@@ -95,6 +89,12 @@
     {
       "path": "docs/sql/d2-attachment-download-candidate.sql",
       "blobSha": "abdfa723196f31cd2b30f5208fc6cd5663a590df",
+      "transaction": "self-managed",
+      "role": "postgres"
+    },
+    {
+      "path": "docs/sql/d2-file-lifecycle-candidate.sql",
+      "blobSha": "abe734102c9200c29579efecdcd401b572836ea8",
       "transaction": "self-managed",
       "role": "postgres"
     },

@@ -2,11 +2,11 @@
   "format": "d3-dependency-inventory-v1",
   "executable": false,
   "complete": false,
-  "sourceRunnerBlob": "dc4cd41584dffebdc5b45d9b56af63906e246bdd",
+  "sourceRunnerBlob": "3f0a426e4940b03091b2a974576e2a9920a9444f",
   "groups": [
     {
       "id": "legacy-schema-prefix",
-      "status": "existing relative order; no regression scripts",
+      "status": "relative order from legacy runner, corrected D2 cleanup-worker/download/lifecycle order after actual CI failure 49010728366; no regression scripts",
       "entries": [
         {
           "path": "tests/sql/auth-fixture.sql",
@@ -69,11 +69,6 @@
           "transaction": "self-managed"
         },
         {
-          "path": "docs/sql/d2-file-lifecycle-candidate.sql",
-          "blobSha": "abe734102c9200c29579efecdcd401b572836ea8",
-          "transaction": "self-managed"
-        },
-        {
           "path": "docs/sql/d2-cleanup-worker-candidate.sql",
           "blobSha": "876c30752623cb240264b0cd15e095acf3ee5020",
           "transaction": "self-managed"
@@ -81,6 +76,11 @@
         {
           "path": "docs/sql/d2-attachment-download-candidate.sql",
           "blobSha": "abdfa723196f31cd2b30f5208fc6cd5663a590df",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/d2-file-lifecycle-candidate.sql",
+          "blobSha": "abe734102c9200c29579efecdcd401b572836ea8",
           "transaction": "self-managed"
         },
         {
