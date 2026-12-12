@@ -97,7 +97,7 @@ class LocalRunnerTest(unittest.TestCase):
                 review.run_disposable([], b'SELECT 1;', Path('/unused'))
             run.assert_not_called()
 
-    def exercise_runner(self, fail_sql=False, external=False):
+    def exercise_runner(self, fail_sql=False, external=False, version="170006", marker="d3-fixture-v1"):
         with tempfile.TemporaryDirectory() as temp:
             base = Path(temp)
             bin_dir, work = base / 'bin', base / 'scratch'
@@ -116,12 +116,15 @@ class LocalRunnerTest(unittest.TestCase):
                 if name == 'pg_ctl' and argv[-1] == 'stop':
                     (work / 'data/postmaster.pid').unlink()
                 if name == 'psql' and '-Atc' in argv:
-                    return subprocess.CompletedProcess(argv, 0, stdout=str(work / 'data')+'|\n')
+                    return subprocess.CompletedProcess(argv, 0, stdout=str(work / 'data')+'||'+version+'|'+marker+'\n')
                 if name == 'psql' and '-f' in argv and fail_sql:
                     raise subprocess.CalledProcessError(1, argv)
                 return subprocess.CompletedProcess(argv, 0)
             with patch.dict(review.EXTERNAL_TRANSACTIONS, {'fixture.sql': review.blob_sha(b'SELECT 1;')} if external else {}), patch.object(review.os, 'geteuid', return_value=1000), patch.object(review.socket, 'if_nameindex', return_value=[(1, 'lo')]), patch.object(review.tempfile, 'mkdtemp', return_value=str(work)), patch.object(review.subprocess, 'run', side_effect=command), patch.dict(os.environ, {'PGHOST': 'untrusted.example', 'PGPASSWORD': 'fixture-not-a-secret'}):
-                if fail_sql:
+                if version != "170006" or marker != "d3-fixture-v1":
+                    with self.assertRaises(ValueError):
+                        review.run_disposable([('fixture.sql', b'SELECT 1;')], b'SELECT 2;', bin_dir)
+                elif fail_sql:
                     with self.assertRaises(subprocess.CalledProcessError):
                         review.run_disposable([('fixture.sql', b'SELECT 1;')], b'SELECT 2;', bin_dir)
                 else:
@@ -137,6 +140,9 @@ class LocalRunnerTest(unittest.TestCase):
                     self.assertIn('ON_ERROR_STOP=1', argv)
                     self.assertIn('-X', argv)
             executed = [argv for argv, _ in calls if '-f' in argv]
+            if version != "170006" or marker != "d3-fixture-v1":
+                self.assertEqual(executed, [])
+                return
             self.assertEqual(len(executed), 1 if fail_sql else 2)
             self.assertEqual('--single-transaction' in executed[0], external)
             if not fail_sql:
@@ -147,6 +153,12 @@ class LocalRunnerTest(unittest.TestCase):
 
     def test_mocked_external_file_wrapped_without_wrapping_probe(self):
         self.exercise_runner(external=True)
+
+    def test_unsupported_major_stops_before_sql(self):
+        self.exercise_runner(version="160009")
+
+    def test_missing_fixture_marker_stops_before_sql(self):
+        self.exercise_runner(marker="")
 
     def test_mocked_sql_failure_stops_cluster(self):
         self.exercise_runner(fail_sql=True)
