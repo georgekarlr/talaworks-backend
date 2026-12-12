@@ -498,6 +498,81 @@
           "path": "docs/sql/hosted-d3-workflow-multipart-signed-candidate.sql",
           "blobSha": "3ce654ff20bebc6ac413c73e2743ea7e68365466",
           "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/hosted-d3-workflow-recovery-inspection-candidate.sql",
+          "blobSha": "73b91fd6cc4aceb7fdfeb3f5a01fe25fc38af34f",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/hosted-d3-workflow-terminal-removal-candidate.sql",
+          "blobSha": "1673b6f8f395b9d5cb33514f67e4b01a8f0802ae",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/hosted-d3-workflow-signed-removal-candidate.sql",
+          "blobSha": "f943351d5132ffa245323bc86933c763d1ee0cd4",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/hosted-d3-workflow-recovery-continuation-candidate.sql",
+          "blobSha": "142817c96cf9bdfb79b6db0f49365b61e0fa31ac",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/hosted-d3-workflow-recovery-evidence-continuation-candidate.sql",
+          "blobSha": "f596cd6a8f3fa1c99fcd1e89dfb35e5b94e8670d",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/hosted-d3-workflow-recovery-expanded-targets-candidate.sql",
+          "blobSha": "23c7d13c6d237ac479d0c56ca870f51312527180",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/hosted-d3-workflow-attachment-retirement-candidate.sql",
+          "blobSha": "b9b952fba408a4e4ad46df8e256ebe71d6842824",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/hosted-d3-workflow-unspent-retirement-candidate.sql",
+          "blobSha": "f3d1d61bdd1dc3fa2a6e4b4768045fc607c1f604",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/hosted-d3-workflow-owner-admission-candidate.sql",
+          "blobSha": "2167ee58554fe322c88454f6495a8d3077123583",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/hosted-d3-workflow-extended-admission-candidate.sql",
+          "blobSha": "1086f7cc0475a06658a7cb6a3911a9496998d23d",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/hosted-d3-workflow-owner-serving-candidate.sql",
+          "blobSha": "4f685c1b5764c14b21607898f1391584a6327f42",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/hosted-d3-workflow-owner-discovery-candidate.sql",
+          "blobSha": "cc5d5570b49be2be9915f33605ef69ac4a34f81c",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/hosted-d3-workflow-applicant-serving-candidate.sql",
+          "blobSha": "e567199947e241c2599aab03e39bc1bbc79552e9",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/hosted-d3-workflow-staff-serving-candidate.sql",
+          "blobSha": "bd83ae6538777c62ec21fb0e17219eb6e37a47f4",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/hosted-d3-workflow-conversation-assignment-serving-candidate.sql",
+          "blobSha": "e02f24d0a8c7dce2984d6c1b4b31b11b85f26d4f",
+          "transaction": "self-managed"
         }
       ]
     }
