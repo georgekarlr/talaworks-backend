@@ -1,8 +1,15 @@
 -- Closed D3 source candidate only. Apply only after consolidated dependency,
 -- signature, ACL, performance and isolated-database review. No new grants.
 BEGIN;
+SET LOCAL lock_timeout='5s';
+SET LOCAL statement_timeout='90s';
+LOCK TABLE tw_identity.data_intake_gate,tw_identity.organization_database_quota_v1 IN SHARE ROW EXCLUSIVE MODE;
 DO $guard$ BEGIN
- IF NOT EXISTS (SELECT 1 FROM tw_identity.data_intake_gate WHERE singleton AND NOT workflow_owner_serving_enabled AND NOT workflow_attachment_recovery_enabled AND NOT workflow_attachment_removal_enabled)
+ IF current_user<>'postgres' OR session_user<>'postgres'
+ OR EXISTS(SELECT 1 FROM tw_identity.organization_database_quota_v1 WHERE enforcement_enabled)
+ OR NOT EXISTS(SELECT 1 FROM tw_identity.data_intake_gate g WHERE singleton
+  AND NOT workflow_owner_serving_enabled AND NOT workflow_attachment_recovery_enabled AND NOT workflow_attachment_removal_enabled
+  AND NOT EXISTS(SELECT 1 FROM jsonb_each(to_jsonb(g)) e WHERE e.key ~ '^workflow_.*_enabled$' AND e.value IS DISTINCT FROM 'false'::jsonb))
  THEN RAISE EXCEPTION 'Inactive D3 gates required'; END IF;
 END $guard$;
 CREATE FUNCTION tw_identity.workflow_recovery_operators_page_v1(q jsonb)
