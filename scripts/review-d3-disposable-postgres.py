@@ -53,6 +53,15 @@ EXTERNAL_TRANSACTIONS = {
 }
 INCOMPATIBLE_BASELINE = 'docs/sql/hosted-organization-database-quota-13d17.sql'
 INCOMPATIBLE_CONSOLIDATED_LEDGER = 'docs/sql/hosted-canonical-v2-consolidated-13d9j.sql'
+PLATFORM_FIXTURE = 'tests/sql/fixtures/d3-hosted-platform-review.sql'
+ROLE_PROBE = 'tests/sql/fixtures/d3-hosted-role-baseline-probe.sql'
+TOMBSTONE_FIXTURE = 'tests/sql/fixtures/d3-disabled-registry-tombstone-review.sql'
+FIXTURE_PINS = {
+    PLATFORM_FIXTURE: 'ebcb013256bb6cf2eeb5e3847717b45f85f25eac',
+    ROLE_PROBE: '0cc4debcda19b7b087ce090ba536d886b93ba1d8',
+    TOMBSTONE_FIXTURE: '9d237233ca4b03a2afad08c5ebf616f14cca36a8',
+}
+FIXTURE_MARKER = 'd3-fixture-v1'
 PROBE = 'tests/sql/d3-closed-writer-review.sql'
 MAX_FILE = 2 * 1024 * 1024
 MAX_TOTAL = 32 * 1024 * 1024
@@ -79,6 +88,9 @@ def transaction_args(name, data):
     """Reviewed source-specific wrapping; this is not a SQL parser."""
     require(name != INCOMPATIBLE_BASELINE, 'Original 38-table quota baseline is incompatible with D3')
     require(name != INCOMPATIBLE_CONSOLIDATED_LEDGER, 'Consolidated 13D9J is an alternative to the sequential ledger')
+    if name in FIXTURE_PINS:
+        require(blob_sha(data) == FIXTURE_PINS[name], 'Synthetic review fixture pin mismatch: ' + name)
+        return []
     if name in EXTERNAL_TRANSACTIONS:
         require(blob_sha(data) == EXTERNAL_TRANSACTIONS[name], 'Externally transactional SQL pin mismatch: ' + name)
         return ['--single-transaction']
@@ -103,6 +115,26 @@ def read_sql(root, name):
     return data
 
 
+def validate_fixture_order(staged):
+    """Fixture use requires all three at reviewed relative boundaries.
+
+    This checks placement only, not the unresolved full dependency order.
+    """
+    positions = {name: i for i, (name, _) in enumerate(staged)}
+    if not set(positions) & set(FIXTURE_PINS):
+        return
+    boundaries = (
+        'tests/sql/auth-fixture.sql', PLATFORM_FIXTURE, 'docs/sql/c2-identity.sql',
+        'docs/sql/hosted-machine-foundation-13d10a.sql', ROLE_PROBE,
+        'docs/sql/hosted-machine-guard-hook-13d10b.sql',
+        'docs/sql/hosted-machine-subject-isolation-13d11a.sql', TOMBSTONE_FIXTURE,
+        'docs/sql/hosted-user-storage-proof-13d16a.sql',
+    )
+    require(all(name in positions for name in boundaries), 'Incomplete synthetic fixture boundaries')
+    order = [positions[name] for name in boundaries]
+    require(order == sorted(order) and len(set(order)) == len(order), 'Synthetic fixture order mismatch')
+
+
 def verify_manifest(root, raw, required_tail=TAIL):
     """Return immutable staged bytes, not mutable paths to execute later."""
     require(len(raw) <= 65536, 'Manifest too large')
@@ -124,6 +156,7 @@ def verify_manifest(root, raw, required_tail=TAIL):
         require(total <= MAX_TOTAL, 'Manifest SQL exceeds total byte budget')
         staged.append((name, data))
     require(tuple(found[-len(required_tail):]) == required_tail, 'Reviewed D3 tail missing, reordered, or changed')
+    validate_fixture_order(staged)
     return tuple(staged)
 
 
@@ -133,6 +166,7 @@ def run_disposable(staged, probe, pg_bin):
     require(pg_bin.is_absolute() and pg_bin.is_dir(), 'Provide an absolute PostgreSQL bin directory')
     for name in ('initdb', 'pg_ctl', 'psql', 'postgres'):
         require((pg_bin / name).is_file() and os.access(pg_bin / name, os.X_OK), 'Missing PostgreSQL binary: ' + name)
+    validate_fixture_order(staged)
     prepared = tuple((name, body, transaction_args(name, body)) for name, body in (*staged, (PROBE, probe)))
     work = Path(tempfile.mkdtemp(prefix='tw-d3-review-', dir='/tmp'))
     data, sock, home = work / 'data', work / 'socket', work / 'home'
@@ -145,12 +179,14 @@ def run_disposable(staged, probe, pg_bin):
     try:
         command('initdb', ['-D', str(data), '--username=postgres', '--auth=trust', '--encoding=UTF8', '--no-locale'])
         # Paths come from mkdtemp under /tmp, not caller-supplied server options.
-        options = f"-c listen_addresses='' -c unix_socket_directories={sock} -c unix_socket_permissions=0700 -c port=5432"
+        options = f"-c listen_addresses='' -c unix_socket_directories={sock} -c unix_socket_permissions=0700 -c port=5432 -c tw_review.disposable={FIXTURE_MARKER}"
         attempted_start = True
         command('pg_ctl', ['-D', str(data), '-l', str(work / 'server.log'), '-o', options, '-w', '-t', '30', 'start'], timeout=40)
         client = ['-X', '-w', '-h', str(sock), '-p', '5432', '-U', 'postgres', '-d', 'postgres', '-v', 'ON_ERROR_STOP=1']
-        check = command('psql', client + ['-Atc', "SELECT current_setting('data_directory') || '|' || current_setting('listen_addresses')"], capture_output=True, text=True)
-        require(check.stdout.strip() == str(data) + '|', 'Unexpected database endpoint')
+        check = command('psql', client + ['-Atc', "SELECT current_setting('data_directory') || '|' || current_setting('listen_addresses') || '|' || current_setting('server_version_num') || '|' || current_setting('tw_review.disposable',true)"], capture_output=True, text=True)
+        fields = check.stdout.strip().split('|')
+        require(len(fields) == 4 and fields[0] == str(data) and fields[1] == '' and fields[3] == FIXTURE_MARKER, 'Unexpected database endpoint')
+        require(re.fullmatch(r'[0-9]{6}', fields[2]) is not None and 170000 <= int(fields[2]) <= 179999, 'PostgreSQL 17 required for historical review')
         for i, (name, body, transaction) in enumerate(prepared, 1):
             sql = work / f'{i:03}.sql'
             sql.write_bytes(body)
