@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {WRITER_COMPLETION_ROW_CEILING as ceiling,reviewWriterReserveAllocation,reviewWriterReserveConsumption,type WriterReserveReviewSnapshot} from '../src/storage/workflow-writer-completion-reserve-review.ts';
+import {WRITER_COMPLETION_ROW_CEILING as ceiling,reviewWriterReserveAllocation,reviewWriterReserveConsumption,parseWriterReserveReviewSnapshot,type WriterReserveReviewSnapshot} from '../src/storage/workflow-writer-completion-reserve-review.ts';
 import type {WriterCompletionIngestionPlan} from '../src/storage/workflow-writer-completion-ingestion-plan.ts';
 const id=(n:number)=>'12345678-1234-4234-8234-'+String(n).padStart(12,'0');
 const hash=(n:number)=>n.toString(16).padStart(64,'0');
@@ -22,3 +22,13 @@ test('stored row count and canonical byte sum must match hold consumption',()=>{
 test('quote above per-row ceiling cannot borrow unused future slot capacity',()=>{const p=plan(1);assert.throws(()=>reviewWriterReserveConsumption(p,quote(p,Number(ceiling)+1),held),denied);});
 test('missing hold, cross-scope or invalid plan geometry reject all proposed charges',()=>{const p=plan();assert.throws(()=>reviewWriterReserveConsumption(p,quote(p),base),denied);for(const patch of [{attemptId:id(99)},{organizationId:id(99)},{transferKind:'single' as const},{admittedOperationCount:5},{admittedOperationCount:1},{existingReceiptCount:1}])assert.throws(()=>reviewWriterReserveConsumption({...p,...patch},quote({...p,...patch}),held),denied);});
 test('a malformed quote never changes accounting and successful review never releases surplus',()=>{const p=plan(),q=quote(p);assert.throws(()=>reviewWriterReserveConsumption(p,{...q,items:[]},held),denied);const r=reviewWriterReserveConsumption(p,q,held);assert.equal(held.hold?.remainingBytes,4n*ceiling);assert.equal(r.proposedRemainingBytes,4n*ceiling-3000n);assert.ok(Object.isFrozen(r));});
+test('snapshot accepts exact private decimal projection and preserves bigint quantities',()=>{
+ const wire={...base,usedBytes:'5000',reservedBytes:'3000',legacyReservedBytes:'2000',otherEvidenceReservedBytes:'1000',limitBytes:'100000',storedBytes:'0'};
+ const s=parseWriterReserveReviewSnapshot(wire,base);assert.deepEqual(s,base);assert.ok(Object.isFrozen(s));
+ const w={...wire,reservedBytes:String(held.reservedBytes),hold:{initialBytes:String(held.hold!.initialBytes),remainingBytes:String(held.hold!.remainingBytes)}};
+ assert.deepEqual(parseWriterReserveReviewSnapshot(w,base),held);
+});
+test('snapshot rejects malformed decimals, wrong scope, extra fields and aggregate drift',()=>{
+ const wire={...base,usedBytes:'5000',reservedBytes:'3000',legacyReservedBytes:'2000',otherEvidenceReservedBytes:'1000',limitBytes:'100000',storedBytes:'0'};
+ for(const patch of [{usedBytes:'05000'},{usedBytes:'5e3'},{usedBytes:'9007199254740992'},{usedBytes:5000},{attemptId:id(99)},{organizationId:id(99)},{transferKind:'single'},{reservedBytes:'3001'},{extra:true},{storedRows:0.5},{hold:{initialBytes:'65536',remainingBytes:'65536'}}])assert.throws(()=>parseWriterReserveReviewSnapshot({...wire,...patch},base),denied);
+});
