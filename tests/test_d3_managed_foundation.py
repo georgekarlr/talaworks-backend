@@ -94,7 +94,7 @@ class ManagedFoundationTest(unittest.TestCase):
     def seed_extension(self):
         self.runner.EXTERNAL_TRANSACTIONS = {}
         for i, name in enumerate(checkpoint.EXTENDED_STEPS):
-            body = f'-- synthetic extension {i}\\nSELECT 1;\\n'.encode()
+            body = f'-- synthetic extension {i}\nSELECT 1;\n'.encode()
             target = self.root / name
             target.write_bytes(body)
             self.runner.EXTERNAL_TRANSACTIONS[name] = self.runner.blob_sha(body)
@@ -145,6 +145,23 @@ class ManagedFoundationTest(unittest.TestCase):
         self.assertEqual(self.runner.calls[70][1], checkpoint.SETTINGS_TEST_REVOKE)
         self.assertEqual([c[0].split('] ', 1)[1] for c in self.runner.calls[71:]], list(checkpoint.EXTENDED_STEPS))
         self.assertTrue(all(c[2:] == (('--single-transaction',), 'postgres') for c in self.runner.calls[71:]))
+
+    def test_extension_never_runs_when_settings_revocation_fails(self):
+        self.seed_extension()
+        self.runner.fail_at = 71
+        with self.pin_plan(), self.assertRaises(subprocess.CalledProcessError), patch('builtins.print') as printed:
+            checkpoint.run_checkpoint(self.runner, Path('/pg'), self.root, extended=True)
+        printed.assert_not_called()
+        self.assertTrue(self.runner.closed)
+        self.assertEqual(len(self.runner.calls), 71)
+        self.assertEqual(self.runner.calls[-1][1], checkpoint.SETTINGS_TEST_REVOKE)
+
+    def test_extension_combined_byte_budget_fails_before_cluster(self):
+        self.seed_extension()
+        self.runner.MAX_TOTAL = sum((self.root / s['path']).stat().st_size for s in self.steps)
+        with self.pin_plan(), self.assertRaisesRegex(ValueError, 'Extended checkpoint byte budget exceeded'):
+            checkpoint.run_checkpoint(self.runner, Path('/pg'), self.root, extended=True)
+        self.assertFalse(self.runner.started)
 
     def test_extension_failure_stops_before_next_candidate(self):
         self.seed_extension()
