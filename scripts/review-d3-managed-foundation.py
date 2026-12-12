@@ -63,6 +63,47 @@ AUTH_TEST_REVOKE = AUTH_TEST_CONTEXT + AUTH_TEST_MEMBERSHIP + b"""REVOKE authent
 """ + AUTH_TEST_ABSENT + b"COMMIT;\n"
 
 
+# The final read-only probe examines a superuser-restricted GUC. Permit
+# inherited settings reads only for that probe, never during migrations.
+SETTINGS_TEST_CONTEXT = AUTH_TEST_CONTEXT + AUTH_TEST_ABSENT + b"""DO $closed$ BEGIN
+ IF NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname='pg_read_all_settings' AND NOT (rolcanlogin OR rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls))
+ OR EXISTS(SELECT 1 FROM tw_attachment_http_private.registry)
+ THEN RAISE EXCEPTION 'Closed synthetic settings review required';END IF;
+END $closed$;
+"""
+SETTINGS_TEST_ABSENT = b"""DO $absent$ BEGIN
+ IF EXISTS(SELECT 1 FROM pg_auth_members m JOIN pg_roles r ON r.oid=m.roleid JOIN pg_roles u ON u.oid=m.member
+ WHERE r.rolname='pg_read_all_settings' AND u.rolname='postgres')
+ OR pg_has_role('postgres','pg_read_all_settings','MEMBER')
+ OR pg_has_role('postgres','pg_read_all_settings','USAGE')
+ OR pg_has_role('postgres','pg_read_all_settings','SET')
+ THEN RAISE EXCEPTION 'Synthetic settings test membership must be absent';END IF;
+END $absent$;
+"""
+SETTINGS_TEST_MEMBERSHIP = b"""DO $membership$ BEGIN
+ IF (SELECT count(*) FROM pg_auth_members m JOIN pg_roles r ON r.oid=m.roleid JOIN pg_roles u ON u.oid=m.member WHERE r.rolname='pg_read_all_settings' AND u.rolname='postgres')<>1
+ OR NOT EXISTS(SELECT 1 FROM pg_auth_members m JOIN pg_roles r ON r.oid=m.roleid JOIN pg_roles u ON u.oid=m.member JOIN pg_roles g ON g.oid=m.grantor
+ WHERE r.rolname='pg_read_all_settings' AND u.rolname='postgres' AND g.rolname='supabase_admin' AND NOT m.admin_option AND m.inherit_option AND NOT m.set_option)
+ OR NOT pg_has_role('postgres','pg_read_all_settings','USAGE') OR pg_has_role('postgres','pg_read_all_settings','SET')
+ THEN RAISE EXCEPTION 'Unexpected synthetic settings test membership';END IF;
+END $membership$;
+"""
+SETTINGS_TEST_GRANT = SETTINGS_TEST_CONTEXT + SETTINGS_TEST_ABSENT + b"""GRANT pg_read_all_settings TO postgres WITH ADMIN FALSE, INHERIT TRUE, SET FALSE GRANTED BY supabase_admin;
+""" + SETTINGS_TEST_MEMBERSHIP + b"COMMIT;\n"
+SETTINGS_TEST_REVOKE = SETTINGS_TEST_CONTEXT + SETTINGS_TEST_MEMBERSHIP + b"""REVOKE pg_read_all_settings FROM postgres GRANTED BY supabase_admin RESTRICT;
+""" + SETTINGS_TEST_ABSENT + b"COMMIT;\n"
+
+
+def permission_bracket(i, name):
+    if AUTH_ROLE_STEPS.get(i) == name:
+        return ('Grant synthetic authenticated SET only', AUTH_TEST_GRANT,
+                'Revoke synthetic authenticated SET and verify absence', AUTH_TEST_REVOKE)
+    if i == 64 and name == ROLE_PROBE:
+        return ('Grant synthetic settings read only', SETTINGS_TEST_GRANT,
+                'Revoke synthetic settings read and verify absence', SETTINGS_TEST_REVOKE)
+    return None
+
+
 def load_runner():
     spec = importlib.util.spec_from_file_location('d3_disposable_review', ROOT / 'scripts/review-d3-disposable-postgres.py')
     review = importlib.util.module_from_spec(spec)
@@ -109,15 +150,15 @@ def run_checkpoint(review, pg_bin, root=ROOT):
     with review.disposable_cluster(pg_bin, managed_role_probe=True) as execute:
         execute('Create synthetic non-superuser installer', review.ROLE_BOOTSTRAP)
         for i, (name, body, transaction, role) in enumerate(staged, 1):
-            scoped = AUTH_ROLE_STEPS.get(i) == name
-            if scoped:
-                execute(f'[{i}/{len(staged)}] Grant synthetic authenticated SET only', AUTH_TEST_GRANT)
+            bracket = permission_bracket(i, name)
+            if bracket is not None:
+                execute(f'[{i}/{len(staged)}] {bracket[0]}', bracket[1])
             try:
                 execute(f'[{i}/{len(staged)}] {name}', body, transaction,
                         role='postgres' if role == 'postgres' else None)
             finally:
-                if scoped:
-                    execute(f'[{i}/{len(staged)}] Revoke synthetic authenticated SET and verify absence', AUTH_TEST_REVOKE)
+                if bracket is not None:
+                    execute(f'[{i}/{len(staged)}] {bracket[2]}', bracket[3])
     print('PASS: fixed managed foundation through 13D10A and role probe only. Full D3 schema not verified.')
 
 

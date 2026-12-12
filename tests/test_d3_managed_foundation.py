@@ -148,15 +148,18 @@ class ManagedFoundationTest(unittest.TestCase):
             checkpoint.run_checkpoint(self.runner, Path('/pg'), self.root)
         self.assertTrue(self.runner.closed)
         calls = self.runner.calls
-        self.assertEqual(len(calls), 69)
+        self.assertEqual(len(calls), 71)
         self.assertEqual(calls[0][1], self.runner.ROLE_BOOTSTRAP)
         self.assertEqual([c[3] for c in calls[:4]], [None, None, None, 'postgres'])
-        self.assertEqual([i for i, c in enumerate(calls[3:], 3) if c[3] is None], [29, 31, 39, 41])
+        self.assertEqual([i for i, c in enumerate(calls[3:], 3) if c[3] is None], [29, 31, 39, 41, 68, 70])
         for i in (29, 39):
             self.assertEqual(calls[i][1], checkpoint.AUTH_TEST_GRANT)
             self.assertEqual(calls[i+1][3], 'postgres')
             self.assertEqual(calls[i+2][1], checkpoint.AUTH_TEST_REVOKE)
-        self.assertTrue(calls[-1][0].endswith(checkpoint.ROLE_PROBE))
+        self.assertEqual(calls[68][1], checkpoint.SETTINGS_TEST_GRANT)
+        self.assertTrue(calls[69][0].endswith(checkpoint.ROLE_PROBE))
+        self.assertEqual(calls[69][3], 'postgres')
+        self.assertEqual(calls[70][1], checkpoint.SETTINGS_TEST_REVOKE)
 
     def test_scoped_sql_failure_revokes_then_stops(self):
         self.runner.fail_at = 31
@@ -181,6 +184,41 @@ class ManagedFoundationTest(unittest.TestCase):
         self.assertTrue(self.runner.closed)
         self.assertEqual(len(self.runner.calls), 32)
         self.assertEqual(self.runner.calls[-1][1], checkpoint.AUTH_TEST_REVOKE)
+
+    def test_settings_bracket_only_for_final_fixed_probe(self):
+        self.assertIsNone(checkpoint.permission_bracket(63, checkpoint.ROLE_PROBE))
+        self.assertIsNone(checkpoint.permission_bracket(64, checkpoint.FOUNDATION))
+        bracket = checkpoint.permission_bracket(64, checkpoint.ROLE_PROBE)
+        self.assertEqual(bracket[1], checkpoint.SETTINGS_TEST_GRANT)
+        self.assertEqual(bracket[3], checkpoint.SETTINGS_TEST_REVOKE)
+        self.assertIn(b'WITH ADMIN FALSE, INHERIT TRUE, SET FALSE', bracket[1])
+        self.assertIn(b'GRANTED BY supabase_admin RESTRICT', bracket[3])
+        self.assertIn(checkpoint.SETTINGS_TEST_ABSENT, bracket[3])
+
+    def test_settings_grant_failure_never_runs_probe(self):
+        self.runner.fail_at = 69
+        with self.pin_plan(), self.assertRaises(subprocess.CalledProcessError):
+            checkpoint.run_checkpoint(self.runner, Path('/pg'), self.root)
+        self.assertTrue(self.runner.closed)
+        self.assertEqual(len(self.runner.calls), 69)
+        self.assertEqual(self.runner.calls[-1][1], checkpoint.SETTINGS_TEST_GRANT)
+
+    def test_settings_probe_failure_revokes_then_stops(self):
+        self.runner.fail_at = 70
+        with self.pin_plan(), self.assertRaises(subprocess.CalledProcessError):
+            checkpoint.run_checkpoint(self.runner, Path('/pg'), self.root)
+        self.assertTrue(self.runner.closed)
+        self.assertEqual(len(self.runner.calls), 71)
+        self.assertEqual(self.runner.calls[-1][1], checkpoint.SETTINGS_TEST_REVOKE)
+
+    def test_settings_revoke_failure_cannot_report_pass(self):
+        self.runner.fail_at = 71
+        with self.pin_plan(), self.assertRaises(subprocess.CalledProcessError), patch('builtins.print') as printed:
+            checkpoint.run_checkpoint(self.runner, Path('/pg'), self.root)
+        printed.assert_not_called()
+        self.assertTrue(self.runner.closed)
+        self.assertEqual(len(self.runner.calls), 71)
+        self.assertEqual(self.runner.calls[-1][1], checkpoint.SETTINGS_TEST_REVOKE)
 
     def test_sql_failure_stops_at_first_failure(self):
         self.runner.fail_at = 5
