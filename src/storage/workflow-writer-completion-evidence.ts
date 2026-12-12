@@ -46,5 +46,5 @@ export function reviewWorkflowWriterCompletionEvidence(rawInventory:unknown,scop
    receiptDigest:createHash('sha256').update(domain+r.payload+'\n'+r.signature,'utf8').digest('hex'),eligibleForNewReceipt:pin.eligibleForNewReceipt});
  }).sort((a,b)=>a.sequence-b.sequence);
  // Authenticated evidence coverage is not physical drain, a fence, or cleanup approval.
- return Object.freeze({trustRevision:pinned.revision,receipts:Object.freeze(receipts),unresolvedOperationIds:Object.freeze(inventory.operations.filter(o=>!seen.has(o.operationId)).map(o=>o.operationId)),physicalDrain:'unverified' as const,externalWriters:'unverified' as const});
+ return Object.freeze({trustRevision:pinned.revision,trustDigest:pinned.digest,receipts:Object.freeze(receipts),unresolvedOperationIds:Object.freeze(inventory.operations.filter(o=>!seen.has(o.operationId)).map(o=>o.operationId)),physicalDrain:'unverified' as const,externalWriters:'unverified' as const});
 }
