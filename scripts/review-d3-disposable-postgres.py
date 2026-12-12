@@ -29,6 +29,13 @@ TAIL = tuple((f'docs/sql/hosted-d3-workflow-{name}-candidate.sql', sha) for name
 # self-managed candidates or silently accept edits to these reviewed files.
 EXTERNAL_TRANSACTIONS = {
     'tests/sql/auth-fixture.sql': 'd30bef8ed673ae97e0d8d9fff816e4877e356859',
+    'docs/sql/hosted-machine-foundation-13d10a.sql': '9932ef5b2338eae21e94fe3336aec488f032bd5e',
+    'docs/sql/hosted-machine-guard-hook-13d10b.sql': '9901b196e19ee8575bdaf3a7a37df28394c6e366',
+    'docs/sql/hosted-machine-issuer-13d10c.sql': 'ef7faa6e46da09bd344a13d37393c54698cb7edd',
+    'docs/sql/hosted-machine-session-boundary-13d10d.sql': 'defe802387271b4af523e2a6fb8da838c3f36a47',
+    'docs/sql/hosted-machine-operation-bindings-13d10e.sql': '9a4327a27e03cd3143d1418b25f94e128e3e40b7',
+    'docs/sql/hosted-machine-domain-rpcs-13d10f.sql': '6d179825aec7ea80581e948772a2473e046e9c45',
+    'docs/sql/hosted-machine-subject-isolation-13d11a.sql': '5c2ac5d7e02caee3cb39d6ccf043a61b205d78d0',
     'docs/sql/hosted-canonical-ledger-13d10g.sql': '50daca549a35e15b17558d11ebfcf6a3c3afb2dc',
     'docs/sql/hosted-canonical-operations-13d10h.sql': '3cff3b99ed9fe71e45cecb30fb0f50d93ec4ced7',
     'docs/sql/hosted-canonical-publication-13d10i.sql': '63b5e636a82b045459ab8fbf3aa3fc62dcba3ba4',
@@ -45,6 +52,7 @@ EXTERNAL_TRANSACTIONS = {
     'docs/sql/hosted-user-recovery-inspection-13d21c.sql': 'bbf0261a5011c58328a4626cb0154ae25355bc49',
 }
 INCOMPATIBLE_BASELINE = 'docs/sql/hosted-organization-database-quota-13d17.sql'
+INCOMPATIBLE_CONSOLIDATED_LEDGER = 'docs/sql/hosted-canonical-v2-consolidated-13d9j.sql'
 PROBE = 'tests/sql/d3-closed-writer-review.sql'
 MAX_FILE = 2 * 1024 * 1024
 MAX_TOTAL = 32 * 1024 * 1024
@@ -70,6 +78,7 @@ def blob_sha(data):
 def transaction_args(name, data):
     """Reviewed source-specific wrapping; this is not a SQL parser."""
     require(name != INCOMPATIBLE_BASELINE, 'Original 38-table quota baseline is incompatible with D3')
+    require(name != INCOMPATIBLE_CONSOLIDATED_LEDGER, 'Consolidated 13D9J is an alternative to the sequential ledger')
     if name in EXTERNAL_TRANSACTIONS:
         require(blob_sha(data) == EXTERNAL_TRANSACTIONS[name], 'Externally transactional SQL pin mismatch: ' + name)
         return ['--single-transaction']
