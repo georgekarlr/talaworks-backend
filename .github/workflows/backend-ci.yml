@@ -49,3 +49,17 @@ jobs:
             ip link set lo up
             exec runuser -u "$1" -- env -i PATH="$2" HOME="$3" CI=true npm test
           ' _ "$(id -un)" "$PATH" "$HOME"
+
+  d3-managed-role-review:
+    name: D3 PostgreSQL 17 managed-role experiment
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/d3-recovery-operator-discovery'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run isolated PostgreSQL 17 experiment
+        shell: bash
+        run: bash scripts/ci-d3-managed-role-review.sh
