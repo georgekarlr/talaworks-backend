@@ -23,7 +23,7 @@ export function parseWorkflowWriterDrainInventory(raw:unknown,scope:WriterInvent
   !Array.isArray(p.operations)||p.operations.length<1||p.operations.length>4||
   p.transferKind==='single'&&p.operations.length!==1)return fail();
  const seen=new Set<string>();
- const operations=Object.freeze(p.operations.map((raw,i)=>{
+ const operations=Object.freeze(Array.from(p.operations,(raw,i)=>{
   const x=exact(raw,'action,intentDigest,ledgerAcknowledged,operationId,sequence');
   const action=p.transferKind==='single'?'put':i===0?'start':i===3?'finish':'part';
   if(!storageId(x.operationId)||seen.has(x.operationId)||!digest(x.intentDigest)||x.sequence!==i+1||
