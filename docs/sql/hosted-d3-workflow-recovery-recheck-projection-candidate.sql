@@ -7,6 +7,61 @@ DO $guard$ BEGIN
  THEN RAISE EXCEPTION 'Inactive assigned inspection prerequisites required'; END IF;
 END $guard$;
 
+-- Filter roster candidates by explicit current group grant before calling the canonical throwing authorization helper.
+-- Nonmembers, unrelated organization members and revoked grants are omitted, not treated as fatal roster errors.
+CREATE OR REPLACE FUNCTION tw_identity.workflow_recovery_operators_page_v1(q jsonb)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $page$
+DECLARE v_owner uuid:=tw_identity.actor();org uuid;aid uuid;opid uuid;after_id uuid;lim integer;
+ a tw_identity.workflow_attachment_attempts_v1%rowtype;r tw_identity.workflow_attachment_reservations%rowtype;
+ pending jsonb;x record;items jsonb:='[]';n integer:=0;last_id uuid;more boolean:=false;
+BEGIN
+ IF v_owner IS NULL OR v_owner IS DISTINCT FROM auth.uid()
+ OR tw_attachment_http_private.user_storage_context_ok() IS DISTINCT FROM true
+ OR NOT EXISTS(SELECT 1 FROM tw_identity.data_intake_gate WHERE singleton AND workflow_owner_serving_enabled AND workflow_attachment_recovery_enabled)
+ OR NOT coalesce(tw_identity.workflow_exact_keys(q,ARRAY['after','attemptId','limit','operationId','organizationId']),false)
+ OR NOT coalesce(tw_identity.workflow_uuid(q->'organizationId'),false)
+ OR NOT coalesce(tw_identity.workflow_uuid(q->'attemptId'),false)
+ OR NOT coalesce(tw_identity.workflow_uuid(q->'operationId'),false)
+ OR NOT coalesce(tw_identity.workflow_integer(q->'limit',1,10),false)
+ OR NOT coalesce(q->'after'='null'::jsonb OR tw_identity.workflow_uuid(q->'after'),false)
+ THEN RAISE EXCEPTION 'Recovery operator discovery denied' USING errcode='42501';END IF;
+ org:=(q->>'organizationId')::uuid;aid:=(q->>'attemptId')::uuid;opid:=(q->>'operationId')::uuid;
+ after_id:=(q->>'after')::uuid;lim:=(q->>'limit')::integer;
+ PERFORM tw_identity.storage_lock_budget_v2();
+ PERFORM 1 FROM tw_identity.organizations z JOIN tw_identity.memberships m ON m.org_id=z.id AND m.principal_id=z.owner_id
+ JOIN tw_identity.principals p ON p.id=z.owner_id
+ WHERE z.id=org AND z.status='active' AND z.owner_id=v_owner AND m.status='active' AND p.state='active'
+ FOR SHARE OF z,m,p;
+ IF NOT FOUND THEN RAISE EXCEPTION 'Recovery operator discovery denied' USING errcode='42501';END IF;
+ SELECT * INTO STRICT a FROM tw_identity.workflow_attachment_attempts_v1 WHERE attempt_id=aid AND org_id=org FOR UPDATE;
+ SELECT * INTO STRICT r FROM tw_identity.workflow_attachment_reservations WHERE id=a.reservation_id AND org_id=org FOR UPDATE;
+ IF EXISTS(SELECT 1 FROM tw_identity.workflow_recovery_jobs_v1 j WHERE j.attempt_id=aid)
+ OR r.expires_at+interval '120 seconds'>clock_timestamp()
+ OR EXISTS(SELECT 1 FROM tw_identity.workflow_attachment_publications_v1 p WHERE p.attempt_id=aid AND NOT EXISTS(SELECT 1 FROM tw_identity.workflow_attachment_retirements_v1 t WHERE t.reservation_id=p.reservation_id AND t.attachment_id=p.attachment_id AND t.kind='draft-detached'))
+ OR EXISTS(SELECT 1 FROM tw_identity.workflow_attachment_cancellations_v1 c WHERE c.reservation_id=r.id)
+ THEN RAISE EXCEPTION 'Recovery operator discovery denied' USING errcode='42501';END IF;
+ pending:=tw_identity.workflow_recovery_pending_v1(aid);
+ IF pending->>'operationId' IS DISTINCT FROM opid::text THEN RAISE EXCEPTION 'Recovery operation changed' USING errcode='40001';END IF;
+ FOR x IN SELECT m.principal_id,gg.preset AS role
+  FROM tw_identity.memberships m JOIN tw_identity.principals p ON p.id=m.principal_id
+  JOIN tw_identity.group_grants gg ON gg.org_id=m.org_id AND gg.group_id=r.group_id AND gg.principal_id=m.principal_id
+  JOIN tw_identity.groups g ON g.org_id=gg.org_id AND g.id=gg.group_id AND g.status='active'
+  WHERE m.org_id=org AND m.status='active' AND p.state='active' AND m.principal_id<>v_owner
+  AND (after_id IS NULL OR m.principal_id>after_id)
+  AND gg.preset IN ('Owner','Manager') AND (gg.preset='Owner')=(g.owner_id=m.principal_id)
+  AND tw_identity.workflow_staff_step_allowed(org,r.group_id,r.version,r.step_id,m.principal_id) IS TRUE
+  ORDER BY m.principal_id LIMIT lim+1
+ LOOP
+  -- Reuse the exact approval authorization, including physical binding,
+  -- object identity, completion hold and group checks. Any failure denies the page.
+  PERFORM tw_identity.workflow_recovery_scope_v1(aid,v_owner,x.principal_id);
+  IF n=lim THEN more:=true;EXIT;END IF;
+  items:=items||jsonb_build_array(jsonb_build_object('principalId',x.principal_id,'role',x.role));
+  last_id:=x.principal_id;n:=n+1;
+ END LOOP;
+ RETURN jsonb_build_object('organizationId',org,'attemptId',aid,'operationId',opid,'items',items,'nextAfter',CASE WHEN more THEN last_id ELSE NULL END);
+END $page$;
+
 -- Same signed routes; exact response adds role-specific recheck affordances.
 -- Never disclose original session ID, assertion, or provider evidence.
 CREATE OR REPLACE FUNCTION tw_identity.workflow_recovery_jobs_page_v1(q jsonb)
@@ -31,7 +86,7 @@ BEGIN
   rc.expires_at AS recheck_expiry,ro.job_id IS NOT NULL AS recheck_opened,
   coalesce(o.operator_session::text=auth.jwt()->>'session_id',false) AS original_session,
   coalesce((pending.operation_id,pending.intent_digest)=(j.operation_id,j.intent_digest),false) AS exact_operation,
-  coalesce(tw_identity.data_staff_role(r.org_id,r.group_id,j.operator_id) IN ('Owner','Manager'),false) AND
+  EXISTS(SELECT 1 FROM tw_identity.group_grants gg WHERE gg.org_id=r.org_id AND gg.group_id=r.group_id AND gg.principal_id=j.operator_id AND gg.preset IN ('Owner','Manager') AND (gg.preset='Owner')=(g.owner_id=j.operator_id)) AND
    tw_identity.workflow_staff_step_allowed(r.org_id,r.group_id,r.version,r.step_id,j.operator_id) IS TRUE AS operator_access,
   EXISTS(SELECT 1 FROM tw_identity.memberships cm JOIN tw_identity.principals cp ON cp.id=cm.principal_id WHERE cm.org_id=r.org_id AND cm.principal_id=j.operator_id AND cm.status='active' AND cp.state='active') AS operator_active,
   EXISTS(SELECT 1 FROM tw_identity.memberships cm JOIN tw_identity.principals cp ON cp.id=cm.principal_id WHERE cm.org_id=r.org_id AND cm.principal_id=z.owner_id AND cm.status='active' AND cp.state='active') AS owner_active,
@@ -60,7 +115,7 @@ BEGIN
  AND NOT EXISTS(SELECT 1 FROM tw_identity.workflow_attachment_publications_v1 p WHERE p.attempt_id=a.attempt_id AND NOT EXISTS(SELECT 1 FROM tw_identity.workflow_attachment_retirements_v1 x WHERE x.reservation_id=p.reservation_id AND x.attachment_id=p.attachment_id AND x.kind='draft-detached'))
  AND ((z.owner_id=actor_id AND (j.job_id IS NULL OR j.approved_by=actor_id))
   OR (j.operator_id=actor_id AND j.approved_by=z.owner_id
-   AND coalesce(tw_identity.data_staff_role(r.org_id,r.group_id,actor_id) IN ('Owner','Manager'),false)
+   AND EXISTS(SELECT 1 FROM tw_identity.group_grants gg WHERE gg.org_id=r.org_id AND gg.group_id=r.group_id AND gg.principal_id=actor_id AND gg.preset IN ('Owner','Manager') AND (gg.preset='Owner')=(g.owner_id=actor_id))
    AND tw_identity.workflow_staff_step_allowed(r.org_id,r.group_id,r.version,r.step_id,actor_id)))
  ORDER BY a.attempt_id LIMIT lim+1
  LOOP
