@@ -37,7 +37,8 @@ export function planWorkflowWriterCompletionIngestion(rawInventory:unknown,scope
  }
  // Recheck the union to bind coverage to all canonical admissions, not just the new batch.
  const combined=review([...current.values()].map(x=>({payload:x.payload,signature:x.signature})));
- return Object.freeze({status:'review-only' as const,jobId:s.jobId,attemptId:s.attemptId,organizationId:s.organizationId,
+ return Object.freeze({status:'review-only' as const,jobId:s.jobId,attemptId:s.attemptId,organizationId:s.organizationId,transferKind:s.transferKind,
+  existingReceiptCount:existing.length,admittedOperationCount:combined.receipts.length+combined.unresolvedOperationIds.length,
   candidates:Object.freeze(candidates),replayedOperationIds:Object.freeze(replayedOperationIds),unresolvedOperationIds:combined.unresolvedOperationIds,
   physicalDrain:'unverified' as const,externalWriters:'unverified' as const});
 }
