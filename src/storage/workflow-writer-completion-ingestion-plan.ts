@@ -18,7 +18,12 @@ export function planWorkflowWriterCompletionIngestion(rawInventory:unknown,scope
  const s=Object.freeze({...scope});
  if(!Array.isArray(rawStored)||rawStored.length>4)return fail();
  const stored=Array.from(rawStored,x=>exact(x,rowKeys));
- const review=(receipts:unknown)=>reviewWorkflowWriterCompletionEvidence(rawInventory,s,admission,receipts,trust);
+ let stamp:Readonly<{revision:number;digest:string}>|undefined;
+ const review=(receipts:unknown)=>{
+  const result=reviewWorkflowWriterCompletionEvidence(rawInventory,s,admission,receipts,trust);
+  if(stamp&&(stamp.revision!==result.trustRevision||stamp.digest!==result.trustDigest))return fail();
+  stamp=Object.freeze({revision:result.trustRevision,digest:result.trustDigest});return result;
+ };
  const existing=review(stored.map(x=>({payload:x.payload,signature:x.signature}))).receipts;
  const current=new Map<string,ReturnType<typeof candidate>>();
  for(const receipt of existing){
@@ -43,7 +48,7 @@ export function planWorkflowWriterCompletionIngestion(rawInventory:unknown,scope
  const combined=review([...current.values()].map(x=>({payload:x.payload,signature:x.signature})));
  if(candidates.some(row=>!combined.receipts.find(r=>r.operationId===row.operation_id)?.eligibleForNewReceipt))return fail();
  return Object.freeze({status:'review-only' as const,jobId:s.jobId,attemptId:s.attemptId,organizationId:s.organizationId,transferKind:s.transferKind,
-  existingReceiptCount:existing.length,admittedOperationCount:combined.receipts.length+combined.unresolvedOperationIds.length,
+  trustRevision:combined.trustRevision,trustDigest:combined.trustDigest,existingReceiptCount:existing.length,admittedOperationCount:combined.receipts.length+combined.unresolvedOperationIds.length,
   candidates:Object.freeze(candidates),replayedOperationIds:Object.freeze(replayedOperationIds),unresolvedOperationIds:combined.unresolvedOperationIds,
   physicalDrain:'unverified' as const,externalWriters:'unverified' as const});
 }
