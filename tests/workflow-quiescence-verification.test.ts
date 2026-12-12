@@ -1,0 +1,84 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {generateKeyPairSync,sign} from 'node:crypto';
+import {createWorkflowQuiescenceVerifier,type WorkflowQuiescenceAuthority} from '../src/storage/workflow-attachment-quiescence.ts';
+const id=(n:number)=>'12345678-1234-4234-8234-'+String(n).padStart(12,'0');
+const actor={principalId:id(1),sessionId:id(2)};
+const signal=()=>new AbortController().signal;
+const target=()=>({jobId:id(3),attemptId:id(4),reservationId:id(5),destinationId:id(6),mode:'byos' as const,fingerprint:'a'.repeat(64),objectId:id(7),generation:'synthetic-generation',kind:'final' as const,sha256:'b'.repeat(64),expiresAt:Date.now()+60000});
+type Challenge=Parameters<WorkflowQuiescenceAuthority['requestAttestation']>[0];
+function fixture(){
+ const {publicKey,privateKey}=generateKeyPairSync('ed25519');
+ const publicKeyDer=publicKey.export({format:'der',type:'spki'});
+ function receipt(c:Challenge,changes:Record<string,unknown>={}){
+  const now=Date.now();
+  const payload=JSON.stringify({version:1,issuerId:c.issuerId,challengeId:c.challengeId,targetDigest:c.targetDigest,actorId:c.actorId,sessionId:c.sessionId,fenceId:id(8),issuedAt:now,expiresAt:now+20000,fencedThrough:c.requiredUntil,writerFenceDurable:true,priorWritesDrained:true,noExternalWriters:true,...changes});
+  return {payload,signature:sign(null,Buffer.from('talaworks-workflow-quiescence-v1\n'+payload),privateKey).toString('base64url')};
+ }
+ function authority(requestAttestation:WorkflowQuiescenceAuthority['requestAttestation'] = async c=>receipt(c)):WorkflowQuiescenceAuthority{return {issuerId:id(9),publicKeyDer,requestAttestation};}
+ return {receipt,authority};
+}
+const denied=/WORKFLOW_QUIESCENCE_UNVERIFIED/;
+test('valid fresh proofs bind one target and one fence across required checks',async()=>{
+ const f=fixture(),v=createWorkflowQuiescenceVerifier(f.authority(),actor,async()=>actor),t=target();
+ const hashes=await Promise.all([] as Promise<string>[]);
+ for(let i=0;i<4;i++)hashes.push(await v(t,signal()));
+ assert.ok(hashes.every(x=>/^[a-f0-9]{64}$/.test(x)));assert.equal(new Set(hashes).size,4);
+});
+test('all three durable exclusion and drain claims must be positive',async()=>{
+ for(const key of ['writerFenceDurable','priorWritesDrained','noExternalWriters']){
+  const f=fixture(),v=createWorkflowQuiescenceVerifier(f.authority(async c=>f.receipt(c,{[key]:false})),actor,async()=>actor);
+  await assert.rejects(v(target(),signal()),denied);
+ }
+});
+test('signed wrong issuer, challenge, target, actor and session are rejected',async()=>{
+ for(const changes of [{issuerId:id(10)},{challengeId:id(10)},{targetDigest:'c'.repeat(64)},{actorId:id(10)},{sessionId:id(10)},{extra:true}]){
+  const f=fixture(),v=createWorkflowQuiescenceVerifier(f.authority(async c=>f.receipt(c,changes)),actor,async()=>actor);
+  await assert.rejects(v(target(),signal()),denied);
+ }
+});
+test('expired proof, short fence and future-issued proof are rejected',async()=>{
+ for(const changes of [{expiresAt:Date.now()-1000},{fencedThrough:Date.now()+1000},{issuedAt:Date.now()+60000}]){
+  const f=fixture(),v=createWorkflowQuiescenceVerifier(f.authority(async c=>f.receipt(c,changes)),actor,async()=>actor);
+  await assert.rejects(v(target(),signal()),denied);
+ }
+});
+test('an untrusted signing key cannot authorize a fence',async()=>{
+ const f=fixture(),other=fixture(),v=createWorkflowQuiescenceVerifier(f.authority(async c=>other.receipt(c)),actor,async()=>actor);
+ await assert.rejects(v(target(),signal()),denied);
+});
+test('a prior valid response cannot satisfy a fresh challenge',async()=>{
+ const f=fixture();let previous:ReturnType<typeof f.receipt>|undefined;
+ const v=createWorkflowQuiescenceVerifier(f.authority(async c=>previous??(previous=f.receipt(c))),actor,async()=>actor),t=target();
+ await v(t,signal());await assert.rejects(v(t,signal()),denied);
+});
+test('changing the target or fence within one verifier is denied',async()=>{
+ const f=fixture(),t=target();let calls=0;
+ const v=createWorkflowQuiescenceVerifier(f.authority(async c=>f.receipt(c,{fenceId:++calls===1?id(8):id(10)})),actor,async()=>actor);
+ await v(t,signal());await assert.rejects(v({...t,objectId:id(10)},signal()),denied);assert.equal(calls,1);
+ await assert.rejects(v(t,signal()),denied);
+});
+test('actor changes before or after proof are denied',async()=>{
+ const f=fixture();let requests=0;
+ const a=f.authority(async c=>{requests++;return f.receipt(c);});
+ const wrong={...actor,sessionId:id(10)};
+ await assert.rejects(createWorkflowQuiescenceVerifier(a,actor,async()=>wrong)(target(),signal()),denied);assert.equal(requests,0);
+ let checks=0;
+ await assert.rejects(createWorkflowQuiescenceVerifier(a,actor,async()=>++checks===1?actor:wrong)(target(),signal()),denied);assert.equal(requests,1);
+});
+test('abort and expired removal target deny before authority requests',async()=>{
+ const f=fixture();let calls=0;const a=f.authority(async c=>{calls++;return f.receipt(c);});
+ const c=new AbortController();c.abort();
+ await assert.rejects(createWorkflowQuiescenceVerifier(a,actor,async()=>actor)(target(),c.signal),denied);
+ await assert.rejects(createWorkflowQuiescenceVerifier(a,actor,async()=>actor)({...target(),expiresAt:Date.now()-1},signal()),denied);assert.equal(calls,0);
+});
+test('concurrent and excessive proof requests do not increase authority allowance',async()=>{
+ const f=fixture(),t=target();let calls=0;
+ const v=createWorkflowQuiescenceVerifier(f.authority(async c=>{calls++;return f.receipt(c);}),actor,async()=>actor);
+ const first=v(t,signal());await assert.rejects(v(t,signal()),denied);await first;
+ for(let i=1;i<5;i++)await v(t,signal());await assert.rejects(v(t,signal()),denied);assert.equal(calls,5);
+});
+test('unavailable authority does not manufacture positive evidence',async()=>{
+ const f=fixture(),v=createWorkflowQuiescenceVerifier(f.authority(async()=>{throw Error('fixture authority unavailable');}),actor,async()=>actor);
+ await assert.rejects(v(target(),signal()),/fixture authority unavailable/);
+});
