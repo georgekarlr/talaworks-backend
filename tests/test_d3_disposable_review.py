@@ -97,7 +97,7 @@ class LocalRunnerTest(unittest.TestCase):
                 review.run_disposable([], b'SELECT 1;', Path('/unused'))
             run.assert_not_called()
 
-    def exercise_runner(self, fail_sql=False):
+    def exercise_runner(self, fail_sql=False, external=False):
         with tempfile.TemporaryDirectory() as temp:
             base = Path(temp)
             bin_dir, work = base / 'bin', base / 'scratch'
@@ -120,7 +120,7 @@ class LocalRunnerTest(unittest.TestCase):
                 if name == 'psql' and '-f' in argv and fail_sql:
                     raise subprocess.CalledProcessError(1, argv)
                 return subprocess.CompletedProcess(argv, 0)
-            with patch.object(review.os, 'geteuid', return_value=1000), patch.object(review.socket, 'if_nameindex', return_value=[(1, 'lo')]), patch.object(review.tempfile, 'mkdtemp', return_value=str(work)), patch.object(review.subprocess, 'run', side_effect=command), patch.dict(os.environ, {'PGHOST': 'untrusted.example', 'PGPASSWORD': 'fixture-not-a-secret'}):
+            with patch.dict(review.EXTERNAL_TRANSACTIONS, {'fixture.sql': review.blob_sha(b'SELECT 1;')} if external else {}), patch.object(review.os, 'geteuid', return_value=1000), patch.object(review.socket, 'if_nameindex', return_value=[(1, 'lo')]), patch.object(review.tempfile, 'mkdtemp', return_value=str(work)), patch.object(review.subprocess, 'run', side_effect=command), patch.dict(os.environ, {'PGHOST': 'untrusted.example', 'PGPASSWORD': 'fixture-not-a-secret'}):
                 if fail_sql:
                     with self.assertRaises(subprocess.CalledProcessError):
                         review.run_disposable([('fixture.sql', b'SELECT 1;')], b'SELECT 2;', bin_dir)
@@ -138,9 +138,15 @@ class LocalRunnerTest(unittest.TestCase):
                     self.assertIn('-X', argv)
             executed = [argv for argv, _ in calls if '-f' in argv]
             self.assertEqual(len(executed), 1 if fail_sql else 2)
+            self.assertEqual('--single-transaction' in executed[0], external)
+            if not fail_sql:
+                self.assertNotIn('--single-transaction', executed[1])
 
     def test_mocked_local_command_boundary_and_cleanup(self):
         self.exercise_runner()
+
+    def test_mocked_external_file_wrapped_without_wrapping_probe(self):
+        self.exercise_runner(external=True)
 
     def test_mocked_sql_failure_stops_cluster(self):
         self.exercise_runner(fail_sql=True)
