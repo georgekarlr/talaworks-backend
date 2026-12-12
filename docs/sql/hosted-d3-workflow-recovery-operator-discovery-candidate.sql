@@ -7,11 +7,11 @@ DO $guard$ BEGIN
 END $guard$;
 CREATE FUNCTION tw_identity.workflow_recovery_operators_page_v1(q jsonb)
 RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $page$
-DECLARE owner_id uuid:=tw_identity.actor();org uuid;aid uuid;opid uuid;after_id uuid;lim integer;
+DECLARE v_owner uuid:=tw_identity.actor();org uuid;aid uuid;opid uuid;after_id uuid;lim integer;
  a tw_identity.workflow_attachment_attempts_v1%rowtype;r tw_identity.workflow_attachment_reservations%rowtype;
  pending jsonb;x record;items jsonb:='[]';n integer:=0;last_id uuid;more boolean:=false;
 BEGIN
- IF owner_id IS NULL OR owner_id IS DISTINCT FROM auth.uid()
+ IF v_owner IS NULL OR v_owner IS DISTINCT FROM auth.uid()
  OR tw_attachment_http_private.user_storage_context_ok() IS DISTINCT FROM true
  OR NOT EXISTS(SELECT 1 FROM tw_identity.data_intake_gate WHERE singleton AND workflow_owner_serving_enabled AND workflow_attachment_recovery_enabled)
  OR NOT coalesce(tw_identity.workflow_exact_keys(q,ARRAY['after','attemptId','limit','operationId','organizationId']),false)
@@ -26,7 +26,7 @@ BEGIN
  PERFORM tw_identity.storage_lock_budget_v2();
  PERFORM 1 FROM tw_identity.organizations z JOIN tw_identity.memberships m ON m.org_id=z.id AND m.principal_id=z.owner_id
  JOIN tw_identity.principals p ON p.id=z.owner_id
- WHERE z.id=org AND z.status='active' AND z.owner_id=owner_id AND m.status='active' AND p.state='active'
+ WHERE z.id=org AND z.status='active' AND z.owner_id=v_owner AND m.status='active' AND p.state='active'
  FOR SHARE OF z,m,p;
  IF NOT FOUND THEN RAISE EXCEPTION 'Recovery operator discovery denied' USING errcode='42501';END IF;
  SELECT * INTO STRICT a FROM tw_identity.workflow_attachment_attempts_v1 WHERE attempt_id=aid AND org_id=org FOR UPDATE;
@@ -40,7 +40,7 @@ BEGIN
  IF pending->>'operationId' IS DISTINCT FROM opid::text THEN RAISE EXCEPTION 'Recovery operation changed' USING errcode='40001';END IF;
  FOR x IN SELECT m.principal_id,tw_identity.data_staff_role(org,r.group_id,m.principal_id) AS role
   FROM tw_identity.memberships m JOIN tw_identity.principals p ON p.id=m.principal_id
-  WHERE m.org_id=org AND m.status='active' AND p.state='active' AND m.principal_id<>owner_id
+  WHERE m.org_id=org AND m.status='active' AND p.state='active' AND m.principal_id<>v_owner
   AND (after_id IS NULL OR m.principal_id>after_id)
   AND coalesce(tw_identity.data_staff_role(org,r.group_id,m.principal_id) IN ('Owner','Manager'),false)
   AND tw_identity.workflow_staff_step_allowed(org,r.group_id,r.version,r.step_id,m.principal_id) IS TRUE
@@ -48,7 +48,7 @@ BEGIN
  LOOP
   -- Reuse the exact approval authorization, including physical binding,
   -- object identity, completion hold and group checks. Any failure denies the page.
-  PERFORM tw_identity.workflow_recovery_scope_v1(aid,owner_id,x.principal_id);
+  PERFORM tw_identity.workflow_recovery_scope_v1(aid,v_owner,x.principal_id);
   IF n=lim THEN more:=true;EXIT;END IF;
   items:=items||jsonb_build_array(jsonb_build_object('principalId',x.principal_id,'role',x.role));
   last_id:=x.principal_id;n:=n+1;
