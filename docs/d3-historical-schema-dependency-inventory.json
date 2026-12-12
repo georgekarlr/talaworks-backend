@@ -1,0 +1,96 @@
+{
+  "format": "d3-dependency-inventory-v1",
+  "executable": false,
+  "complete": false,
+  "sourceRunnerBlob": "dc4cd41584dffebdc5b45d9b56af63906e246bdd",
+  "groups": [
+    {
+      "id": "legacy-schema-prefix",
+      "status": "existing relative order; no regression scripts",
+      "entries": [
+        {
+          "path": "tests/sql/auth-fixture.sql",
+          "blobSha": "d30bef8ed673ae97e0d8d9fff816e4877e356859",
+          "transaction": "external"
+        },
+        {
+          "path": "docs/sql/c2-identity.sql",
+          "blobSha": "2176833db8380e603aadab538d4a7ab0a05dea29",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/c2-fk-indexes.sql",
+          "blobSha": "f1d07d937d9c2cd8cc03aa4847477230e360b16f",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/c3-group-directory-candidate.sql",
+          "blobSha": "32a37feb2596a33b4c8b8096113a034c3ee93334",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/c3-group-intake-candidate.sql",
+          "blobSha": "59364da3c75e0c4d2cc978159bfdd428af88a1a5",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/d1-data-intake-candidate.sql",
+          "blobSha": "9684f55d45a2440f54b3f0b79c29be3aedde46a0",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/d1-data-processing-candidate.sql",
+          "blobSha": "042558949a857b240d90664f1facafc39c47d1e2",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/d2-attachment-planning-candidate.sql",
+          "blobSha": "9ffc811a0ce6d0dee47775adda64d34575594832",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/d2-attachment-publication-candidate.sql",
+          "blobSha": "d298b8db8c43aa6f896f852e54553803d78b10cf",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/d2-attachment-transfer-candidate.sql",
+          "blobSha": "024e57569e6a7afb015bcff5df7df838a0e2162a",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/d2-attachment-service-candidate.sql",
+          "blobSha": "9bbeb204e015d1c5d0744cf10453208b0962f80a",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/d2-attachment-cleanup-candidate.sql",
+          "blobSha": "30b7e201a9f7f23573f1fa0bb9046a8ca13ffcd0",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/d2-file-lifecycle-candidate.sql",
+          "blobSha": "abe734102c9200c29579efecdcd401b572836ea8",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/d2-cleanup-worker-candidate.sql",
+          "blobSha": "876c30752623cb240264b0cd15e095acf3ee5020",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/d2-attachment-download-candidate.sql",
+          "blobSha": "abdfa723196f31cd2b30f5208fc6cd5663a590df",
+          "transaction": "self-managed"
+        }
+      ]
+    }
+  ],
+  "blockers": [
+    "Supabase-compatible closed role/schema/bootstrap and pgcrypto extension ownership",
+    "Exact closed machine-registry foundation and historical role grants for 13D10G–L",
+    "Reviewed empty-registry to one-disabled-transfer-row transition before 13D16A",
+    "Actual 55-table D3 quota baseline and preceding role/ACL compatibility",
+    "Full historical ordering, ownership, function and lock dependencies not proven"
+  ]
+}
