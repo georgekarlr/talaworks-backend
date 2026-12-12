@@ -82,6 +82,91 @@
           "path": "docs/sql/d2-attachment-download-candidate.sql",
           "blobSha": "abdfa723196f31cd2b30f5208fc6cd5663a590df",
           "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/d2-runtime-preflight-candidate.sql",
+          "blobSha": "eb4fad4c82b9f0dc634bad69af5f3d260b1a1d5f",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/d2-file-service-candidate.sql",
+          "blobSha": "b92f54e753edb876d1981c0182dc3aaf685b7912",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/d2-byos-binding-candidate.sql",
+          "blobSha": "0ae0a7a39ec00266350534f1665f0a35db48aff1",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/d2-mixed-runtime-candidate.sql",
+          "blobSha": "27b18148c808dca0151f3047dbe46cfcafec63a5",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/d2-bound-byos-cleanup-candidate.sql",
+          "blobSha": "7cf258465e0c77b29ae829a24cc6a421a407f68c",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/d2-managed-binding-candidate.sql",
+          "blobSha": "e2b5e7802742153b1e289db09e5c6013f907a02d",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/d2-approval-output-foundation-candidate.sql",
+          "blobSha": "7686cfa3ae9de83e588c25c0e71e87e12d95f999",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/d2-output-staging-candidate.sql",
+          "blobSha": "caf8cd3f26f00180b720953e02d3a39d9d4f18a5",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/d2-output-release-candidate.sql",
+          "blobSha": "9240f4c4b05a85f7de5a989b088236b6aa0f446d",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/d2-output-visibility-candidate.sql",
+          "blobSha": "9d56de5a48bd3f195ffd84403ed64690c126794a",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/d2-output-command-candidate.sql",
+          "blobSha": "f81f1224d311c93718702c32156fa9573976e4b0",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/d2-submitted-attachment-page-candidate.sql",
+          "blobSha": "96beb491d285ff912be254d11ad49d0cff27a301",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/d2-submitted-attachment-page-api-candidate.sql",
+          "blobSha": "367d631b3abfd78e0490a96593cd2460ed2aefcc",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/d2-released-output-page-candidate.sql",
+          "blobSha": "b1003611e9f1572e421f13cddd0db5ac088e5ba9",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/d2-released-output-page-service-candidate.sql",
+          "blobSha": "2f13da49714869425bd3dd6908254949b4a98e13",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/d2-staff-output-readiness-candidate.sql",
+          "blobSha": "ea3b1dcdd0f30697a6b25fa0514d1d87b2f21e5c",
+          "transaction": "self-managed"
+        },
+        {
+          "path": "docs/sql/d2-staff-output-page-candidate.sql",
+          "blobSha": "9408486d05553e27561e22f691e0be4053b63f22",
+          "transaction": "self-managed"
         }
       ]
     }
