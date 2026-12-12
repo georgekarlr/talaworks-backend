@@ -1,0 +1,150 @@
+"""Checkpoint control-flow tests with a synthetic runner; no database is started."""
+from contextlib import contextmanager
+import hashlib
+import importlib.util
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+SPEC = importlib.util.spec_from_file_location('checkpoint', Path(__file__).resolve().parents[1] / 'scripts/review-d3-managed-foundation.py')
+checkpoint = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(checkpoint)
+
+
+class FixtureRunner:
+    MAX_TOTAL = 32 * 1024 * 1024
+    ROLE_BOOTSTRAP = b'bootstrap fixture'
+
+    def __init__(self):
+        self.started = False
+        self.closed = False
+        self.calls = []
+        self.fail_at = None
+
+    @staticmethod
+    def require(ok, message):
+        if not ok:
+            raise ValueError(message)
+
+    @staticmethod
+    def blob_sha(body):
+        return hashlib.sha1(f'blob {len(body)}\0'.encode() + body).hexdigest()
+
+    @staticmethod
+    def unique_object(pairs):
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise ValueError('Duplicate key')
+        return result
+
+    @staticmethod
+    def read_sql(root, name):
+        return (root / name).read_bytes()
+
+    @staticmethod
+    def transaction_args(name, body):
+        return ['--single-transaction'] if name in ('tests/sql/auth-fixture.sql', checkpoint.FOUNDATION) else []
+
+    @contextmanager
+    def disposable_cluster(self, pg_bin, *, managed_role_probe=False):
+        if not managed_role_probe:
+            raise AssertionError('Managed cluster required')
+        self.started = True
+
+        def execute(name, body, transaction=(), *, role=None):
+            self.calls.append((name, body, tuple(transaction), role))
+            if len(self.calls) == self.fail_at:
+                raise subprocess.CalledProcessError(1, ['fixture'])
+
+        try:
+            yield execute
+        finally:
+            self.closed = True
+
+
+class ManagedFoundationTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.runner = FixtureRunner()
+        names = ['tests/sql/auth-fixture.sql', checkpoint.PLATFORM, 'docs/sql/c2-identity.sql',
+                 *[f'docs/sql/fixture-{i}.sql' for i in range(59)], checkpoint.FOUNDATION, checkpoint.ROLE_PROBE]
+        self.steps = []
+        for i, name in enumerate(names):
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            body = f'-- synthetic {i}\nSELECT 1;\n'.encode()
+            path.write_bytes(body)
+            self.steps.append({'path': name, 'blobSha': self.runner.blob_sha(body),
+                               'role': 'supabase_admin' if i < 2 else 'postgres',
+                               'transaction': 'external' if self.runner.transaction_args(name, body) else 'self-managed'})
+
+    def pin_plan(self):
+        raw = json.dumps({'format': 'd3-managed-foundation-checkpoint-v1', 'scope': 'disposable-only-prefix-through-13d10a', 'steps': self.steps}).encode()
+        (self.root / checkpoint.CHECKPOINT).write_bytes(raw)
+        return patch.object(checkpoint, 'CHECKPOINT_SHA', self.runner.blob_sha(raw))
+
+    def test_fixed_staging_snapshots_bytes_and_role_boundaries(self):
+        with self.pin_plan():
+            staged = checkpoint.prepare_checkpoint(self.runner, self.root)
+        (self.root / self.steps[0]['path']).write_bytes(b'changed')
+        self.assertEqual(len(staged), 64)
+        self.assertEqual(staged[0][1], b'-- synthetic 0\nSELECT 1;\n')
+        self.assertEqual([s[3] for s in staged[:3]], ['supabase_admin', 'supabase_admin', 'postgres'])
+        self.assertEqual(staged[-2][2], ('--single-transaction',))
+        self.assertEqual(staged[-1][2], ())
+
+    def test_changed_plan_fails_before_cluster(self):
+        with self.pin_plan():
+            path = self.root / checkpoint.CHECKPOINT
+            path.write_bytes(path.read_bytes() + b' ')
+            with self.assertRaisesRegex(ValueError, 'source pin mismatch'):
+                checkpoint.run_checkpoint(self.runner, Path('/pg'), self.root)
+        self.assertFalse(self.runner.started)
+
+    def test_changed_sql_fails_before_cluster(self):
+        with self.pin_plan():
+            (self.root / self.steps[30]['path']).write_bytes(b'changed')
+            with self.assertRaisesRegex(ValueError, 'SQL pin mismatch'):
+                checkpoint.run_checkpoint(self.runner, Path('/pg'), self.root)
+        self.assertFalse(self.runner.started)
+
+    def test_role_escalation_rejected_even_with_new_plan_pin(self):
+        self.steps[3]['role'] = 'supabase_admin'
+        with self.pin_plan(), self.assertRaisesRegex(ValueError, 'checkpoint role'):
+            checkpoint.prepare_checkpoint(self.runner, self.root)
+
+    def test_transaction_mismatch_rejected(self):
+        self.steps[-2]['transaction'] = 'self-managed'
+        with self.pin_plan(), self.assertRaisesRegex(ValueError, 'transaction boundary'):
+            checkpoint.prepare_checkpoint(self.runner, self.root)
+
+    def test_unexpected_endpoint_rejected(self):
+        self.steps[-2], self.steps[-1] = self.steps[-1], self.steps[-2]
+        with self.pin_plan(), self.assertRaisesRegex(ValueError, 'checkpoint endpoints'):
+            checkpoint.prepare_checkpoint(self.runner, self.root)
+
+    def test_execute_uses_bootstrap_only_for_first_two_steps(self):
+        with self.pin_plan():
+            checkpoint.run_checkpoint(self.runner, Path('/pg'), self.root)
+        self.assertTrue(self.runner.closed)
+        self.assertEqual(len(self.runner.calls), 65)
+        self.assertEqual(self.runner.calls[0][1], self.runner.ROLE_BOOTSTRAP)
+        self.assertEqual([c[3] for c in self.runner.calls[:4]], [None, None, None, 'postgres'])
+        self.assertTrue(all(c[3] == 'postgres' for c in self.runner.calls[3:]))
+        self.assertTrue(self.runner.calls[-1][0].endswith(checkpoint.ROLE_PROBE))
+
+    def test_sql_failure_stops_at_first_failure(self):
+        self.runner.fail_at = 5
+        with self.pin_plan(), self.assertRaises(subprocess.CalledProcessError):
+            checkpoint.run_checkpoint(self.runner, Path('/pg'), self.root)
+        self.assertTrue(self.runner.closed)
+        self.assertEqual(len(self.runner.calls), 5)
+
+
+if __name__ == '__main__':
+    unittest.main()
