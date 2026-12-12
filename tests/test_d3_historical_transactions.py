@@ -50,8 +50,27 @@ class HistoricalTransactionsTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Invalid manifest'):
             review.verify_manifest(Path('/unused'), raw)
 
+    def test_recovered_foundation_pins_reject_replacement_bytes(self):
+        expected = {
+            'docs/sql/hosted-machine-foundation-13d10a.sql': '9932ef5b2338eae21e94fe3336aec488f032bd5e',
+            'docs/sql/hosted-machine-guard-hook-13d10b.sql': '9901b196e19ee8575bdaf3a7a37df28394c6e366',
+            'docs/sql/hosted-machine-issuer-13d10c.sql': 'ef7faa6e46da09bd344a13d37393c54698cb7edd',
+            'docs/sql/hosted-machine-session-boundary-13d10d.sql': 'defe802387271b4af523e2a6fb8da838c3f36a47',
+            'docs/sql/hosted-machine-operation-bindings-13d10e.sql': '9a4327a27e03cd3143d1418b25f94e128e3e40b7',
+            'docs/sql/hosted-machine-domain-rpcs-13d10f.sql': '6d179825aec7ea80581e948772a2473e046e9c45',
+            'docs/sql/hosted-machine-subject-isolation-13d11a.sql': '5c2ac5d7e02caee3cb39d6ccf043a61b205d78d0',
+        }
+        self.assertEqual({p: review.EXTERNAL_TRANSACTIONS[p] for p in expected}, expected)
+        for path in expected:
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, 'pin mismatch'):
+                review.transaction_args(path, b'SELECT 1;')
+
+    def test_alternative_consolidated_ledger_refused(self):
+        with self.assertRaisesRegex(ValueError, 'alternative to the sequential ledger'):
+            review.transaction_args(review.INCOMPATIBLE_CONSOLIDATED_LEDGER, b'SELECT 1;')
+
     def test_known_external_wrapping_inventory(self):
-        self.assertEqual(len(review.EXTERNAL_TRANSACTIONS), 15)
+        self.assertEqual(len(review.EXTERNAL_TRANSACTIONS), 22)
         self.assertTrue(all(len(v) == 40 for v in review.EXTERNAL_TRANSACTIONS.values()))
         self.assertFalse(set(review.EXTERNAL_TRANSACTIONS) & {p for p, _ in review.TAIL})
 
