@@ -43,4 +43,8 @@ docker run --rm --network none --user postgres --read-only \
     python3 -B scripts/review-d3-managed-foundation.py --check --ledger
     echo "=== Actual PostgreSQL 17 managed ledger through 13D10L ==="
     python3 -B scripts/review-d3-managed-foundation.py --run --ledger --pg-bin /usr/lib/postgresql/17/bin
+    echo "=== Fixed commercial foundation source preflight ==="
+    python3 -B scripts/review-standard-billing-foundation.py --check
+    echo "=== Actual PostgreSQL 17 private billing review and synthetic rollback ==="
+    python3 -B scripts/review-standard-billing-foundation.py --run --pg-bin /usr/lib/postgresql/17/bin
   '
