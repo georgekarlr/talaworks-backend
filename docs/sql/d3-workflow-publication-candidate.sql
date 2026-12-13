@@ -22,10 +22,31 @@ alter table tw_identity.workflow_route_acceptances enable row level security;
 revoke all on tw_identity.workflow_route_acceptances from public,anon,authenticated,tw_attachment_service,tw_attachment_cleanup;
 create trigger workflow_route_acceptance_immutable before update or delete on tw_identity.workflow_route_acceptances for each row execute function tw_identity.workflow_immutable_record();
 
+-- The expected field list is a set; callers may declare it in semantic
+-- rather than alphabetical order. Reject null/duplicate expected keys,
+-- missing or extra input fields, and non-object inputs.
 create function tw_identity.workflow_exact_keys(p jsonb,k text[]) returns boolean
-language sql immutable set search_path='' as $$
- select case when jsonb_typeof(p)='object' then coalesce((select array_agg(x order by x) from jsonb_object_keys(p) x),'{}'::text[])=k else false end
-$$;
+language sql immutable set search_path='' as $
+ select case when jsonb_typeof(p)='object' and k is not null and coalesce(array_ndims(k),1)=1 then
+  coalesce((select array_agg(x order by x) from jsonb_object_keys(p) x),'{}'::text[])
+  =coalesce((select array_agg(x order by x) from unnest(k) x),'{}'::text[])
+ else false end
+$;
+-- Candidate-application assertion, not a live test or gate change.
+do $exact_keys_check$
+begin
+ if tw_identity.workflow_exact_keys('{"after":null,"limit":10,"organizationId":"scope"}'::jsonb,ARRAY['organizationId','after','limit']) is distinct from true
+ or tw_identity.workflow_exact_keys('{"attemptId":"a","operationId":"b","operatorId":"c","confirm":true}'::jsonb,ARRAY['attemptId','operationId','operatorId','confirm']) is distinct from true
+ or tw_identity.workflow_exact_keys('{}'::jsonb,'{}'::text[]) is distinct from true
+ or tw_identity.workflow_exact_keys('{"a":1}'::jsonb,ARRAY['a','b']) is distinct from false
+ or tw_identity.workflow_exact_keys('{"a":1,"extra":2}'::jsonb,ARRAY['a']) is distinct from false
+ or tw_identity.workflow_exact_keys('{"a":1}'::jsonb,ARRAY['a','a']) is distinct from false
+ or tw_identity.workflow_exact_keys('{"a":1}'::jsonb,ARRAY['a',NULL::text]) is distinct from false
+ or tw_identity.workflow_exact_keys('{}'::jsonb,NULL::text[]) is distinct from false
+ or tw_identity.workflow_exact_keys('[]'::jsonb,'{}'::text[]) is distinct from false
+ or tw_identity.workflow_exact_keys(NULL::jsonb,'{}'::text[]) is distinct from false
+ then raise exception 'Workflow exact-key contract self-check failed';end if;
+end $exact_keys_check$;
 create function tw_identity.workflow_uuid(p jsonb) returns boolean language sql immutable set search_path='' as $$
  select coalesce(jsonb_typeof(p)='string' and (p#>>'{}') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$',false)
 $$;
