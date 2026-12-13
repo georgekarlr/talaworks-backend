@@ -108,6 +108,11 @@ export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch, 
         if(parsed.search) throw new ApiError(400,'INVALID_REQUEST');
         return json(res,200,STANDARD_PRICING_CATALOG);
       }
+      // Reserved review route remains closed: no auth, SQL, or billing dispatch.
+      if(path==='/api/v1/billing/review') {
+        if(!req.complete)res.setHeader('connection','close');
+        throw new ApiError(503,'SERVICE_UNAVAILABLE');
+      }
       if(!gateway) throw new ApiError(503,'SERVICE_UNAVAILABLE');
       if(path==='/api/v1/auth/options' && method==='GET') return json(res,200,{registrationAvailable:Boolean(credentials && config?.registrationEnabled),...(credentials&&config?.recoveryEnabled===true?{recoveryAvailable:true}:{})});
       if(path==='/api/v1/auth/refresh') {

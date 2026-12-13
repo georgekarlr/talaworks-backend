@@ -1,0 +1,18 @@
+# Billing review service and payer revocation continuation
+2026-12-13. Review only. Previous backend [CI 49084253104](https://github.com/georgekarlr/talaworks-backend/actions/runs/49084253104) passed 501 Node tests per runtime, 79 Python tests, 80 SQL steps and observed overlapping quote and invoice lock contention. [Frontend CI 49082962379](https://github.com/georgekarlr/talaworks/actions/runs/49082962379) passed 159 tests. No production authorization.
+## Goals and specific changes
+Before: same-request races and committed staff changes verified, no overlapping payer revocation proof; command/receipt contract only. After: separate 81-source native review adds payer row lock correction and revocation-first overlap regression; isolated service port validates command and verified session binding, projects strict nonpayable quote details; reserved HTTP path always unavailable. No deployed adapter, role grants, credential binding to real SQL, or provider. 
+Serializable snapshots do not refresh just because an organization row lock was acquired. The new candidate locks actual payer membership and principal rows in addition to existing organization/account locks; a concurrent update of payer membership should produce a serialization failure or denial instead of allowing stale authorization. Separate revocation fixture observes holder with uncommitted membership update, actual confirmation wait, commits revocation, then demands SQLSTATE 40001 or 42501, fresh retry denial and unchanged invoice count. Does not prove concurrent Auth session deletion, staff changes, reverse ordering or other lifecycle races. Preserve original 80 mode and exact pins. 
+```mermaid
+flowchart TD
+ C[Strict command] --> A[Trusted verified actor callback]
+ A --> T[Serializable transaction port - synthetic only]
+ T --> P[Exact projected quote details or draft receipt]
+ P -. Future enabled transport .-> U[Frontend review workspace]
+ H[Reserved HTTP path] --> D[503 - no dispatch]
+```
+## Implementation steps
+1. Keep 79 SQL prefix and original synthetic setup pin; optional new 81-step run inserts exact-pinned membership-lock candidate before setup. Native race uses already verified private socket only. Two new Python tests for fixed sources and drift, expected 81 Python tests. Original baseline reruns independently.
+2. Review service accepts strict command, uses separately verified server identity callback (not request fields), abort checks, no automatic retry, invokes only injected committed transaction port. Contract requires revalidation inside transaction; no real adapter or external auth/SQL call is implemented. Ambiguous commit remains ambiguous; no success inferred. Strict quote projection for current standard list version rechecks money and expiry, rejects extra fields/private identities, non-payable receipt. Quote amounts are validated against reviewed code-backed catalog; future versions require explicit compatibility review. No real invoice or entitlement.
+3. Register exact reserved HTTP path with permanent 503 before gateway, no dispatch or credential handling. Not usable; no Worker activation. Five new Node tests for projection, binding, cancellation, rejection, and closed route; expected 506 tests/runtime. Native and Node verification pending.
+4. Frontend validates the same quote projection and uses existing Settings slate UI for unavailable state and review detail presentation; no live command transport or confirmation mutation. Update manual only for newly visible unavailable status. Real trusted credential/session transport, actual least-privilege transaction adapter, payer-grant lifecycle, authorized account discovery and end-to-end calls pending. D3 operational tests independently pending.
