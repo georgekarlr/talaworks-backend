@@ -114,6 +114,7 @@ export function createWorkflowStorageServingComposition(config:Config,admission:
    if(route.kind==='download'){
     if(result.headers.get('content-type')!=='application/octet-stream'||result.headers.get('content-disposition')!=='attachment'){void result.body?.cancel().catch(()=>{});return fail();}
     headers.set('content-type','application/octet-stream');headers.set('content-disposition','attachment');
+    if(origin===frontendOrigin)headers.set('access-control-expose-headers','content-disposition, content-encoding');
     headers.set('cache-control','private, no-store');headers.set('content-security-policy',"default-src 'none'; sandbox");
    }else{
     if(result.headers.get('content-type')?.split(';')[0].trim()!=='application/json'){void result.body?.cancel().catch(()=>{});return fail();}
