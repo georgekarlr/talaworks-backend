@@ -19,17 +19,18 @@ export function parseRecoveryRenewInput(raw:unknown){
 export function parseRecoveryContinuationCommand(op:ContinuationOperation,raw:unknown){
  return op==='recoveryJobs'?parseRecoveryPageInput(raw):parseRecoveryRenewInput(raw);
 }
-const states=['removed','removal-unconfirmed-held','removal-evidence-held','removal-expired-held','removal-approved-held','observed-held','inspection-unconfirmed-held','awaiting-approval-held','inspection-expired-held','approved-held'];
+const states=['removed','removal-unconfirmed-held','removal-evidence-held','removal-expired-held','removal-approved-held','observed-held','inspection-unconfirmed-held','awaiting-approval-held','inspection-expired-held','approved-held','recheck-approved-held','recheck-expired-held','recheck-unconfirmed-held'];
 export function parseRecoveryJobsPage(raw:unknown,q:ReturnType<typeof parseRecoveryPageInput>){
  const p=exact(raw,'items,nextAfter,organizationId');
  if(p.organizationId!==q.organizationId||!Array.isArray(p.items)||p.items.length>q.limit)return fail();
  let last=q.after;
  const items=Object.freeze(p.items.map(raw=>{
-  const x=exact(raw,'action,attemptId,bytes,canRenew,fieldId,groupId,jobId,operationId,status,submissionId');
+  const x=exact(raw,'action,attemptId,bytes,canApproveRecheck,canRecheck,canRenew,fieldId,groupId,jobId,operationId,status,submissionId');
   if(!storageId(x.attemptId)||last!==null&&x.attemptId<=last||!storageId(x.operationId)||!storageId(x.groupId)||!storageId(x.submissionId)||!storageId(x.fieldId)||
    !(x.jobId===null||storageId(x.jobId))||typeof x.bytes!=='number'||!Number.isSafeInteger(x.bytes)||x.bytes<1||x.bytes>10485760||
    typeof x.action!=='string'||!['put','start','part','finish'].includes(x.action)||typeof x.status!=='string'||!states.includes(x.status)||
-   (x.jobId===null)!==(x.status==='awaiting-approval-held')||typeof x.canRenew!=='boolean'||x.canRenew&&!['inspection-expired-held','removal-expired-held'].includes(x.status))return fail();
+   (x.jobId===null)!==(x.status==='awaiting-approval-held')||typeof x.canApproveRecheck!=='boolean'||typeof x.canRecheck!=='boolean'||
+   x.canApproveRecheck&&x.status!=='inspection-unconfirmed-held'||x.canRecheck&&x.status!=='recheck-approved-held'||x.canApproveRecheck&&x.canRecheck||typeof x.canRenew!=='boolean'||x.canRenew&&!['inspection-expired-held','removal-expired-held'].includes(x.status))return fail();
   last=x.attemptId;return Object.freeze({...x});
  }));
  if(p.nextAfter!==null&&(!storageId(p.nextAfter)||p.nextAfter!==last||items.length!==q.limit))return fail();

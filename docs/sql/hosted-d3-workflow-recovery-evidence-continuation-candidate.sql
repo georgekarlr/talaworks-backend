@@ -52,7 +52,7 @@ CREATE FUNCTION tw_identity.workflow_recovery_recheck_approve_v1(q jsonb)
 RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $f$
 DECLARE j tw_identity.workflow_recovery_jobs_v1%rowtype;deadline timestamptz;op jsonb;
 BEGIN
- IF NOT coalesce(tw_identity.workflow_exact_keys(q,ARRAY['jobId','confirm']),false) OR q->'confirm' IS DISTINCT FROM 'true'::jsonb THEN RAISE EXCEPTION 'Confirmation required';END IF;
+ IF NOT coalesce(tw_identity.workflow_exact_keys(q,ARRAY['confirm','jobId']),false) OR q->'confirm' IS DISTINCT FROM 'true'::jsonb THEN RAISE EXCEPTION 'Confirmation required';END IF;
  PERFORM tw_identity.storage_lock_budget_v2();
  SELECT * INTO STRICT j FROM tw_identity.workflow_recovery_jobs_v1 WHERE job_id=(q->>'jobId')::uuid FOR UPDATE;
  PERFORM tw_identity.workflow_recovery_scope_v1(j.attempt_id,j.approved_by,j.operator_id);
@@ -94,7 +94,7 @@ RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $observe
 DECLARE j tw_identity.workflow_recovery_jobs_v1%rowtype;o tw_identity.workflow_recovery_opens_v1%rowtype;
  r tw_identity.workflow_attachment_reservations%rowtype;op jsonb;provider text;
 BEGIN
- IF NOT coalesce(tw_identity.workflow_exact_keys(q,ARRAY['jobId','assertionId','operationId','intentDigest','providerId','evidenceDigest']),false)
+ IF NOT coalesce(tw_identity.workflow_exact_keys(q,ARRAY['assertionId','evidenceDigest','intentDigest','jobId','operationId','providerId']),false)
  THEN RAISE EXCEPTION 'Invalid recovery evidence';END IF;
  PERFORM tw_identity.storage_lock_budget_v2();
  SELECT * INTO STRICT j FROM tw_identity.workflow_recovery_jobs_v1 WHERE job_id=(q->>'jobId')::uuid FOR UPDATE;
@@ -169,7 +169,7 @@ CREATE FUNCTION tw_identity.workflow_removal_settle_evidence_v1(q jsonb)
 RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $f$
 DECLARE e tw_identity.workflow_removal_evidence_v1%rowtype;j tw_identity.workflow_recovery_jobs_v1%rowtype;
 BEGIN
- IF NOT coalesce(tw_identity.workflow_exact_keys(q,ARRAY['jobId','confirm']),false) OR q->'confirm' IS DISTINCT FROM 'true'::jsonb THEN RAISE EXCEPTION 'Confirmation required';END IF;
+ IF NOT coalesce(tw_identity.workflow_exact_keys(q,ARRAY['confirm','jobId']),false) OR q->'confirm' IS DISTINCT FROM 'true'::jsonb THEN RAISE EXCEPTION 'Confirmation required';END IF;
  PERFORM tw_identity.storage_lock_budget_v2();
  SELECT * INTO STRICT j FROM tw_identity.workflow_recovery_jobs_v1 WHERE job_id=(q->>'jobId')::uuid FOR UPDATE;
  PERFORM tw_identity.workflow_recovery_scope_v1(j.attempt_id,j.approved_by,j.operator_id);
