@@ -190,3 +190,22 @@ class BillingConcurrencyReviewTests(unittest.TestCase):
         with patch.object(self.review,'MAX_TOTAL',sum(len(x[1]) for x in prefix)):
             with self.assertRaisesRegex(ValueError,'Identity eligibility byte budget exceeded'):
                 module.prepare(self.billing,self.managed,self.review,ROOT,identity_eligibility=True)
+
+    def test_allocation_review_preserves_87_source_prefix(self):
+        prefix=module.prepare(self.billing,self.managed,self.review,ROOT,identity_eligibility=True)
+        staged=module.prepare(self.billing,self.managed,self.review,ROOT,allocation_review=True)
+        self.assertEqual(staged[:87],prefix)
+        self.assertEqual(len(staged),88)
+        self.assertEqual(staged[-1][0],module.ALLOCATION_REVIEW)
+        self.assertEqual(self.review.blob_sha(staged[-1][1]),module.ALLOCATION_REVIEW_PIN)
+        self.assertEqual(staged[-1][2:],((),'supabase_admin'))
+
+    def test_allocation_review_pin_and_budget(self):
+        original=self.review.read_sql
+        with patch.object(self.review,'read_sql',side_effect=lambda root,name: original(root,name)+(b'\n-- changed' if name==module.ALLOCATION_REVIEW else b'')):
+            with self.assertRaisesRegex(ValueError,'Allocation review pin mismatch'):
+                module.prepare(self.billing,self.managed,self.review,ROOT,allocation_review=True)
+        prefix=module.prepare(self.billing,self.managed,self.review,ROOT,identity_eligibility=True)
+        with patch.object(self.review,'MAX_TOTAL',sum(len(x[1]) for x in prefix)):
+            with self.assertRaisesRegex(ValueError,'Allocation review byte budget exceeded'):
+                module.prepare(self.billing,self.managed,self.review,ROOT,allocation_review=True)

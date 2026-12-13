@@ -8,7 +8,8 @@ import {createBillingFixtureAdapter,BillingFixtureError,type BillingFixtureConne
 import {createBillingReviewService} from '../src/http/billing-review-service.ts';
 
 const socket=process.argv[2];
-const identityEligibility=process.argv[3]==='--identity-eligibility';
+const allocationReview=process.argv[3]==='--allocation-review';
+const identityEligibility=process.argv[3]==='--identity-eligibility'||allocationReview;
 const eligibility=process.argv[3]==='--eligibility'||identityEligibility;
 const staffRecovery=process.argv[3]==='--staff-recovery'||eligibility;
 const authorization=process.argv[3]==='--authorization'||staffRecovery;
@@ -203,6 +204,42 @@ async function eligibilityChanges(service:ReturnType<typeof createBillingReviewS
   await drain();
  }
 }
+async function allocationChangeFirst(service:ReturnType<typeof createBillingReviewService>){
+ const q=await service.execute(quoteCommand(105),async()=>actor,signal());
+ assert.ok('billableMembers' in q);assert.equal(q.billableMembers,2);
+ const command={kind:'confirm-invoice',organizationId:org,accountId:account,quoteId:q.draftId,requestId:id(106),confirm:true};
+ const before=await observer.query('SELECT revision::text AS value FROM tw_billing_staff_fixture.revision WHERE org_id=$1::uuid',[org]);
+ const writer=newClient('tw-billing-allocation-writer');
+ let contender:Promise<{ok:boolean;error?:unknown}>|undefined;
+ const insert="INSERT INTO tw_billing_private.group_allocations(org_id,account_id,group_id,review_reference) VALUES($1::uuid,$2::uuid,$3::uuid,$4::uuid)";
+ try{
+  await writer.connect();await writer.query('BEGIN');await writer.query("SET LOCAL lock_timeout='5s'");
+  await writer.query('SELECT 1 FROM tw_identity.organizations WHERE id=$1::uuid FOR UPDATE',[org]);
+  const added=await writer.query(insert,[org,account,id(22),id(108)]);assert.equal(added.rowCount,1);
+  contender=service.execute(command,async()=>actor,signal()).then(()=>({ok:true}),error=>({ok:false,error}));
+  await waitActivity(app,'fixture_api.invoice(',true);
+  await writer.query('COMMIT');
+  const result=await contender;assert.equal(result.ok,false);assert.ok(failKind('conflict')(result.error));
+  const after=await observer.query('SELECT revision::text AS value FROM tw_billing_staff_fixture.revision WHERE org_id=$1::uuid',[org]);
+  assert.equal(BigInt(after.rows[0].value),BigInt(before.rows[0].value)+1n);
+  await assert.rejects(service.execute(command,async()=>actor,signal()),failKind('unavailable'));
+  const fresh=await service.execute(quoteCommand(107),async()=>actor,signal());
+  assert.ok('billableMembers' in fresh);assert.equal(fresh.billableMembers,2);assert.equal(fresh.monthlyTotalCents,q.monthlyTotalCents);
+  const evidence=await observer.query('SELECT quote_id::text AS id,cardinality(group_ids)::int AS groups,cardinality(staff_ids)::int AS staff FROM tw_billing_private.quote_scope_evidence WHERE quote_id IN ($1::uuid,$2::uuid)',[q.draftId,fresh.draftId]);
+  assert.equal(evidence.rows.length,2);
+  assert.deepEqual(evidence.rows.find(row=>row.id===q.draftId),{id:q.draftId,groups:1,staff:2});
+  assert.deepEqual(evidence.rows.find(row=>row.id===fresh.draftId),{id:fresh.draftId,groups:2,staff:2});
+  await assert.rejects(observer.query(insert,[org,account,id(22),id(109)]),(e:unknown)=>!!e&&typeof e==='object'&&'code' in e&&e.code==='23505');
+  for(const statement of ["UPDATE tw_billing_private.group_allocations SET review_reference=$1::uuid WHERE group_id=$2::uuid","DELETE FROM tw_billing_private.group_allocations WHERE review_reference=$1::uuid AND group_id=$2::uuid"]){
+   await assert.rejects(observer.query(statement,[id(108),id(22)]),(e:unknown)=>!!e&&typeof e==='object'&&'code' in e&&e.code==='23514');
+  }
+  assert.equal(await count('invoice_drafts'),2);
+  const final=await observer.query('SELECT count(*)::int AS n FROM tw_billing_private.group_allocations');assert.equal(final.rows[0].n,2);
+  const unchanged=await observer.query('SELECT revision::text AS value FROM tw_billing_staff_fixture.revision WHERE org_id=$1::uuid',[org]);assert.equal(unchanged.rows[0].value,after.rows[0].value);
+  console.log('PASS: allocation insertion-first overlap; same staff count, changed group evidence, stale confirmation rejected, immutable allocation retained');
+ }finally{await writer.end();if(contender)await contender;}
+ await drain();
+}
 async function reconcileCommitted(a:ReturnType<typeof adapter>,invoice:Parameters<typeof a.reconcile>[1]){
  const committed=await a.reconcile(actor,quoteCommand(74) as Parameters<typeof a.reconcile>[1],signal());
  assert.equal(committed.status,'committed-review-draft');assert.equal(committed.payable,false);
@@ -295,6 +332,7 @@ async function main(){
   if(staffRecovery){
    await staffChangeFirst(service);await drain();
    if(eligibility)await eligibilityChanges(service);
+   if(allocationReview)await allocationChangeFirst(service);
    await invoiceDeletionFirst(service);
    await assert.rejects(a.reconcile(actor,invoice as Parameters<typeof a.reconcile>[1],signal()),failKind('denied'));
   }else await deletionFirst(service);
@@ -304,7 +342,7 @@ async function main(){
  }
  await assert.rejects(service.execute(quoteCommand(75),async()=>actor,signal()),failKind('denied'));
  await assert.rejects(a.discover(actor,org,signal()),failKind('denied'));
- assert.equal(await count('quote_drafts'),identityEligibility?19:eligibility?13:staffRecovery?6:authorization?3:2);assert.equal(await count('invoice_drafts'),authorization?2:1);
+ assert.equal(await count('quote_drafts'),allocationReview?21:identityEligibility?19:eligibility?13:staffRecovery?6:authorization?3:2);assert.equal(await count('invoice_drafts'),authorization?2:1);
  const gates=await observer.query("SELECT (SELECT count(*) FROM tw_identity.data_intake_gate g CROSS JOIN LATERAL jsonb_each(to_jsonb(g)) j WHERE j.key~'enabled$' AND j.value='true'::jsonb)=0 AND NOT EXISTS(SELECT 1 FROM tw_attachment_http_private.registry) AND NOT EXISTS(SELECT 1 FROM tw_billing_private.invoice_drafts WHERE state<>'review-draft') AS closed");
  assert.equal(gates.rows[0].closed,true);
  await drain();
