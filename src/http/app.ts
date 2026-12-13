@@ -1,4 +1,5 @@
 import {projectOrganizationDetail} from './organization-detail.ts';
+import {STANDARD_PRICING_CATALOG} from '../domain/standard-pricing-catalog.ts';
 import {staffPageRequest,staffPageProjection,staffCommandInput,staffCommandReceipt} from './staff-output-page.ts';
 import {parseOutputCommand} from '../storage/output-management-repository.ts';
 import { createServer } from 'node:http';
@@ -101,6 +102,12 @@ export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch, 
         return json(res,200,{status:'ok',service:'talaworks-backend',phase:'c2-identity'});
       }
       if(!path.startsWith('/api/v1/')) throw new ApiError(404,'NOT_FOUND');
+      // Public, immutable list prices only; never account data, payment or entitlement.
+      if(path==='/api/v1/pricing/standard') {
+        if(method!=='GET') throw new ApiError(405,'METHOD_NOT_ALLOWED');
+        if(parsed.search) throw new ApiError(400,'INVALID_REQUEST');
+        return json(res,200,STANDARD_PRICING_CATALOG);
+      }
       if(!gateway) throw new ApiError(503,'SERVICE_UNAVAILABLE');
       if(path==='/api/v1/auth/options' && method==='GET') return json(res,200,{registrationAvailable:Boolean(credentials && config?.registrationEnabled),...(credentials&&config?.recoveryEnabled===true?{recoveryAvailable:true}:{})});
       if(path==='/api/v1/auth/refresh') {
