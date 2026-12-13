@@ -457,11 +457,12 @@ async function successorReview(priorQuoteId:string,priorInvoiceId:string){
  const reserve=(x:ReturnType<typeof adapter>,cycleId=cycle,raw=command)=>successorDiscovery?createSuccessorQuoteCommandService(x).run(reserveOp(cycleId,raw),async()=>actor,signal()).then(v=>(v.payload as {status:string}).status):x.successorReserve(actor,cycleId,priorQuoteId,priorInvoiceId,raw,true,signal());
  const execute=(x:ReturnType<typeof adapter>,raw:unknown=command,abort=signal())=>createBillingReviewService({runCommitted:(who,cmd,s)=>x.successorQuote(who,cycle,cmd,s)}).execute(raw,async()=>actor,abort);
  if(successorDiscovery){assert.equal((await post(executeOp())).status,503);const bad=await post({...reserveOp(),priorInvoiceId:id(99)});assert.equal(bad.status,200);assert.equal((await bad.json()).payload.status,'blocked');}
+ if(successorDiscovery)assert.equal((await post(reserveOp(id(121),{...command,requestId:id(121)}))).status,400);
  await assert.rejects(execute(a),failKind('denied'));
  assert.equal(await a.successorReserve(actor,cycle,priorQuoteId,id(99),command,true,signal()),'blocked');
  assert.equal(await reserve(a,cycle,{...command,requestId:id(116)}),'blocked');
  const revisionBefore=await observer.query('SELECT revision::text AS revision FROM tw_billing_staff_fixture.revision WHERE org_id=$1::uuid',[org]);
- await successorOverlap('fixture_api.successor_reserve(',hold=>reserve(adapter({afterSuccessorReserve:()=>hold,afterCommit:true})),()=>reserve(a,id(121),{...command,requestId:id(121)}));
+ await successorOverlap('fixture_api.successor_reserve(',hold=>reserve(adapter({afterSuccessorReserve:()=>hold,afterCommit:true})),()=>reserve(a,id(121),{...command,requestId:successorDiscovery?id(124):id(121)}));
  const revisionAfter=await observer.query('SELECT revision::text AS revision FROM tw_billing_staff_fixture.revision WHERE org_id=$1::uuid',[org]);
  assert.equal(BigInt(revisionAfter.rows[0].revision),BigInt(revisionBefore.rows[0].revision)+1n);
  const reservedRows=await observer.query('SELECT count(*)::int AS n FROM tw_billing_journal_fixture.successor_cycles');
