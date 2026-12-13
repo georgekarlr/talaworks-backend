@@ -133,3 +133,32 @@ test('invoice HTTP handoff recovers exact pending and committed evidence after u
  const committedHistory=await refresh();assert.equal(committedHistory.invoice.outcome.draftId,invoiceId);assert.equal(committedHistory.invoice.outcome.payable,false);
  assert.equal(reservations,1);assert.equal(executions,1);assert.equal(reads,3);
 });
+
+import {createBillingClosureCommandService,parseBillingClosureOperation} from '../src/http/billing-review-command-service.ts';
+import {createOriginalLifecycleCommandCandidate} from '../src/workers/billing-command-candidate.ts';
+const closeCommand={organizationId:invoiceCommand.organizationId,accountId:invoiceCommand.accountId,quoteId:invoiceCommand.quoteId,invoiceId:'00000000-0000-4000-8000-000000000099'};
+const closureOp={kind:'close-original-cycle',confirm:true,command:closeCommand};
+test('closure command strictly validates explicit exact identifiers and returns acknowledgment only',async()=>{
+ let count=0;
+ const service=createBillingClosureCommandService({async closeCycle(a,org,account,q,i,confirm){count++;assert.deepEqual(a,actor);assert.deepEqual({organizationId:org,accountId:account,quoteId:q,invoiceId:i},closeCommand);assert.equal(confirm,true);return count===1?'closed':'already-closed';}});
+ const sig=new AbortController().signal;
+ for(const bad of [{...closureOp,confirm:false},{...closureOp,command:{...closeCommand,payable:false}},{...closureOp,command:{...closeCommand,invoiceId:closeCommand.quoteId}},{...closureOp,command:{...closeCommand,cycleId:closeCommand.quoteId}}]){assert.throws(()=>parseBillingClosureOperation(bad));await assert.rejects(service.run(bad,async()=>actor,sig));}
+ assert.equal(count,0);
+ const first=await service.run(closureOp,async()=>actor,sig);assert.deepEqual(first.command,closeCommand);assert.deepEqual(first.payload,{status:'closed',payable:false});
+ assert.deepEqual((await service.run(closureOp,async()=>actor,sig)).payload,{status:'already-closed',payable:false});
+});
+test('closure command rejects unknown result, cancelled signal and changed verified session without retry',async()=>{
+ let calls=0;const service=createBillingClosureCommandService({async closeCycle(){calls++;return 'closed';}});
+ const stop=new AbortController();stop.abort();await assert.rejects(service.run(closureOp,async()=>actor,stop.signal));assert.equal(calls,0);
+ let n=0;await assert.rejects(service.run(closureOp,async()=>++n===1?actor:{...actor,sessionId:closeCommand.invoiceId},new AbortController().signal));assert.equal(calls,1);
+ const invalid=createBillingClosureCommandService({async closeCycle(){return 'paid';}});await assert.rejects(invalid.run(closureOp,async()=>actor,new AbortController().signal));
+});
+test('original lifecycle HTTP candidate requires opt-in, does not infer success or allow implicit successor',async()=>{
+ let calls=0;
+ const config={apiOrigin:'https://api.fixture.test',frontendOrigin:'https://app.fixture.test',verify:async()=>actor,limit:async()=>true,port:{async journalReserve(){throw Error('unexpected');},async journalQuote(){throw Error('unexpected');},async invoiceReserve(){throw Error('unexpected');},async journalInvoice(){throw Error('unexpected');},async closeCycle(){calls++;throw Error('lost acknowledgment');}}};
+ const post=(body:unknown)=>new Request(config.apiOrigin+BILLING_COMMAND_PATH,{method:'POST',headers:{authorization:'Bearer a.b.c',origin:config.frontendOrigin,'content-type':'application/json'},body:JSON.stringify(body)});
+ assert.equal((await createOriginalLifecycleCommandCandidate(config)(post(closureOp))).status,503);assert.equal(calls,0);
+ const run=createOriginalLifecycleCommandCandidate({...config,candidateReviewed:true});
+ assert.equal((await run(post({...closureOp,kind:'reserve-successor'}))).status,400);assert.equal(calls,0);
+ assert.equal((await run(post(closureOp))).status,503);assert.equal(calls,1);
+});

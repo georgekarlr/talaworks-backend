@@ -1,5 +1,5 @@
-// Unmounted original-quote mutation boundary. Only exact journal operations;
-// no unbound writer, invoice, payment, rotation, or entitlement authority.
+// Unmounted original billing mutation boundary. Exact journal operations only;
+// no unbound writer, payment, rotation, or entitlement authority.
 import {parseBillingReviewCommand,type ReviewQuoteCommand,type ReviewInvoiceCommand,type BillingReviewCommand} from './billing-review-contract.ts';
 import {createBillingReviewService,type BillingReviewActor} from './billing-review-service.ts';
 export const BILLING_COMMAND_VERSION='2026.12-billing-command-v1' as const;
@@ -76,5 +76,45 @@ export function createOriginalBillingCommandService(port:BillingQuoteCommandPort
  return Object.freeze({async run(raw:unknown,verify:()=>Promise<BillingReviewActor>,signal:AbortSignal){
   const operation=parseOriginalBillingCommand(raw);
   return operation.command.kind==='quote'?quote.run(raw,verify,signal):invoice.run(raw,verify,signal);
+ }});
+}
+
+export type BillingClosureCommand=Readonly<{organizationId:string;accountId:string;quoteId:string;invoiceId:string}>;
+export type BillingClosureOperation=Readonly<{kind:'close-original-cycle';confirm:true;command:BillingClosureCommand}>;
+export function parseBillingClosureOperation(raw:unknown):BillingClosureOperation{
+ if(!raw||typeof raw!=='object'||Array.isArray(raw)||Object.getPrototypeOf(raw)!==Object.prototype)throw new RangeError('Invalid closure command');
+ const v=raw as Record<string,unknown>;
+ if(Reflect.ownKeys(v).length!==3||!['kind','confirm','command'].every(k=>Object.hasOwn(v,k))||v.kind!=='close-original-cycle'||v.confirm!==true||!v.command||typeof v.command!=='object'||Array.isArray(v.command)||Object.getPrototypeOf(v.command)!==Object.prototype)throw new RangeError('Invalid closure command');
+ const c=v.command as Record<string,unknown>;
+ if(Reflect.ownKeys(c).length!==4||!['organizationId','accountId','quoteId','invoiceId'].every(k=>Object.hasOwn(c,k))||!id(c.organizationId)||!id(c.accountId)||!id(c.quoteId)||!id(c.invoiceId)||c.quoteId===c.invoiceId)throw new RangeError('Invalid closure command');
+ return Object.freeze({kind:v.kind,confirm:true,command:Object.freeze({organizationId:c.organizationId,accountId:c.accountId,quoteId:c.quoteId,invoiceId:c.invoiceId})});
+}
+export type BillingClosureCommandPort=Readonly<{
+ // The committed transaction must independently check payer/session and exact
+ // original committed parent records, serialize with mutations, and append
+ // at most one immutable closure marker. No implicit successor.
+ closeCycle(actor:BillingReviewActor,organizationId:string,accountId:string,quoteId:string,invoiceId:string,confirm:true,signal:AbortSignal):Promise<unknown>;
+}>;
+export function createBillingClosureCommandService(port:BillingClosureCommandPort){
+ return Object.freeze({async run(raw:unknown,verify:()=>Promise<BillingReviewActor>,signal:AbortSignal){
+  const operation=parseBillingClosureOperation(raw),c=operation.command;
+  signal.throwIfAborted();const actor=verified(await verify());signal.throwIfAborted();
+  const status=await port.closeCycle(actor,c.organizationId,c.accountId,c.quoteId,c.invoiceId,true,signal);
+  if(status!=='closed'&&status!=='already-closed'&&status!=='blocked')return fail();
+  signal.throwIfAborted();const after=verified(await verify());signal.throwIfAborted();
+  if(after.principalId!==actor.principalId||after.sessionId!==actor.sessionId)return fail();
+  // Acknowledgment is not the durable closure marker. Client must read history.
+  return Object.freeze({version:BILLING_COMMAND_VERSION,kind:operation.kind,scope:Object.freeze({organizationId:c.organizationId,...actor}),command:c,payload:Object.freeze({status,payable:false as const})});
+ }});
+}
+export function parseOriginalLifecycleCommand(raw:unknown):BillingQuoteOperation|BillingInvoiceOperation|BillingClosureOperation{
+ if(raw&&typeof raw==='object'&&'kind' in raw&&raw.kind==='close-original-cycle')return parseBillingClosureOperation(raw);
+ return parseOriginalBillingCommand(raw);
+}
+export function createOriginalLifecycleCommandService(port:BillingQuoteCommandPort&BillingInvoiceCommandPort&BillingClosureCommandPort,clock:()=>number=Date.now){
+ const original=createOriginalBillingCommandService(port,clock),closure=createBillingClosureCommandService(port);
+ return Object.freeze({async run(raw:unknown,verify:()=>Promise<BillingReviewActor>,signal:AbortSignal){
+  const operation=parseOriginalLifecycleCommand(raw);
+  return operation.kind==='close-original-cycle'?closure.run(raw,verify,signal):original.run(raw,verify,signal);
  }});
 }

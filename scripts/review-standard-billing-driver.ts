@@ -7,8 +7,8 @@ import pg from 'pg';
 import {createBillingFixtureAdapter,BillingFixtureError,type BillingFixtureConnection} from '../src/http/billing-review-fixture-adapter.ts';
 import {createBillingReviewService} from '../src/http/billing-review-service.ts';
 import {createBillingReadService} from '../src/http/billing-review-read-service.ts';
-import {BILLING_COMMAND_PATH,createBillingQuoteCommandService,createBillingInvoiceCommandService} from '../src/http/billing-review-command-service.ts';
-import {createOriginalBillingCommandCandidate} from '../src/workers/billing-command-candidate.ts';
+import {BILLING_COMMAND_PATH,createBillingQuoteCommandService,createBillingInvoiceCommandService,createBillingClosureCommandService} from '../src/http/billing-review-command-service.ts';
+import {createOriginalLifecycleCommandCandidate} from '../src/workers/billing-command-candidate.ts';
 import {createBillingReadCandidate} from '../src/workers/billing-read-candidate.ts';
 import {BILLING_READ_PATH} from '../src/http/billing-review-read-service.ts';
 
@@ -610,7 +610,7 @@ async function invoiceJournalReview(){
  await expectOriginal(null,null,false);
  const operation=(kind:'reserve-quote'|'execute-quote',command=quote)=>({kind,confirm:true,command});
  const nativeCommand=(x:ReturnType<typeof adapter>)=>createBillingQuoteCommandService(x);
- const throughHttp=createOriginalBillingCommandCandidate({apiOrigin:'https://api.fixture.test',frontendOrigin:'https://app.fixture.test',candidateReviewed:true,port:a,verify:async()=>actor,limit:async()=>true});
+ const throughHttp=createOriginalLifecycleCommandCandidate({apiOrigin:'https://api.fixture.test',frontendOrigin:'https://app.fixture.test',candidateReviewed:true,port:a,verify:async()=>actor,limit:async()=>true});
  const post=(raw:unknown)=>throughHttp(new Request('https://api.fixture.test'+BILLING_COMMAND_PATH,{method:'POST',headers:{authorization:'Bearer a.b.c',origin:'https://app.fixture.test','content-type':'application/json'},body:JSON.stringify(raw)}));
  const readHttp=createBillingReadCandidate({apiOrigin:'https://api.fixture.test',frontendOrigin:'https://app.fixture.test',candidateReviewed:true,port:a,verify:async()=>actor,limit:async()=>true});
  const readCycle=async()=>{
@@ -645,6 +645,8 @@ async function invoiceJournalReview(){
  }
  if(successorCycle)assert.equal(await a.successorReserve(actor,id(119),q.draftId,id(99),quoteCommand(120) as Parameters<typeof a.journalReserve>[1],true,signal()),'blocked');
  const command={kind:'confirm-invoice',organizationId:org,accountId:account,quoteId:q.draftId,requestId:id(117),confirm:true} as const;
+ const closeOp=(invoiceId:string,quoteId=q.draftId)=>({kind:'close-original-cycle',confirm:true,command:{organizationId:org,accountId:account,quoteId,invoiceId}});
+ if(successorDiscovery){const premature=await post(closeOp(id(99)));assert.equal(premature.status,200);assert.equal((await premature.json()).payload.status,'blocked');}
  await assert.rejects(execute(command),failKind('denied'));
  await assert.rejects(a.invoiceReserve(actor,{...command,quoteId:id(99)},signal()),failKind('denied'));
  // Missing explicit confirmation is rejected by the command parser.
@@ -709,10 +711,22 @@ async function invoiceJournalReview(){
   await assert.rejects(a.closeCycle(actor,org,account,q.draftId,replay.draftId,false as true,signal()),failKind('unavailable'));
   assert.equal(await a.closeCycle(actor,org,account,q.draftId,id(99),true,signal()),'blocked');
   const before=await observer.query('SELECT revision::text AS revision FROM tw_billing_staff_fixture.revision WHERE org_id=$1::uuid',[org]);
+  if(successorDiscovery){
+   const abort=new AbortController();const close=createBillingClosureCommandService(adapter({afterClose:async()=>{abort.abort();}}));
+   await assert.rejects(close.run(closeOp(replay.draftId),async()=>actor,abort.signal));
+   assert.equal((await readCycle()).closure,null);
+   const bad=await post(closeOp(id(99)));assert.equal(bad.status,200);assert.equal((await bad.json()).payload.status,'blocked');
+  }
   await closureOverlap(command,q.draftId,replay.draftId);
   const closed=await adapter().cycleLoad(actor,org,account,signal());
   assert.deepEqual(closed,{status:'closed',organizationId:org,accountId:account,quoteId:q.draftId,invoiceId:replay.draftId,payable:false});
   assert.equal(await a.closeCycle(actor,org,account,q.draftId,replay.draftId,true,signal()),'already-closed');
+  if(successorDiscovery){
+   const recovered=await readCycle();assert.equal(recovered.closure.invoiceId,replay.draftId);assert.equal(recovered.closure.quoteId,q.draftId);assert.equal(recovered.successor,null);
+   const retry=await post(closeOp(replay.draftId));assert.equal(retry.status,200);assert.deepEqual((await retry.json()).payload,{status:'already-closed',payable:false});
+   const wrong=await post(closeOp(id(99)));assert.equal(wrong.status,200);assert.equal((await wrong.json()).payload.status,'blocked');
+   console.log('PASS: original lifecycle command closure cancellation, exact HTTP recovery and no implicit successor');
+  }
   assert.equal(await a.closeCycle(actor,org,account,q.draftId,id(99),true,signal()),'blocked');
   const after=await observer.query('SELECT revision::text AS revision FROM tw_billing_staff_fixture.revision WHERE org_id=$1::uuid',[org]);
   assert.equal(BigInt(after.rows[0].revision),BigInt(before.rows[0].revision)+1n);
@@ -738,7 +752,7 @@ async function invoiceJournalReview(){
  if(successorCycle)await assert.rejects(a.successorLoad(actor,org,account,id(119),signal()),failKind('denied'));
  if(successorInvoice)await assert.rejects(a.successorInvoiceLoad(actor,org,account,id(119),signal()),failKind('denied'));
  if(successorClosure)await assert.rejects(originalRead(),failKind('denied'));
- if(successorDiscovery)await assert.rejects(createBillingReadService(a).read({kind:'cycle-history',organizationId:org,accountId:account,contractId:contract},async()=>actor,signal()),failKind('denied'));
+ if(successorDiscovery){await assert.rejects(createBillingReadService(a).read({kind:'cycle-history',organizationId:org,accountId:account,contractId:contract},async()=>actor,signal()),failKind('denied'));assert.equal((await post(closeOp(replay.draftId))).status,503);}
  if(successorClosure){await assert.rejects(a.successorClosureLoad(actor,org,account,id(119),signal()),failKind('denied'));await assert.rejects(createBillingReadService(a).read({kind:'completed-history',organizationId:org,accountId:account,contractId:contract,cycleId:id(119)},async()=>actor,signal()),failKind('denied'));}
  const gates=await observer.query("SELECT (SELECT count(*) FROM tw_identity.data_intake_gate g CROSS JOIN LATERAL jsonb_each(to_jsonb(g)) j WHERE j.key~'enabled$' AND j.value='true'::jsonb)=0 AND NOT EXISTS(SELECT 1 FROM tw_attachment_http_private.registry) AND NOT EXISTS(SELECT 1 FROM tw_billing_private.invoice_drafts WHERE state<>'review-draft') AS closed");assert.equal(gates.rows[0].closed,true);
  await drain();
