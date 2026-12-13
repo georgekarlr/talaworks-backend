@@ -96,3 +96,22 @@ class BillingConcurrencyReviewTests(unittest.TestCase):
         with patch.object(self.review,'MAX_TOTAL',sum(len(x[1]) for x in prefix)):
             with self.assertRaisesRegex(ValueError,'Private boundary byte budget exceeded'):
                 module.prepare(self.billing,self.managed,self.review,ROOT,boundary=True)
+
+    def test_connected_driver_preserves_82_step_prefix(self):
+        prefix=module.prepare(self.billing,self.managed,self.review,ROOT,boundary=True)
+        staged=module.prepare(self.billing,self.managed,self.review,ROOT,driver=True)
+        self.assertEqual(staged[:82],prefix)
+        self.assertEqual(len(staged),83)
+        self.assertEqual(staged[-1][0],module.DRIVER_SETUP)
+        self.assertEqual(self.review.blob_sha(staged[-1][1]),module.DRIVER_SETUP_PIN)
+        self.assertEqual(staged[-1][2:],((),'supabase_admin'))
+
+    def test_driver_setup_pin_and_budget(self):
+        original=self.review.read_sql
+        with patch.object(self.review,'read_sql',side_effect=lambda root,name: original(root,name)+(b'\n-- changed' if name==module.DRIVER_SETUP else b'')):
+            with self.assertRaisesRegex(ValueError,'Driver setup pin mismatch'):
+                module.prepare(self.billing,self.managed,self.review,ROOT,driver=True)
+        prefix=module.prepare(self.billing,self.managed,self.review,ROOT,boundary=True)
+        with patch.object(self.review,'MAX_TOTAL',sum(len(x[1]) for x in prefix)):
+            with self.assertRaisesRegex(ValueError,'Driver setup byte budget exceeded'):
+                module.prepare(self.billing,self.managed,self.review,ROOT,driver=True)

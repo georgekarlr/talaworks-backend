@@ -12,6 +12,8 @@ RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends python3 postgresql-17 \
     && rm -rf /var/lib/apt/lists/*
 DOCKERFILE
+node_bin=$(readlink -f "$(command -v node)")
+[[ -f "$node_bin" && -x "$node_bin" && -d "$root/node_modules/pg" ]]
 image=$(cat "$work/image-id")
 [[ "$image" =~ ^sha256:[a-f0-9]{64}$ ]]
 printf 'Disposable runtime image: %s\n' "$image"
@@ -22,6 +24,7 @@ docker run --rm --network none --user postgres --read-only \
   --cap-drop ALL --security-opt no-new-privileges=true \
   --pids-limit 128 --memory 1g --cpus 2 \
   --tmpfs /tmp:rw,exec,nosuid,nodev,size=512m,mode=1777 \
+  --mount "type=bind,src=$node_bin,dst=/usr/local/bin/node,readonly" \
   --mount "type=bind,src=$root,dst=/review,readonly" \
   --workdir /review --entrypoint /bin/sh "$image" -ec '
     /usr/lib/postgresql/17/bin/postgres --version
@@ -63,4 +66,9 @@ docker run --rm --network none --user postgres --read-only \
     python3 -B scripts/review-standard-billing-concurrency.py --check --boundary
     echo "=== Actual PostgreSQL 17 rollback-only restricted billing boundary ==="
     python3 -B scripts/review-standard-billing-concurrency.py --run --boundary --pg-bin /usr/lib/postgresql/17/bin
+    echo "=== Fixed native driver source preflight ==="
+    /usr/local/bin/node --version
+    python3 -B scripts/review-standard-billing-concurrency.py --check --driver
+    echo "=== Actual PostgreSQL 17 connected billing driver review ==="
+    python3 -B scripts/review-standard-billing-concurrency.py --run --driver --pg-bin /usr/lib/postgresql/17/bin
   '
