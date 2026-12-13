@@ -59,15 +59,15 @@ BEGIN
   VALUES(o1,acct1,contract1,'2026.12-standard-v1',req,10,5,1,'annual',2900,1,100,1,100,1000,12,now_at,now_at+interval '1 hour');
   RAISE EXCEPTION 'Duplicate request accepted';
  EXCEPTION WHEN unique_violation THEN NULL; END;
+ BEGIN
+  INSERT INTO tw_billing_private.invoice_drafts(org_id,account_id,quote_id,request_id) VALUES(o2,acct2,q,gen_random_uuid());
+  RAISE EXCEPTION 'Cross-organization invoice accepted';
+ EXCEPTION WHEN foreign_key_violation THEN NULL; END;
  INSERT INTO tw_billing_private.invoice_drafts(org_id,account_id,quote_id,request_id) VALUES(o1,acct1,q,gen_random_uuid());
  BEGIN
   INSERT INTO tw_billing_private.invoice_drafts(org_id,account_id,quote_id,request_id) VALUES(o1,acct1,q,gen_random_uuid());
   RAISE EXCEPTION 'Duplicate invoice accepted';
  EXCEPTION WHEN unique_violation THEN NULL; END;
- BEGIN
-  INSERT INTO tw_billing_private.invoice_drafts(org_id,account_id,quote_id,request_id) VALUES(o2,acct2,q,gen_random_uuid());
-  RAISE EXCEPTION 'Cross-organization invoice accepted';
- EXCEPTION WHEN foreign_key_violation OR unique_violation THEN NULL; END;
  BEGIN
   UPDATE tw_billing_private.standard_price_versions SET database_gb_cents=200;
   RAISE EXCEPTION 'Historical price mutation accepted';
