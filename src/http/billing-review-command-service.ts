@@ -168,3 +168,46 @@ export function createBillingLifecycleCommandService(port:BillingQuoteCommandPor
   return op.kind==='reserve-successor-quote'||op.kind==='execute-successor-quote'?successor.run(raw,verify,signal):original.run(raw,verify,signal);
  }});
 }
+
+export type SuccessorInvoiceOperation=Readonly<{kind:'reserve-successor-invoice'|'execute-successor-invoice';confirm:true;cycleId:string;command:ReviewInvoiceCommand}>;
+export function parseSuccessorInvoiceOperation(raw:unknown):SuccessorInvoiceOperation{
+ if(!raw||typeof raw!=='object'||Array.isArray(raw)||Object.getPrototypeOf(raw)!==Object.prototype)throw new RangeError('Invalid successor invoice command');
+ const v=raw as Record<string,unknown>;
+ if(Reflect.ownKeys(v).length!==4||!['kind','confirm','cycleId','command'].every(k=>Object.hasOwn(v,k))||v.confirm!==true||!id(v.cycleId)||(v.kind!=='reserve-successor-invoice'&&v.kind!=='execute-successor-invoice'))throw new RangeError('Invalid successor invoice command');
+ const command=parseBillingReviewCommand(v.command);
+ if(command.kind!=='confirm-invoice'||new Set([v.cycleId,command.quoteId,command.requestId]).size!==3)throw new RangeError('Invalid successor invoice identity');
+ return Object.freeze({kind:v.kind,confirm:true,cycleId:v.cycleId,command});
+}
+export type BillingSuccessorInvoicePort=Readonly<{
+ successorInvoiceReserve(actor:BillingReviewActor,cycleId:string,command:ReviewInvoiceCommand,signal:AbortSignal):Promise<unknown>;
+ successorInvoice(actor:BillingReviewActor,cycleId:string,command:ReviewInvoiceCommand,signal:AbortSignal):Promise<unknown>;
+}>;
+export function createSuccessorInvoiceCommandService(port:BillingSuccessorInvoicePort,clock:()=>number=Date.now){
+ return Object.freeze({async run(raw:unknown,verify:()=>Promise<BillingReviewActor>,signal:AbortSignal){
+  const op=parseSuccessorInvoiceOperation(raw),command=op.command;
+  signal.throwIfAborted();const actor=verified(await verify());signal.throwIfAborted();
+  let payload:unknown;
+  if(op.kind==='reserve-successor-invoice'){
+   const status=await port.successorInvoiceReserve(actor,op.cycleId,command,signal);
+   if(status!=='reserved'&&status!=='existing-reservation'&&status!=='blocked')return fail();
+   payload=Object.freeze({status});
+  }else{
+   const execution=createBillingReviewService({runCommitted:(a,c,s)=>c.kind==='confirm-invoice'?port.successorInvoice(a,op.cycleId,c,s):fail()},clock);
+   payload=await execution.execute(command,async()=>actor,signal);
+  }
+  signal.throwIfAborted();const after=verified(await verify());signal.throwIfAborted();
+  if(after.principalId!==actor.principalId||after.sessionId!==actor.sessionId)return fail();
+  return Object.freeze({version:BILLING_COMMAND_VERSION,kind:op.kind,scope:Object.freeze({organizationId:command.organizationId,...actor}),cycleId:op.cycleId,command,payload});
+ }});
+}
+export function parseBillingInvoiceLifecycleCommand(raw:unknown){
+ if(raw&&typeof raw==='object'&&'kind' in raw&&(raw.kind==='reserve-successor-invoice'||raw.kind==='execute-successor-invoice'))return parseSuccessorInvoiceOperation(raw);
+ return parseBillingLifecycleCommand(raw);
+}
+export function createBillingInvoiceLifecycleCommandService(port:BillingQuoteCommandPort&BillingInvoiceCommandPort&BillingClosureCommandPort&BillingSuccessorQuotePort&BillingSuccessorInvoicePort,clock:()=>number=Date.now){
+ const lifecycle=createBillingLifecycleCommandService(port,clock),invoice=createSuccessorInvoiceCommandService(port,clock);
+ return Object.freeze({async run(raw:unknown,verify:()=>Promise<BillingReviewActor>,signal:AbortSignal){
+  const op=parseBillingInvoiceLifecycleCommand(raw);
+  return op.kind==='reserve-successor-invoice'||op.kind==='execute-successor-invoice'?invoice.run(raw,verify,signal):lifecycle.run(raw,verify,signal);
+ }});
+}

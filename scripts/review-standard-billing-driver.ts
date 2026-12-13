@@ -7,8 +7,8 @@ import pg from 'pg';
 import {createBillingFixtureAdapter,BillingFixtureError,type BillingFixtureConnection} from '../src/http/billing-review-fixture-adapter.ts';
 import {createBillingReviewService} from '../src/http/billing-review-service.ts';
 import {createBillingReadService} from '../src/http/billing-review-read-service.ts';
-import {BILLING_COMMAND_PATH,createBillingQuoteCommandService,createBillingInvoiceCommandService,createBillingClosureCommandService,createSuccessorQuoteCommandService} from '../src/http/billing-review-command-service.ts';
-import {createOriginalLifecycleCommandCandidate,createBillingLifecycleCommandCandidate} from '../src/workers/billing-command-candidate.ts';
+import {BILLING_COMMAND_PATH,createBillingQuoteCommandService,createBillingInvoiceCommandService,createBillingClosureCommandService,createSuccessorQuoteCommandService,createSuccessorInvoiceCommandService} from '../src/http/billing-review-command-service.ts';
+import {createOriginalLifecycleCommandCandidate,createBillingLifecycleCommandCandidate,createBillingInvoiceLifecycleCommandCandidate} from '../src/workers/billing-command-candidate.ts';
 import {createBillingReadCandidate} from '../src/workers/billing-read-candidate.ts';
 import {BILLING_READ_PATH} from '../src/http/billing-review-read-service.ts';
 
@@ -501,9 +501,14 @@ async function successorReview(priorQuoteId:string,priorInvoiceId:string){
 async function successorInvoiceReview(cycle:string,priorQuoteId:string,priorInvoiceId:string,quoteId:string){
  const a=adapter();
  const cmd={kind:'confirm-invoice',organizationId:org,accountId:account,quoteId,requestId:id(122),confirm:true} as const;
- const reserve=(x:ReturnType<typeof adapter>,raw=cmd)=>x.successorInvoiceReserve(actor,cycle,raw,signal());
+ const reserveOp=(raw=cmd,cycleId=cycle)=>({kind:'reserve-successor-invoice',confirm:true,cycleId,command:raw});
+ const executeOp=(raw:unknown=cmd,cycleId=cycle)=>({kind:'execute-successor-invoice',confirm:true,cycleId,command:raw});
+ const candidate=createBillingInvoiceLifecycleCommandCandidate({apiOrigin:'https://api.fixture.test',frontendOrigin:'https://app.fixture.test',candidateReviewed:true,port:a,verify:async()=>actor,limit:async()=>true});
+ const post=(raw:unknown)=>candidate(new Request('https://api.fixture.test'+BILLING_COMMAND_PATH,{method:'POST',headers:{authorization:'Bearer a.b.c',origin:'https://app.fixture.test','content-type':'application/json'},body:JSON.stringify(raw)}));
+ const reserve=(x:ReturnType<typeof adapter>,raw=cmd)=>successorDiscovery?createSuccessorInvoiceCommandService(x).run(reserveOp(raw),async()=>actor,signal()).then(v=>(v.payload as {status:string}).status):x.successorInvoiceReserve(actor,cycle,raw,signal());
  const execute=(x:ReturnType<typeof adapter>,raw:unknown=cmd,abort=signal())=>createBillingReviewService({runCommitted:(who,c,s)=>x.successorInvoice(who,cycle,c,s)}).execute(raw,async()=>actor,abort);
  const load=()=>adapter().successorInvoiceLoad(actor,org,account,cycle,signal());
+ if(successorDiscovery){assert.equal((await post(executeOp())).status,503);assert.equal((await post(reserveOp({...cmd,quoteId:priorQuoteId}))).status,503);assert.equal((await post(reserveOp(cmd,id(99)))).status,503);}
  assert.equal(await load(),null);
  if(successorClosure){
   assert.equal(await a.successorClosureLoad(actor,org,account,cycle,signal()),null);
@@ -520,6 +525,7 @@ async function successorInvoiceReview(cycle:string,priorQuoteId:string,priorInvo
  await readDiscoveredSuccessor('committed-review-draft','not-observed',false);
  const pending=await load();assert.ok(pending);assert.deepEqual(pending.command,cmd);assert.equal(pending.contractId,contract);assert.equal(pending.outcome.status,'not-observed');assert.equal(pending.priorInvoiceId,priorInvoiceId);
  assert.equal(await reserve(a),'existing-reservation');
+ if(successorDiscovery){const ack=await post(reserveOp());assert.equal(ack.status,200);const v=await ack.json();assert.equal(v.cycleId,cycle);assert.equal(v.payload.status,'existing-reservation');assert.deepEqual(v.command,cmd);}
  assert.equal(await reserve(a,{...cmd,requestId:id(123)}),'blocked');
  await assert.rejects(execute(a,{...cmd,requestId:id(123)}),failKind('denied'));
  await assert.rejects(a.successorInvoiceLoad({principalId:id(2),sessionId:actor.sessionId},org,account,cycle,signal()),failKind('denied'));
@@ -530,10 +536,11 @@ async function successorInvoiceReview(cycle:string,priorQuoteId:string,priorInvo
  const cancel=new AbortController();
  await assert.rejects(execute(adapter({afterInvoice:async()=>{cancel.abort();}}),cmd,cancel.signal));
  assert.equal(await count('invoice_drafts'),1);assert.equal((await load())?.outcome.status,'not-observed');
- await successorOverlap('fixture_api.successor_invoice(',hold=>execute(adapter({afterInvoice:()=>hold,afterCommit:true})),()=>execute(a));
+ await successorOverlap('fixture_api.successor_invoice(',hold=>successorDiscovery?createSuccessorInvoiceCommandService(adapter({afterInvoice:()=>hold,afterCommit:true})).run(executeOp(),async()=>actor,signal()):execute(adapter({afterInvoice:()=>hold,afterCommit:true})),()=>execute(a));
  const committed=await load();assert.ok(committed);assert.equal(committed.outcome.status,'committed-review-draft');assert.equal(committed.outcome.payable,false);
  assert.notEqual(committed.outcome.draftId,priorInvoiceId);
  assert.equal((await execute(a)).draftId,committed.outcome.draftId);
+ if(successorDiscovery){const ack=await post(executeOp());assert.equal(ack.status,200);const v=await ack.json();assert.equal(v.cycleId,cycle);assert.equal(v.payload.draftId,committed.outcome.draftId);assert.equal(v.payload.payable,false);assert.equal((await post(executeOp({...cmd,requestId:id(123)}))).status,503);console.log('PASS: successor invoice HTTP exact cycle and parent recovery without duplicate draft');}
  assert.equal(await count('invoice_drafts'),2);assert.equal(await count('quote_drafts'),2);
  assert.equal((await a.cycleLoad(actor,org,account,signal()))?.invoiceId,priorInvoiceId);
  assert.equal((await a.invoiceLoad(actor,org,account,signal()))?.outcome.draftId,priorInvoiceId);
