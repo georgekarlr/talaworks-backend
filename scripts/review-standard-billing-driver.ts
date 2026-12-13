@@ -8,7 +8,8 @@ import {createBillingFixtureAdapter,BillingFixtureError,type BillingFixtureConne
 import {createBillingReviewService} from '../src/http/billing-review-service.ts';
 
 const socket=process.argv[2];
-const cycleClosure=process.argv[3]==='--cycle-closure';
+const successorCycle=process.argv[3]==='--successor-cycle';
+const cycleClosure=process.argv[3]==='--cycle-closure'||successorCycle;
 const invoiceJournal=process.argv[3]==='--invoice-journal'||cycleClosure;
 const journalEnforcement=process.argv[3]==='--journal-enforcement'||invoiceJournal;
 const journalReview=process.argv[3]==='--journal-review'||journalEnforcement;
@@ -51,7 +52,7 @@ function adapter(fault:Fault={}){
    async query(statement,parameters){
     assert.equal(ended,false);
     const r=await client.query(statement,parameters===undefined?undefined:[...parameters]);
-    if(statement.includes('fixture_api.quote(')||statement.includes('fixture_api.journal_quote('))fault.afterQuote?.();
+    if(statement.includes('fixture_api.quote(')||statement.includes('fixture_api.journal_quote(')||statement.includes('fixture_api.successor_quote('))fault.afterQuote?.();
     if((statement.includes('fixture_api.invoice(')||statement.includes('fixture_api.journal_invoice('))&&fault.afterInvoice)await fault.afterInvoice();
     if(statement.includes('fixture_api.close_cycle(')&&fault.afterClose)await fault.afterClose();
     if(statement==='COMMIT'&&fault.afterCommit)throw Error('synthetic lost commit acknowledgment');
@@ -411,6 +412,39 @@ async function closureOverlap(command:Parameters<ReturnType<typeof adapter>['jou
  console.log('PASS: closure-first execution overlap; observed lock wait, stale execution conflicted, lost closure acknowledgment recovered by following checks');
 }
 
+async function successorReview(priorQuoteId:string,priorInvoiceId:string){
+ const a=adapter(),cycle=id(119);
+ const command=quoteCommand(120) as Parameters<typeof a.journalReserve>[1];
+ const reserve=(x:ReturnType<typeof adapter>,cycleId=cycle,raw=command)=>x.successorReserve(actor,cycleId,priorQuoteId,priorInvoiceId,raw,true,signal());
+ const execute=(x:ReturnType<typeof adapter>,raw:unknown=command,abort=signal())=>createBillingReviewService({runCommitted:(who,cmd,s)=>x.successorQuote(who,cycle,cmd,s)}).execute(raw,async()=>actor,abort);
+ await assert.rejects(execute(a),failKind('denied'));
+ assert.equal(await a.successorReserve(actor,cycle,priorQuoteId,id(99),command,true,signal()),'blocked');
+ assert.equal(await reserve(a,cycle,{...command,requestId:id(116)}),'blocked');
+ await assert.rejects(reserve(adapter({afterCommit:true})),failKind('unknown-outcome'));
+ const stored=await a.successorLoad(actor,org,account,cycle);
+ assert.deepEqual(stored.command,command);assert.equal(stored.priorQuoteId,priorQuoteId);assert.equal(stored.priorInvoiceId,priorInvoiceId);assert.equal(stored.outcome.status,'not-observed');
+ assert.equal(await reserve(a),'existing-reservation');
+ assert.equal(await reserve(a,id(121)),'blocked');
+ assert.equal(await reserve(a,cycle,{...command,additionalDatabaseGb:6}),'blocked');
+ await assert.rejects(a.successorLoad(actor,org,account,id(121),signal()),failKind('denied'));
+ await assert.rejects(execute(a,{...command,requestId:id(121)}),failKind('denied'));
+ const cancel=new AbortController();
+ await assert.rejects(execute(adapter({afterQuote:()=>cancel.abort()}),command,cancel.signal));
+ assert.equal(await count('quote_drafts'),1);
+ assert.equal((await a.successorLoad(actor,org,account,cycle)).outcome.status,'not-observed');
+ await assert.rejects(execute(adapter({afterCommit:true})),failKind('unknown-outcome'));
+ const recovered=await adapter().successorLoad(actor,org,account,cycle);
+ assert.equal(recovered.outcome.status,'committed-review-draft');assert.equal(recovered.outcome.payable,false);assert.notEqual(recovered.outcome.draftId,priorQuoteId);
+ assert.equal((await execute(a)).draftId,recovered.outcome.draftId);
+ assert.equal(await count('quote_drafts'),2);assert.equal(await count('quote_scope_evidence'),2);assert.equal(await count('invoice_drafts'),1);
+ assert.equal((await a.cycleLoad(actor,org,account,signal()))?.quoteId,priorQuoteId);
+ assert.equal((await a.invoiceLoad(actor,org,account,signal()))?.outcome.draftId,priorInvoiceId);
+ await assert.rejects(a.journalQuote(actor,command,signal()),failKind('denied'));
+ await assert.rejects(a.invoiceReserve(actor,{kind:'confirm-invoice',organizationId:org,accountId:account,quoteId:recovered.outcome.draftId!,requestId:id(122),confirm:true},signal()),failKind('denied'));
+ await assert.rejects(observer.query('DELETE FROM tw_billing_journal_fixture.successor_cycles'),(e:unknown)=>!!e&&typeof e==='object'&&'code' in e&&e.code==='23514');
+ await drain();
+ console.log('PASS: immutable successor quotation; exact predecessor retained, alternate cycle denied, rollback and lost commit recovery, no successor invoice');
+}
 async function invoiceJournalReview(){
  const a=adapter();
  const quote=quoteCommand(116) as Parameters<typeof a.journalReserve>[1];
@@ -424,6 +458,7 @@ async function invoiceJournalReview(){
   assert.equal(await a.cycleLoad(actor,org,account,signal()),null);
   assert.equal(await a.closeCycle(actor,org,account,q.draftId,id(99),true,signal()),'blocked');
  }
+ if(successorCycle)assert.equal(await a.successorReserve(actor,id(119),q.draftId,id(99),quoteCommand(120) as Parameters<typeof a.journalReserve>[1],true,signal()),'blocked');
  const command={kind:'confirm-invoice',organizationId:org,accountId:account,quoteId:q.draftId,requestId:id(117),confirm:true} as const;
  await assert.rejects(execute(command),failKind('denied'));
  await assert.rejects(a.invoiceReserve(actor,{...command,quoteId:id(99)},signal()),failKind('denied'));
@@ -485,11 +520,13 @@ async function invoiceJournalReview(){
   await assert.rejects(observer.query('DELETE FROM tw_billing_journal_fixture.closed_cycles'),(e:unknown)=>!!e&&typeof e==='object'&&'code' in e&&e.code==='23514');
   assert.equal(await count('quote_drafts'),1);assert.equal(await count('invoice_drafts'),1);
   console.log('PASS: immutable cycle closure; lost acknowledgment recovered; exact historical drafts preserved; further writes denied');
+  if(successorCycle)await successorReview(q.draftId,replay.draftId);
  }
  await observer.query('DELETE FROM auth.sessions WHERE id=$1::uuid',[actor.sessionId]);
  await assert.rejects(execute(command),failKind('denied'));
  await assert.rejects(a.invoiceLoad(actor,org,account,signal()),failKind('denied'));
  if(cycleClosure)await assert.rejects(a.cycleLoad(actor,org,account,signal()),failKind('denied'));
+ if(successorCycle)await assert.rejects(a.successorLoad(actor,org,account,id(119),signal()),failKind('denied'));
  const gates=await observer.query("SELECT (SELECT count(*) FROM tw_identity.data_intake_gate g CROSS JOIN LATERAL jsonb_each(to_jsonb(g)) j WHERE j.key~'enabled$' AND j.value='true'::jsonb)=0 AND NOT EXISTS(SELECT 1 FROM tw_attachment_http_private.registry) AND NOT EXISTS(SELECT 1 FROM tw_billing_private.invoice_drafts WHERE state<>'review-draft') AS closed");assert.equal(gates.rows[0].closed,true);
  await drain();
  console.log('PASS: exact invoice reservation handoff; original quote preserved; stale scope denied; cancellation rollback; lost acknowledgment recovery; one nonpayable invoice; deleted-session denial');
