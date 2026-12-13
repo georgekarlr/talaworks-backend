@@ -65,8 +65,17 @@ def read_id(output):
         raise ValueError('Expected exactly one draft ID: '+output[-1500:])
     return ids[0]
 
+def sqlstate(output):
+    # Match only a single actual verbose psql ERROR header, not arbitrary
+    # text in CONTEXT, a notice, or a second unrelated error.
+    codes=re.findall(r'^ERROR:[ \t]+([0-9A-Z]{5}):',output,re.MULTILINE)
+    return codes[0] if len(codes)==1 else None
+
 def conflict(output):
-    return re.search(r'ERROR:\s+(40001|23505):',output) is not None
+    return sqlstate(output) in ('40001','23505')
+
+def failed_with_sqlstate(code,output,*allowed):
+    return code!=0 and sqlstate(output) in allowed
 
 def require_result(code,output):
     if code!=0:
@@ -165,11 +174,11 @@ def run_revocation_race(start,observe):
     if code!=0:
         raise ValueError('Payer revocation failed: '+output[-2000:])
     code,output=finish(contender,'\\q\n')
-    if code==0 or not re.search(r'ERROR:\\s+(40001|42501):',output):
+    if not failed_with_sqlstate(code,output,'40001','42501'):
         raise ValueError('Overlapping confirmation did not fail closed: '+output[-2000:])
     p=start()
     code,output=finish(p,begin('billing-replay')+statement+'COMMIT;\n\\q\n')
-    if code==0 or not re.search(r'ERROR:\\s+42501:',output):
+    if not failed_with_sqlstate(code,output,'42501'):
         raise ValueError('Fresh revoked payer replay not denied: '+output[-2000:])
     if observe('SELECT count(*) FROM tw_billing_private.invoice_drafts')!='1':
         raise ValueError('Revoked payer created invoice draft')

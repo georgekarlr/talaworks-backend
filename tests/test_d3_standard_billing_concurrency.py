@@ -65,3 +65,15 @@ class BillingConcurrencyReviewTests(unittest.TestCase):
         with patch.object(self.review,'read_sql',side_effect=lambda root,name: original(root,name)+(b'\n-- changed' if name==module.REVOCATION else b'')):
             with self.assertRaisesRegex(ValueError,'Revocation candidate pin mismatch'):
                 module.prepare(self.billing,self.managed,self.review,ROOT,revocation=True)
+
+    def test_revocation_sqlstate_classification_matches_native_error_header(self):
+        overlap='ERROR:  40001: could not serialize access due to concurrent update\nCONTEXT:  SQL statement "SELECT 1"\nLOCATION:  ExecLockRows, nodeLockRows.c:226'
+        denied='ERROR:  42501: Billing access denied'
+        self.assertTrue(module.failed_with_sqlstate(3,overlap,'40001','42501'))
+        self.assertTrue(module.failed_with_sqlstate(3,denied,'40001','42501'))
+        self.assertTrue(module.failed_with_sqlstate(3,denied,'42501'))
+        self.assertFalse(module.failed_with_sqlstate(3,overlap,'42501'))
+        self.assertFalse(module.failed_with_sqlstate(0,denied,'42501'))
+        for value in ('ERROR:  55P03: lock timeout','ERROR:  23505: duplicate key','ERROR:  23514: stale','NOTICE: ERROR:  42501: misleading','CONTEXT: ERROR:  42501: misleading',r'ERROR:\sss40001: malformed',denied+'\nERROR:  55P03: lock timeout',''):
+            with self.subTest(value=value):
+                self.assertFalse(module.failed_with_sqlstate(3,value,'40001','42501'))
