@@ -197,6 +197,16 @@ def prepare_selected_checkpoint(review, root=ROOT, *, extended=False, ledger=Fal
 def run_checkpoint(review, pg_bin, root=ROOT, *, extended=False, ledger=False):
     # Validate and snapshot every fixed input before starting a database.
     staged = prepare_selected_checkpoint(review, root, extended=extended, ledger=ledger)
+    execute_staged_checkpoint(review, pg_bin, staged)
+    if ledger:
+        print('PASS: fixed managed ledger installation through 13D10L. Inactive schema only; operational ledger and full D3 not verified.')
+    elif extended:
+        print('PASS: fixed managed extension through 13D10G. Empty ledger foundation only; full D3 schema not verified.')
+    else:
+        print('PASS: fixed managed foundation through 13D10A and role probe only. Full D3 schema not verified.')
+
+
+def execute_staged_checkpoint(review, pg_bin, staged):
     with review.disposable_cluster(pg_bin, managed_role_probe=True) as execute:
         execute('Create synthetic non-superuser installer', review.ROLE_BOOTSTRAP)
         for i, (name, body, transaction, role) in enumerate(staged, 1):
@@ -209,12 +219,6 @@ def run_checkpoint(review, pg_bin, root=ROOT, *, extended=False, ledger=False):
             finally:
                 if bracket is not None:
                     execute(f'[{i}/{len(staged)}] {bracket[2]}', bracket[3])
-    if ledger:
-        print('PASS: fixed managed ledger installation through 13D10L. Inactive schema only; operational ledger and full D3 not verified.')
-    elif extended:
-        print('PASS: fixed managed extension through 13D10G. Empty ledger foundation only; full D3 schema not verified.')
-    else:
-        print('PASS: fixed managed foundation through 13D10A and role probe only. Full D3 schema not verified.')
 
 
 def main():
