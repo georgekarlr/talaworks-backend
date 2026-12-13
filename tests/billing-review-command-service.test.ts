@@ -279,3 +279,49 @@ test('combined admission caps read and command together and retains capacity unt
  release();await Promise.all(calls);
  assert.equal((await run(post(BILLING_READ_PATH,{kind:'discover',organizationId:id(1)}))).status,200);
 });
+
+import {createHostedBillingTransactionPort,HOSTED_BILLING_TRANSACTION_VERSION,type HostedBillingTransactionRequest} from '../src/http/billing-hosted-transaction-port.ts';
+test('hosted transaction port defaults disabled and uses exact operation mapping for all lifecycle methods',async()=>{
+ const seen:HostedBillingTransactionRequest[]=[];
+ const executor={async invoke(request:HostedBillingTransactionRequest){
+  seen.push(request);
+  assert.equal(request.version,HOSTED_BILLING_TRANSACTION_VERSION);assert.deepEqual(request.actor,actor);assert.ok(Object.isFrozen(request.actor));
+  const op=request.operation;
+  const result=op.kind==='read'?[{accountId:id(4),contractId:id(5),pricingVersion:'2026.12-standard-v1'}]:op.operation.kind.startsWith('reserve-')?'reserved':op.operation.kind.startsWith('close-')?'closed':'command' in op.operation&&'kind' in op.operation.command&&op.operation.command.kind==='quote'?detail:{draftId:id(80)};
+  return {...request,result};
+ }};
+ const disabled=createHostedBillingTransactionPort({executor,clock:()=>time});
+ await assert.rejects(disabled.read(actor,{kind:'discover',organizationId:id(1)},sig()));assert.equal(seen.length,0);
+ const port=createHostedBillingTransactionPort({executor,transactionReviewed:true,clock:()=>time});
+ const q={...command,kind:'quote',interval:'annual'} as const;
+ assert.deepEqual(await port.read(actor,{kind:'discover',organizationId:id(1)},sig()),[{accountId:id(4),contractId:id(5),pricingVersion:'2026.12-standard-v1'}]);
+ assert.equal(await port.journalReserve(actor,q,sig()),'reserved');
+ assert.deepEqual(await port.journalQuote(actor,q,sig()),detail);
+ assert.equal(await port.invoiceReserve(actor,invoiceCommand,sig()),'reserved');
+ assert.deepEqual(await port.journalInvoice(actor,invoiceCommand,sig()),{draftId:id(80)});
+ assert.equal(await port.closeCycle(actor,closeCommand.organizationId,closeCommand.accountId,closeCommand.quoteId,closeCommand.invoiceId,true,sig()),'closed');
+ assert.equal(await port.successorReserve(actor,successorCycleId,closeCommand.quoteId,closeCommand.invoiceId,q,true,sig()),'reserved');
+ assert.deepEqual(await port.successorQuote(actor,successorCycleId,q,sig()),detail);
+ assert.equal(await port.successorInvoiceReserve(actor,successorCycleId,invoiceCommand,sig()),'reserved');
+ assert.deepEqual(await port.successorInvoice(actor,successorCycleId,invoiceCommand,sig()),{draftId:id(80)});
+ assert.equal(await port.successorClose(actor,closeCommand.organizationId,closeCommand.accountId,successorCycleId,closeCommand.quoteId,closeCommand.invoiceId,true,sig()),'closed');
+ assert.deepEqual(seen.map(r=>r.operation.kind==='read'?r.operation.request.kind:r.operation.operation.kind),['discover','reserve-quote','execute-quote','reserve-invoice','execute-invoice','close-original-cycle','reserve-successor-quote','execute-successor-quote','reserve-successor-invoice','execute-successor-invoice','close-successor-cycle']);
+});
+test('hosted transaction port rejects substituted actor, operation, version and untrusted result without retries',async()=>{
+ const q={...command,kind:'quote',interval:'annual'} as const;
+ for(const patch of [{actor:{...actor,sessionId:id(99)}},{version:'wrong'},{operation:{kind:'read',request:{kind:'discover',organizationId:id(1)}}},{result:'paid'},{extra:true}]){
+  let calls=0;const port=createHostedBillingTransactionPort({transactionReviewed:true,executor:{async invoke(request){calls++;return {...request,result:'reserved',...patch};}}});
+  await assert.rejects(port.journalReserve(actor,q,sig()));assert.equal(calls,1);
+ }
+ let calls=0;const port=createHostedBillingTransactionPort({transactionReviewed:true,clock:()=>time,executor:{async invoke(request){calls++;return {...request,result:{...detail,payable:true}};}}});
+ await assert.rejects(port.journalQuote(actor,q,sig()));assert.equal(calls,1);
+});
+test('hosted transaction port never retries uncertain commit and ignores late cancelled acknowledgement',async()=>{
+ const q={...command,kind:'quote',interval:'annual'} as const;let calls=0;
+ const port=createHostedBillingTransactionPort({transactionReviewed:true,executor:{async invoke(){calls++;throw Error('unknown commit');}}});
+ await assert.rejects(port.journalReserve(actor,q,sig()));assert.equal(calls,1);
+ const c=new AbortController();
+ const cancelled=createHostedBillingTransactionPort({transactionReviewed:true,executor:{async invoke(request){calls++;c.abort();return {...request,result:'reserved'};}}});
+ await assert.rejects(cancelled.journalReserve(actor,q,c.signal));assert.equal(calls,2);
+ await assert.rejects(cancelled.journalReserve(actor,q,c.signal));assert.equal(calls,2);
+});
