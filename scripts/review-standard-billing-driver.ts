@@ -780,11 +780,177 @@ async function invoiceJournalReview(){
  console.log('PASS: exact invoice reservation handoff; original quote preserved; stale scope denied; cancellation rollback; lost acknowledgment recovery; deleted-session denial');
 }
 
+// Rollback-only database dispatcher experiment; function does not exist after
+// this transaction. Existing 96 pinned SQL sources and fixture ACLs unchanged.
+async function hostedDispatcherReview(){
+ const version='2026.12-hosted-billing-transaction-v1';
+ const claims=(who=actor)=>JSON.stringify({sub:who.principalId,session_id:who.sessionId,role:'authenticated',is_anonymous:false});
+ await observer.query('BEGIN ISOLATION LEVEL SERIALIZABLE');
+ try{
+  await observer.query("SET LOCAL statement_timeout='10s'; SET LOCAL lock_timeout='5s'; SET LOCAL ROLE postgres");
+  await observer.query(`CREATE FUNCTION tw_billing_review_fixture_api.hosted_dispatch(p_version text,p_operation jsonb) RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $body$
+DECLARE a uuid;s uuid;o uuid;b uuid;t uuid;cy uuid;rq uuid;qi uuid;ii uuid;pq uuid;pi uuid;
+ k text;typ text;interval_name text;db integer;tb integer;
+ x jsonb;c jsonb;expected jsonb;cmd jsonb;refs jsonb;q jsonb;i jsonb;cl jsonb;nq jsonb;ni jsonb;nc jsonb;next jsonb;result jsonb;
+BEGIN
+ PERFORM tw_billing_review_fixture_api.guard();
+ IF p_version IS DISTINCT FROM '2026.12-hosted-billing-transaction-v1'
+ OR jsonb_typeof(p_operation) IS DISTINCT FROM 'object'
+ OR octet_length(p_operation::text)>2048
+ THEN RAISE EXCEPTION 'Invalid billing operation' USING ERRCODE='22023'; END IF;
+ a:=tw_identity.actor();
+ s:=(current_setting('request.jwt.claims',true)::jsonb->>'session_id')::uuid;
+ IF a IS NULL OR s IS NULL THEN RAISE EXCEPTION 'Billing access denied' USING ERRCODE='42501'; END IF;
+ typ:=p_operation->>'kind';
+ IF typ='read' THEN
+  x:=p_operation->'request';k:=x->>'kind';o:=(x->>'organizationId')::uuid;
+  expected:=jsonb_build_object('kind',k,'organizationId',o);
+  IF k IN ('journal-history','cycle-history','completed-history') THEN
+   b:=(x->>'accountId')::uuid;t:=(x->>'contractId')::uuid;
+   expected:=expected||jsonb_build_object('accountId',b,'contractId',t);
+   IF b IS NULL OR t IS NULL THEN RAISE EXCEPTION 'Invalid selection' USING ERRCODE='22023'; END IF;
+   IF k='completed-history' THEN cy:=(x->>'cycleId')::uuid;expected:=expected||jsonb_build_object('cycleId',cy); END IF;
+  ELSIF k IS DISTINCT FROM 'discover' THEN RAISE EXCEPTION 'Invalid read kind' USING ERRCODE='22023'; END IF;
+  IF o IS NULL OR p_operation IS DISTINCT FROM jsonb_build_object('kind','read','request',expected) THEN RAISE EXCEPTION 'Invalid read envelope' USING ERRCODE='22023'; END IF;
+  refs:=tw_billing_review_fixture_api.accounts(o);
+  IF k='discover' THEN result:=refs;
+  ELSE
+   IF NOT EXISTS(SELECT 1 FROM jsonb_array_elements(refs) v WHERE v->>'accountId'=b::text AND v->>'contractId'=t::text)
+   THEN RAISE EXCEPTION 'Billing access denied' USING ERRCODE='42501'; END IF;
+   q:=tw_billing_review_fixture_api.journal_load(o,b);i:=tw_billing_review_fixture_api.invoice_load(o,b);cl:=tw_billing_review_fixture_api.cycle_load(o,b);
+   result:=jsonb_build_object('references',refs,'quote',q,'invoice',i,'closure',cl);
+   IF k='cycle-history' THEN
+    nq:=tw_billing_review_fixture_api.successor_discover(o,b,t);
+    IF nq IS NOT NULL AND nq<>'null'::jsonb THEN
+     IF cl IS NULL OR cl='null'::jsonb OR nq->'command'->>'contractId' IS DISTINCT FROM t::text THEN RAISE EXCEPTION 'Invalid predecessor' USING ERRCODE='42501'; END IF;
+     cy:=(nq->>'cycleId')::uuid;
+     IF nq->'outcome'->>'status'='committed-review-draft' THEN ni:=tw_billing_review_fixture_api.successor_invoice_load(o,b,cy); END IF;
+     IF ni IS NOT NULL AND ni<>'null'::jsonb THEN nc:=tw_billing_review_fixture_api.successor_closure_load(o,b,cy); END IF;
+     next:=jsonb_build_object('quote',nq,'invoice',ni,'closure',nc);
+    END IF;
+    result:=result||jsonb_build_object('successor',next);
+   ELSIF k='completed-history' THEN
+    IF cl IS NULL OR cl='null'::jsonb THEN RAISE EXCEPTION 'Closure unavailable' USING ERRCODE='42501'; END IF;
+    IF cy IS NOT NULL THEN
+     nq:=tw_billing_review_fixture_api.successor_load(o,b,cy);ni:=tw_billing_review_fixture_api.successor_invoice_load(o,b,cy);nc:=tw_billing_review_fixture_api.successor_closure_load(o,b,cy);
+     IF nc IS NULL OR nc='null'::jsonb THEN RAISE EXCEPTION 'Closure unavailable' USING ERRCODE='42501'; END IF;
+     next:=jsonb_build_object('quote',nq,'invoice',ni,'closure',nc);
+    END IF;
+    result:=result||jsonb_build_object('successor',next);
+   END IF;
+  END IF;
+ ELSIF typ='command' THEN
+  x:=p_operation->'operation';k:=x->>'kind';c:=x->'command';
+  o:=(c->>'organizationId')::uuid;b:=(c->>'accountId')::uuid;
+  IF o IS NULL OR b IS NULL OR x->'confirm' IS DISTINCT FROM 'true'::jsonb THEN RAISE EXCEPTION 'Invalid command' USING ERRCODE='22023'; END IF;
+  cmd:=jsonb_build_object('organizationId',o,'accountId',b);
+  IF k IN ('reserve-quote','execute-quote','reserve-successor-quote','execute-successor-quote') THEN
+   t:=(c->>'contractId')::uuid;rq:=(c->>'requestId')::uuid;db:=(c->>'additionalDatabaseGb')::integer;tb:=(c->>'managedStorageTb')::integer;interval_name:=c->>'interval';
+   IF t IS NULL OR rq IS NULL OR db IS NULL OR db NOT BETWEEN 0 AND 100000 OR tb IS NULL OR tb NOT BETWEEN 0 AND 100000 OR interval_name IS NULL OR interval_name NOT IN ('monthly','annual') THEN RAISE EXCEPTION 'Invalid quote' USING ERRCODE='22023'; END IF;
+   cmd:=cmd||jsonb_build_object('kind','quote','contractId',t,'requestId',rq,'additionalDatabaseGb',db,'managedStorageTb',tb,'interval',interval_name);
+  ELSIF k IN ('reserve-invoice','execute-invoice','reserve-successor-invoice','execute-successor-invoice') THEN
+   qi:=(c->>'quoteId')::uuid;rq:=(c->>'requestId')::uuid;
+   IF qi IS NULL OR rq IS NULL OR qi=rq THEN RAISE EXCEPTION 'Invalid invoice' USING ERRCODE='22023'; END IF;
+   cmd:=cmd||jsonb_build_object('kind','confirm-invoice','quoteId',qi,'requestId',rq,'confirm',true);
+  ELSIF k IN ('close-original-cycle','close-successor-cycle') THEN
+   qi:=(c->>'quoteId')::uuid;ii:=(c->>'invoiceId')::uuid;
+   IF qi IS NULL OR ii IS NULL OR qi=ii THEN RAISE EXCEPTION 'Invalid closure' USING ERRCODE='22023'; END IF;
+   cmd:=cmd||jsonb_build_object('quoteId',qi,'invoiceId',ii);
+  ELSE RAISE EXCEPTION 'Invalid command kind' USING ERRCODE='22023'; END IF;
+  expected:=jsonb_build_object('kind',k,'confirm',true,'command',cmd);
+  IF k IN ('reserve-successor-quote','execute-successor-quote','reserve-successor-invoice','execute-successor-invoice','close-successor-cycle') THEN
+   cy:=(x->>'cycleId')::uuid;
+   IF cy IS NULL OR cy=rq OR cy=qi OR cy=ii THEN RAISE EXCEPTION 'Invalid cycle' USING ERRCODE='22023'; END IF;
+   expected:=expected||jsonb_build_object('cycleId',cy);
+   IF k='reserve-successor-quote' THEN
+    pq:=(x->>'priorQuoteId')::uuid;pi:=(x->>'priorInvoiceId')::uuid;
+    IF pq IS NULL OR pi IS NULL OR pq=pi OR pq IN (cy,rq) OR pi IN (cy,rq) THEN RAISE EXCEPTION 'Invalid predecessor' USING ERRCODE='22023'; END IF;
+    expected:=expected||jsonb_build_object('priorQuoteId',pq,'priorInvoiceId',pi);
+   END IF;
+  END IF;
+  IF p_operation IS DISTINCT FROM jsonb_build_object('kind','command','operation',expected) THEN RAISE EXCEPTION 'Invalid command envelope' USING ERRCODE='22023'; END IF;
+  IF tw_billing_private.require_payer(o,b) IS DISTINCT FROM a THEN RAISE EXCEPTION 'Billing access denied' USING ERRCODE='42501'; END IF;
+  CASE k
+   WHEN 'reserve-quote' THEN result:=tw_billing_review_fixture_api.journal_reserve(o,b,rq,'quote',t,db,tb,interval_name,NULL::uuid)->'status';
+   WHEN 'execute-quote' THEN result:=tw_billing_review_fixture_api.journal_quote(o,b,t,rq,db,tb,interval_name);
+   WHEN 'reserve-invoice' THEN result:=tw_billing_review_fixture_api.invoice_reserve(o,b,qi,rq,true)->'status';
+   WHEN 'execute-invoice' THEN result:=tw_billing_review_fixture_api.journal_invoice(o,b,qi,rq,true);
+   WHEN 'close-original-cycle' THEN result:=tw_billing_review_fixture_api.close_cycle(o,b,qi,ii,true)->'status';
+   WHEN 'reserve-successor-quote' THEN result:=tw_billing_review_fixture_api.successor_reserve(o,b,cy,pq,pi,t,rq,db,tb,interval_name,true)->'status';
+   WHEN 'execute-successor-quote' THEN result:=tw_billing_review_fixture_api.successor_quote(o,b,cy,t,rq,db,tb,interval_name);
+   WHEN 'reserve-successor-invoice' THEN result:=tw_billing_review_fixture_api.successor_invoice_reserve(o,b,cy,qi,rq,true)->'status';
+   WHEN 'execute-successor-invoice' THEN result:=tw_billing_review_fixture_api.successor_invoice(o,b,cy,qi,rq,true);
+   WHEN 'close-successor-cycle' THEN result:=tw_billing_review_fixture_api.successor_close(o,b,cy,qi,ii,true)->'status';
+  END CASE;
+ ELSE RAISE EXCEPTION 'Invalid operation' USING ERRCODE='22023'; END IF;
+ IF result IS NULL OR octet_length(result::text)>64000 OR tw_identity.actor() IS DISTINCT FROM a
+ OR (current_setting('request.jwt.claims',true)::jsonb->>'session_id')::uuid IS DISTINCT FROM s
+ THEN RAISE EXCEPTION 'Billing result unavailable' USING ERRCODE='42501'; END IF;
+ RETURN jsonb_build_object('version',p_version,'actor',jsonb_build_object('principalId',a,'sessionId',s),'operation',p_operation,'result',result);
+END $body$;`);
+  await observer.query('REVOKE ALL ON FUNCTION tw_billing_review_fixture_api.hosted_dispatch(text,jsonb) FROM PUBLIC,anon,authenticated,service_role,authenticator,supabase_auth_admin; GRANT EXECUTE ON FUNCTION tw_billing_review_fixture_api.hosted_dispatch(text,jsonb) TO tw_billing_review_fixture');
+  const acl=await observer.query("SELECT NOT EXISTS(SELECT 1 FROM pg_roles r WHERE NOT r.rolsuper AND r.rolname NOT IN ('postgres','tw_billing_review_fixture') AND has_function_privilege(r.oid,'tw_billing_review_fixture_api.hosted_dispatch(text,jsonb)','EXECUTE')) AS closed");
+  assert.equal(acl.rows[0].closed,true);
+  await observer.query('RESET ROLE; SET LOCAL ROLE tw_billing_review_fixture');
+  const bind=async(who=actor)=>observer.query("SELECT set_config('request.jwt.claims',$1,true),set_config('request.jwt.claim',$1,true),set_config('request.jwt.claim.sub',$2,true)",[claims(who),who.principalId]);
+  await bind();
+  const invoke=async(operation:unknown,v=version)=>{
+   const response=await observer.query('SELECT tw_billing_review_fixture_api.hosted_dispatch($1::text,$2::jsonb) AS value',[v,JSON.stringify(operation)]);
+   const value=response.rows[0].value;assert.equal(value.version,version);assert.deepEqual(value.actor,actor);assert.deepEqual(value.operation,operation);return value.result;
+  };
+  const read=(kind:string,extra:Record<string,unknown>={})=>invoke({kind:'read',request:{kind,organizationId:org,...(kind==='discover'?{}:{accountId:account,contractId:contract}),...extra}});
+  const command=(kind:string,c:unknown,extra:Record<string,unknown>={})=>invoke({kind:'command',operation:{kind,confirm:true,command:c,...extra}});
+  const deny=async(work:()=>Promise<unknown>)=>{
+   await observer.query('SAVEPOINT dispatcher_negative');
+   try{await assert.rejects(work);}finally{await observer.query('ROLLBACK TO SAVEPOINT dispatcher_negative; RELEASE SAVEPOINT dispatcher_negative');}
+  };
+  const q=quoteCommand(180),cy=id(181),sq=quoteCommand(182);
+  assert.deepEqual(await read('discover'),[{accountId:account,contractId:contract,pricingVersion:'2026.12-standard-v1'}]);
+  assert.equal((await read('cycle-history')).quote,null);
+  await deny(()=>invoke({kind:'read',request:{kind:'discover',organizationId:org}},'wrong'));
+  await deny(()=>read('cycle-history',{contractId:id(99)}));
+  await deny(()=>command('reserve-quote',q,{confirm:false}));
+  await deny(()=>command('reserve-quote',{...q,principalId:actor.principalId}));
+  await deny(()=>command('execute-quote',q));
+  await deny(async()=>{await bind({...actor,sessionId:id(999)});await read('discover');});
+  assert.equal(await command('reserve-quote',q),'reserved');
+  assert.equal((await read('journal-history')).quote.outcome.status,'not-observed');
+  const qr=await command('execute-quote',q);
+  const i={kind:'confirm-invoice',organizationId:org,accountId:account,quoteId:qr.draftId,requestId:id(183),confirm:true};
+  assert.equal(await command('reserve-invoice',i),'reserved');
+  const ir=await command('execute-invoice',i);
+  const pair={organizationId:org,accountId:account,quoteId:qr.draftId,invoiceId:ir.draftId};
+  assert.equal(await command('close-original-cycle',pair),'closed');
+  assert.equal((await read('completed-history',{cycleId:null})).closure.invoiceId,ir.draftId);
+  assert.equal((await read('cycle-history')).successor,null);
+  await deny(()=>command('reserve-successor-quote',sq,{cycleId:sq.requestId,priorQuoteId:qr.draftId,priorInvoiceId:ir.draftId}));
+  assert.equal(await command('reserve-successor-quote',sq,{cycleId:cy,priorQuoteId:qr.draftId,priorInvoiceId:ir.draftId}),'reserved');
+  const sr=await command('execute-successor-quote',sq,{cycleId:cy});
+  const si={...i,quoteId:sr.draftId,requestId:id(184)};
+  assert.equal(await command('reserve-successor-invoice',si,{cycleId:cy}),'reserved');
+  const sir=await command('execute-successor-invoice',si,{cycleId:cy});
+  const sp={...pair,quoteId:sr.draftId,invoiceId:sir.draftId};
+  assert.equal(await command('close-successor-cycle',sp,{cycleId:cy}),'closed');
+  assert.equal(await command('close-successor-cycle',sp,{cycleId:cy}),'already-closed');
+  const history=await read('cycle-history');
+  assert.equal(history.closure.invoiceId,ir.draftId);assert.equal(history.successor.closure.invoiceId,sir.draftId);
+  assert.deepEqual((await read('completed-history',{cycleId:cy})).successor.closure,history.successor.closure);
+  await deny(()=>command('execute-successor-invoice',si,{cycleId:cy}));
+  await deny(()=>command('execute-quote',q));
+ }finally{await observer.query('ROLLBACK');}
+ assert.equal(await count('quote_drafts'),0);assert.equal(await count('invoice_drafts'),0);
+ const absent=await observer.query("SELECT to_regprocedure('tw_billing_review_fixture_api.hosted_dispatch(text,jsonb)') IS NULL AS absent");
+ assert.equal(absent.rows[0].absent,true);
+ console.log('PASS: rollback-only database dispatcher all read and command variants, canonical session, exact confirmation, ACL and terminal denial');
+}
+
 async function main(){
  await observer.connect();
  const endpoint=await observer.query("SELECT current_setting('data_directory') AS data,current_setting('tw_review.disposable',true) AS marker,current_setting('listen_addresses') AS listen,current_setting('server_version_num')::int AS version,inet_server_addr() IS NULL AS unix,session_user AS role");
  const ep=endpoint.rows[0];assert.equal(ep.data,socket.slice(0,-7)+'/data');assert.equal(ep.marker,'d3-fixture-v1');assert.equal(ep.listen,'');assert.ok(ep.version>=170000&&ep.version<=179999);assert.equal(ep.unix,true);assert.equal(ep.role,'supabase_admin');
  assert.equal(await count('quote_drafts'),0);assert.equal(await count('invoice_drafts'),0);
+ if(successorDiscovery)await hostedDispatcherReview();
  if(invoiceJournal){await invoiceJournalReview();return;}
  if(journalEnforcement){await journalEnforcementReview();return;}
  const a=adapter(),service=createBillingReviewService(a);
