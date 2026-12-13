@@ -9,7 +9,7 @@ ROOT=Path(__file__).resolve().parents[1]
 CANDIDATE='docs/sql/standard-billing-foundation-candidate.sql'
 FIXTURE='tests/sql/fixtures/standard-billing-foundation-regression.sql'
 STEPS=(
-    (CANDIDATE,'39101e308cfed477fcd2c28c45e20d09b3b27898','postgres'),
+    (CANDIDATE,'0e8547b975a521aca8724c42cfd27e419c072f10','postgres'),
     (FIXTURE,'ad410848d243f20cc81971fd5dca281b1c900320','supabase_admin'),
 )
 

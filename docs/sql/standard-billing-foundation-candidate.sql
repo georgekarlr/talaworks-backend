@@ -115,13 +115,41 @@ BEGIN
  END LOOP;
 END $install$;
 DO $invariants$
+DECLARE owner_oid oid:=(SELECT oid FROM pg_roles WHERE rolname='postgres');
+        ns_oid oid:=(SELECT oid FROM pg_namespace WHERE nspname='tw_billing_private');
+        denied_role text;
 BEGIN
  IF (SELECT count(*) FROM tw_billing_private.standard_price_versions)<>1
  OR EXISTS(SELECT 1 FROM tw_billing_private.billing_accounts) OR EXISTS(SELECT 1 FROM tw_billing_private.contract_snapshots)
  OR EXISTS(SELECT 1 FROM tw_billing_private.quote_drafts) OR EXISTS(SELECT 1 FROM tw_billing_private.invoice_drafts)
- OR (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='tw_billing_private' AND c.relkind='r' AND c.relrowsecurity AND c.relowner=(SELECT oid FROM pg_roles WHERE rolname='postgres'))<>5
- OR EXISTS(SELECT 1 FROM pg_namespace n CROSS JOIN pg_roles r WHERE n.nspname='tw_billing_private' AND r.rolname NOT IN ('postgres','supabase_admin') AND has_schema_privilege(r.oid,n.oid,'USAGE,CREATE') AND NOT r.rolsuper)
- OR EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace CROSS JOIN pg_roles r WHERE n.nspname='tw_billing_private' AND c.relkind='r' AND r.rolname NOT IN ('postgres','supabase_admin') AND NOT r.rolsuper AND (has_table_privilege(r.oid,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') OR has_any_column_privilege(r.oid,c.oid,'SELECT,INSERT,UPDATE,REFERENCES')))
- THEN RAISE EXCEPTION 'Billing review boundary is not closed'; END IF;
+ THEN RAISE EXCEPTION 'Unexpected billing review rows'; END IF;
+ IF (SELECT count(*) FROM pg_class c WHERE c.relnamespace=ns_oid AND c.relkind='r')<>5
+ OR (SELECT count(*) FROM pg_class c WHERE c.relnamespace=ns_oid AND c.relkind='r' AND c.relrowsecurity AND c.relowner=owner_oid)<>5
+ OR EXISTS(SELECT 1 FROM pg_policy p JOIN pg_class c ON c.oid=p.polrelid WHERE c.relnamespace=ns_oid)
+ THEN RAISE EXCEPTION 'Billing ownership or RLS mismatch'; END IF;
+
+ -- PG17 predefined all-data roles have implicit schema/table permissions.
+ -- They are not application roles. Do not grant them or permit membership.
+ IF (SELECT count(*) FROM pg_roles WHERE rolname IN ('pg_read_all_data','pg_write_all_data') AND NOT (rolcanlogin OR rolsuper OR rolbypassrls))<>2
+ OR EXISTS(SELECT 1 FROM pg_auth_members m JOIN pg_roles r ON r.oid=m.roleid WHERE r.rolname IN ('pg_read_all_data','pg_write_all_data'))
+ THEN RAISE EXCEPTION 'Predefined all-data roles must remain unassigned'; END IF;
+
+ -- Check explicit ACLs independently, including PUBLIC (OID 0), predefined
+ -- roles, column grants and routines. Only the installer may own/grant here.
+ IF EXISTS(SELECT 1 FROM pg_namespace n CROSS JOIN LATERAL aclexplode(coalesce(n.nspacl,acldefault('n',n.nspowner))) a WHERE n.oid=ns_oid AND (a.grantee<>owner_oid OR a.grantor<>owner_oid))
+ OR EXISTS(SELECT 1 FROM pg_class c CROSS JOIN LATERAL aclexplode(coalesce(c.relacl,acldefault('r',c.relowner))) a WHERE c.relnamespace=ns_oid AND c.relkind='r' AND (a.grantee<>owner_oid OR a.grantor<>owner_oid))
+ OR EXISTS(SELECT 1 FROM pg_class c JOIN pg_attribute x ON x.attrelid=c.oid CROSS JOIN LATERAL aclexplode(x.attacl) a WHERE c.relnamespace=ns_oid AND c.relkind='r' AND (a.grantee<>owner_oid OR a.grantor<>owner_oid))
+ OR EXISTS(SELECT 1 FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a WHERE p.pronamespace=ns_oid AND (p.proowner<>owner_oid OR a.grantee<>owner_oid OR a.grantor<>owner_oid))
+ THEN RAISE EXCEPTION 'Unexpected explicit billing ACL'; END IF;
+
+ -- Effective checks still cover every non-superuser other than the installer
+ -- and the two unassigned built-in data roles. No application-role exception.
+ SELECT r.rolname INTO denied_role FROM pg_roles r
+ WHERE NOT r.rolsuper AND r.rolname NOT IN ('postgres','pg_read_all_data','pg_write_all_data')
+ AND (has_schema_privilege(r.oid,ns_oid,'USAGE,CREATE')
+ OR EXISTS(SELECT 1 FROM pg_class c WHERE c.relnamespace=ns_oid AND c.relkind='r' AND (has_table_privilege(r.oid,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') OR has_any_column_privilege(r.oid,c.oid,'SELECT,INSERT,UPDATE,REFERENCES')))
+ OR EXISTS(SELECT 1 FROM pg_proc p WHERE p.pronamespace=ns_oid AND has_function_privilege(r.oid,p.oid,'EXECUTE')))
+ ORDER BY r.rolname LIMIT 1;
+ IF denied_role IS NOT NULL THEN RAISE EXCEPTION 'Unexpected effective billing privilege: %',denied_role; END IF;
 END $invariants$;
 COMMIT;
