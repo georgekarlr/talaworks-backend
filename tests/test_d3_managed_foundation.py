@@ -91,9 +91,10 @@ class ManagedFoundationTest(unittest.TestCase):
         (self.root / checkpoint.CHECKPOINT).write_bytes(raw)
         return patch.object(checkpoint, 'CHECKPOINT_SHA', self.runner.blob_sha(raw))
 
-    def seed_extension(self):
+    def seed_extension(self, *, ledger=False):
         self.runner.EXTERNAL_TRANSACTIONS = {}
-        for i, name in enumerate(checkpoint.EXTENDED_STEPS):
+        names = checkpoint.EXTENDED_STEPS + (checkpoint.LEDGER_STEPS if ledger else ())
+        for i, name in enumerate(names):
             body = f'-- synthetic extension {i}\nSELECT 1;\n'.encode()
             target = self.root / name
             target.write_bytes(body)
@@ -171,6 +172,79 @@ class ManagedFoundationTest(unittest.TestCase):
         printed.assert_not_called()
         self.assertTrue(self.runner.closed)
         self.assertEqual(len(self.runner.calls), 72)
+
+    def test_ledger_preserves_extended_prefix_and_fixed_order(self):
+        self.seed_extension(ledger=True)
+        with self.pin_plan():
+            prefix = checkpoint.prepare_extended_checkpoint(self.runner, self.root)
+            staged = checkpoint.prepare_ledger_checkpoint(self.runner, self.root)
+        self.assertEqual(staged[:70], prefix)
+        self.assertEqual(len(staged), 75)
+        self.assertEqual(tuple(s[0] for s in staged[70:]), checkpoint.LEDGER_STEPS)
+        self.assertTrue(all(s[2:] == (('--single-transaction',), 'postgres') for s in staged[70:]))
+
+    def test_ledger_changed_bytes_rejected_before_cluster(self):
+        self.seed_extension(ledger=True)
+        (self.root / checkpoint.LEDGER_STEPS[-1]).write_bytes(b'changed')
+        with self.pin_plan(), self.assertRaisesRegex(ValueError, 'Extended SQL pin mismatch'):
+            checkpoint.run_checkpoint(self.runner, Path('/pg'), self.root, ledger=True)
+        self.assertFalse(self.runner.started)
+
+    def test_ledger_missing_pin_rejected_before_cluster(self):
+        self.seed_extension(ledger=True)
+        del self.runner.EXTERNAL_TRANSACTIONS[checkpoint.LEDGER_STEPS[0]]
+        with self.pin_plan(), self.assertRaisesRegex(ValueError, 'Extended SQL pin mismatch'):
+            checkpoint.run_checkpoint(self.runner, Path('/pg'), self.root, ledger=True)
+        self.assertFalse(self.runner.started)
+
+    def test_ledger_transaction_mismatch_rejected_before_cluster(self):
+        self.seed_extension(ledger=True)
+        original = self.runner.transaction_args
+        self.runner.transaction_args = lambda name, body: (
+            [] if name == checkpoint.LEDGER_STEPS[-1] else original(name, body))
+        with self.pin_plan(), self.assertRaisesRegex(ValueError, 'Extended transaction boundary mismatch'):
+            checkpoint.run_checkpoint(self.runner, Path('/pg'), self.root, ledger=True)
+        self.assertFalse(self.runner.started)
+
+    def test_ledger_duplicate_prefix_step_rejected(self):
+        self.seed_extension(ledger=True)
+        with self.pin_plan(), patch.object(checkpoint, 'LEDGER_STEPS', (checkpoint.EXTENDED_STEPS[-1],)):
+            with self.assertRaisesRegex(ValueError, 'Extended SQL pin mismatch'):
+                checkpoint.run_checkpoint(self.runner, Path('/pg'), self.root, ledger=True)
+        self.assertFalse(self.runner.started)
+
+    def test_ledger_combined_budget_rejected(self):
+        self.seed_extension(ledger=True)
+        with self.pin_plan():
+            prefix = checkpoint.prepare_extended_checkpoint(self.runner, self.root)
+            self.runner.MAX_TOTAL = sum(len(s[1]) for s in prefix)
+            with self.assertRaisesRegex(ValueError, 'Extended checkpoint byte budget exceeded'):
+                checkpoint.run_checkpoint(self.runner, Path('/pg'), self.root, ledger=True)
+        self.assertFalse(self.runner.started)
+
+    def test_ledger_continuation_options_are_mutually_exclusive(self):
+        with self.assertRaisesRegex(ValueError, 'Select exactly one continuation'):
+            checkpoint.run_checkpoint(self.runner, Path('/pg'), self.root, extended=True, ledger=True)
+        self.assertFalse(self.runner.started)
+
+    def test_ledger_runs_only_after_verified_prefix_as_installer(self):
+        self.seed_extension(ledger=True)
+        with self.pin_plan():
+            checkpoint.run_checkpoint(self.runner, Path('/pg'), self.root, ledger=True)
+        self.assertTrue(self.runner.closed)
+        self.assertEqual(len(self.runner.calls), 82)
+        self.assertEqual(self.runner.calls[70][1], checkpoint.SETTINGS_TEST_REVOKE)
+        self.assertEqual([c[0].split('] ', 1)[1] for c in self.runner.calls[77:]], list(checkpoint.LEDGER_STEPS))
+        self.assertTrue(all(c[2:] == (('--single-transaction',), 'postgres') for c in self.runner.calls[77:]))
+
+    def test_ledger_failure_stops_before_following_candidate(self):
+        self.seed_extension(ledger=True)
+        self.runner.fail_at = 79
+        with self.pin_plan(), self.assertRaises(subprocess.CalledProcessError), patch('builtins.print') as printed:
+            checkpoint.run_checkpoint(self.runner, Path('/pg'), self.root, ledger=True)
+        printed.assert_not_called()
+        self.assertTrue(self.runner.closed)
+        self.assertEqual(len(self.runner.calls), 79)
 
     def test_fixed_staging_snapshots_bytes_and_role_boundaries(self):
         with self.pin_plan():
