@@ -15,6 +15,7 @@ import {isApplicantOperation,parseApplicantCommand,parseApplicantResult} from '.
 import {isOwnerOperation,parseOwnerCommand,parseOwnerResult} from '../storage/workflow-owner-command-contract.ts';
 import {parseOwnerAdmissionCommand,parseOwnerAdmissionReceipt} from '../storage/workflow-owner-admission-contract.ts';
 import {parseClosedRetirement,parseClosedRetirementReceipt,parseClosedReservationPageInput,parseClosedReservationPage,parseUnspentRetirementReceipt} from '../storage/workflow-attachment-retirement-contract.ts';
+import {parseRecoveryCandidateInput,parseRecoveryCandidatePage} from '../storage/workflow-recovery-candidates-contract.ts';
 import {parseRecoveryPageInput,parseRecoveryJobsPage,parseRecoveryRenewReceipt} from '../storage/workflow-attachment-recovery-continuation.ts';
 import {parseWorkflowRecoveryCommand} from '../storage/workflow-attachment-recovery-contract.ts';
 import {createLedgerRequestAdmission,withinStorageDeadline,type LedgerRequestContext} from './ledger-request-admission.ts';
@@ -81,7 +82,7 @@ function serving(config:Common,surface:WorkflowRecoverySurface,action:Action){
    const result=await admission.run(request,actor,verify,async context=>{
     const normalized=await normalizeStorageRequest(request,plan.body,undefined,context.signal);
     let raw:unknown;try{raw=await normalized.json();}catch{throw new ApiError(400,'INVALID_REQUEST');}
-    if(route.kind!=='recoveryApprove'&&route.kind!=='recoveryJobs'&&route.kind!=='retireClosed'&&route.kind!=='retireUnspent'&&route.kind!=='closedReservationPage'&&route.kind!=='admissionReadiness'&&route.kind!=='admissionConfigure'&&!isOwnerOperation(route.kind)&&!isApplicantOperation(route.kind)&&!isStaffOperation(route.kind)&&!isConversationOperation(route.kind)&&!isAssignmentOperation(route.kind))confirmation(raw);
+    if(route.kind!=='recoveryApprove'&&route.kind!=='recoveryJobs'&&route.kind!=='recoveryCandidates'&&route.kind!=='retireClosed'&&route.kind!=='retireUnspent'&&route.kind!=='closedReservationPage'&&route.kind!=='admissionReadiness'&&route.kind!=='admissionConfigure'&&!isOwnerOperation(route.kind)&&!isApplicantOperation(route.kind)&&!isStaffOperation(route.kind)&&!isConversationOperation(route.kind)&&!isAssignmentOperation(route.kind))confirmation(raw);
     const proof=proofSecrets(context),sign=createWorkflowProofSigner(proof.proofKey);
     const transport=createWorkflowPrivateTransport({project,publishableKey:proof.publishableKey,authorization,actor:context.actor,signal:context.signal,http:context.transport('user-storage',http)});
     const value=await action(route.kind,route.jobId,raw,context,sign,transport);
@@ -137,6 +138,11 @@ export function createWorkflowOwnerServingCandidate(c:WorkflowOwnerServingConfig
 export function createWorkflowInspectionServingCandidate(c:WorkflowInspectionServingConfig){
  if(typeof c.inspectionSecrets!=='function')return fail();
  return serving(c,'inspection',async(kind,jobId,raw,context,sign,transport)=>{
+  if(kind==='recoveryCandidates'){
+   let q;try{q=parseRecoveryCandidateInput(raw);}catch{throw new ApiError(400,'INVALID_REQUEST');}
+   const proof=await sign('recoveryCandidates',context.actor,{p_request:q});
+   const v=parseRecoveryCandidatePage(await transport(proof,context.signal),q,context.actor.principalId);await context.verify();return v;
+  }
   if(kind==='recoveryJobs'){
    let q;try{q=parseRecoveryPageInput(raw);}catch{throw new ApiError(400,'INVALID_REQUEST');}
    const proof=await sign('recoveryJobs',context.actor,{p_request:q});
