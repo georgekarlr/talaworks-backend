@@ -39,3 +39,9 @@ flowchart LR
 
 ## Verification scope
 Six offline regression cases cover a valid signed attestation, negative claims, changed fence/replay, abort-ignoring authority, abort-ignoring actor verification, and late result. Synthetic ephemeral Ed25519 fixture keys only. Full integration and real issuer remain pending. No production connection, CI dispatch, database, provider activity, migration, deletion or deployment.
+
+## Actual isolated test results
+Copied the verifier, its test and the runtime storage scope dependency from the committed source into a local temporary directory; all three Git blob hashes matched (edf8afa4268ea4c18b422fcb331c6168ac2f0648, ae37793041803534012fe65337c99029ffffc0b6, f74d3c52d1acfd5917686c3ffd479eb97f97497a). Ran `node --experimental-strip-types --test tests/workflow-quiescence-verification.test.ts` on local Node 22.16.0 with no provider, database, service, or production credentials: 6 passed, 0 failed. These tests exercise caller abort and late result rejection, not real cross-worker fencing or actual provider behavior. Local Node is below the backend's supported minimum and this is not a full build or TypeScript typecheck. PostgreSQL and Docker remain unavailable.
+
+## Release decision
+NO-GO for activation: isolated tests and source checks are partial evidence only. Independent authority, complete disposable SQL integration and concurrency, full build/runtime tests, actual credential separation and approved forwarding/deployment remain mandatory. Retain all review-only gates and no D3 production mount. The next continuation should prioritize obtaining and validating an isolated test environment and resolving the authority architecture rather than expanding features or marking runtime verification complete.
