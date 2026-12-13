@@ -16,6 +16,20 @@ export type WorkflowQuiescenceAuthority=Readonly<{
 const fail=():never=>{throw Error('WORKFLOW_QUIESCENCE_UNVERIFIED');};
 const sha=(v:string)=>createHash('sha256').update(v,'utf8').digest('hex');
 const domain='talaworks-workflow-quiescence-v1\n';
+// An injected transport or actor verifier may ignore its AbortSignal. Bound
+// the wait independently; discard late results, never infer quiescence.
+async function withinDeadline<T>(signal:AbortSignal,work:()=>Promise<T>):Promise<T>{
+ if(signal.aborted)return fail();
+ let rejectAbort=()=>{};
+ const abort=new Promise<never>((_,reject)=>{rejectAbort=()=>reject(Error('WORKFLOW_QUIESCENCE_UNVERIFIED'));});
+ signal.addEventListener('abort',rejectAbort,{once:true});
+ try{
+  if(signal.aborted)return fail();
+  const result=await Promise.race([Promise.resolve().then(()=>{if(signal.aborted)return fail();return work();}),abort]);
+  if(signal.aborted)return fail();
+  return result;
+ }finally{signal.removeEventListener('abort',rejectAbort);}
+}
 function exact(raw:unknown,keys:string){
  if(!raw||typeof raw!=='object'||Array.isArray(raw)||Object.keys(raw).sort().join(',')!==keys)return fail();
  return raw as Record<string,unknown>;
@@ -28,21 +42,24 @@ export function createWorkflowQuiescenceVerifier(authority:WorkflowQuiescenceAut
  const issuerId=authority.issuerId,request=authority.requestAttestation,principalId=actor.principalId,sessionId=actor.sessionId;
  let targetDigest:string|undefined,fenceId:string|undefined,busy=false,checks=0;
  async function live(signal:AbortSignal){
-  const a=await verifyActor();
+  const a=await withinDeadline(signal,verifyActor);
   if(signal.aborted||a.principalId!==principalId||a.sessionId!==sessionId)return fail();
  }
  return async(target:Target,signal:AbortSignal):Promise<string>=>{
-  if(busy||++checks>5||signal.aborted||Date.now()>=target.expiresAt)return fail();busy=true;
+  const started=Date.now(),remaining=target.expiresAt-started;
+  if(busy||++checks>5||signal.aborted||!Number.isSafeInteger(remaining)||remaining<=0)return fail();busy=true;
+  const deadline=AbortSignal.any([signal,AbortSignal.timeout(Math.min(5000,remaining))]);
+  // Pin the exact target before any await, including actor verification.
+  target=Object.freeze({...target});
   try{
-   await live(signal);
+   await live(deadline);
    const digest=sha(JSON.stringify(['tw-workflow-removal-target-v1',target.jobId,target.attemptId,target.reservationId,target.destinationId,target.mode,target.fingerprint,target.objectId,target.generation,target.kind,target.sha256,target.expiresAt]));
    if(targetDigest!==undefined&&targetDigest!==digest)return fail();targetDigest=digest;
    // The authority must attest a durable exclusive writer fence (not a
    // lease that can expire mid-request), all previously admitted provider
    // writes positively drained, and no out-of-band writer to this scope.
    const challenge:Challenge=Object.freeze({version:1,issuerId,challengeId:randomUUID(),targetDigest:digest,actorId:principalId,sessionId,requiredUntil:target.expiresAt,target:Object.freeze({...target})});
-   const started=Date.now(),deadline=AbortSignal.any([signal,AbortSignal.timeout(5000)]);
-   const raw=exact(await request(challenge,deadline),'payload,signature');
+   const raw=exact(await withinDeadline(deadline,()=>request(challenge,deadline)),'payload,signature');
    if(deadline.aborted||typeof raw.payload!=='string'||Buffer.byteLength(raw.payload,'utf8')>4096||
     typeof raw.signature!=='string'||!/^[A-Za-z0-9_-]{86}$/.test(raw.signature))return fail();
    const sig=Buffer.from(raw.signature,'base64url');
@@ -54,7 +71,7 @@ export function createWorkflowQuiescenceVerifier(authority:WorkflowQuiescenceAut
     typeof p.issuedAt!=='number'||!Number.isSafeInteger(p.issuedAt)||p.issuedAt<started-5000||p.issuedAt>now+5000||
     typeof p.expiresAt!=='number'||!Number.isSafeInteger(p.expiresAt)||p.expiresAt<=now||p.expiresAt>p.issuedAt+30000||
     typeof p.fencedThrough!=='number'||!Number.isSafeInteger(p.fencedThrough)||p.fencedThrough<target.expiresAt||now>=target.expiresAt)return fail();
-   await live(deadline);if(Date.now()>=p.expiresAt||Date.now()>=target.expiresAt)return fail();
+   await live(deadline);if(deadline.aborted||Date.now()>=p.expiresAt||Date.now()>=target.expiresAt)return fail();
    fenceId=p.fenceId;
    // Bind the authenticated positive proof to removal evidence without
    // exposing its payload or provider identity in the HTTP response.

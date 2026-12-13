@@ -36,3 +36,6 @@ flowchart LR
 
 ## UI / limitations
 Existing UI and manual unchanged; no filenames. No tests, CI, builds, database access, migrations, grants, credential changes, provider calls, file deletion, new branches or deployment. Source only; no mounts and disabled review gates. SQL and TypeScript compatibility, real browser framing, deployment separation, job discovery, truly read-only inspection credentials, actual quiescence and provider behavior remain unverified. No end-to-end recovery or removal claimed.
+
+## Pass 6 operational review
+The current inspection implementation already requires actual read-only provider capabilities; it no longer uses a transfer-capable key. Multipart cleanup is separately scoped because cancellation requires writeFiles at provider authorization; its inner transport still permits only the exact cancellation command, not an upload. A signed quiescence verifier and bounded private-service client exist, but no independently deployed authority or evidence of global writer drainage exists. The verifier now bounds injected authority and actor waits even when a callback ignores cancellation. Production route registration remains absent.
