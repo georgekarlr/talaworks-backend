@@ -1,5 +1,5 @@
 // Explicitly unmounted quote-only HTTP candidate, default disabled.
-import {BILLING_COMMAND_PATH,createBillingQuoteCommandService,parseBillingQuoteOperation,type BillingQuoteCommandPort,createOriginalBillingCommandService,parseOriginalBillingCommand,type BillingInvoiceCommandPort,createOriginalLifecycleCommandService,parseOriginalLifecycleCommand,type BillingClosureCommandPort} from '../http/billing-review-command-service.ts';
+import {BILLING_COMMAND_PATH,createBillingQuoteCommandService,parseBillingQuoteOperation,type BillingQuoteCommandPort,createOriginalBillingCommandService,parseOriginalBillingCommand,type BillingInvoiceCommandPort,createOriginalLifecycleCommandService,parseOriginalLifecycleCommand,type BillingClosureCommandPort,createBillingLifecycleCommandService,parseBillingLifecycleCommand,type BillingSuccessorQuotePort} from '../http/billing-review-command-service.ts';
 import {createBillingCandidateAdmission,type BillingCandidateAdmission} from './billing-candidate-admission.ts';
 export function createBillingQuoteCommandCandidate(config:BillingCandidateAdmission&Readonly<{port:BillingQuoteCommandPort;clock?:()=>number}>){
  if(typeof config.port?.journalReserve!=='function'||typeof config.port?.journalQuote!=='function')throw Error('BILLING_COMMAND_UNAVAILABLE');
@@ -17,4 +17,11 @@ export function createOriginalLifecycleCommandCandidate(config:BillingCandidateA
  if(typeof config.port?.journalReserve!=='function'||typeof config.port?.journalQuote!=='function'||typeof config.port?.invoiceReserve!=='function'||typeof config.port?.journalInvoice!=='function'||typeof config.port?.closeCycle!=='function')throw Error('BILLING_COMMAND_UNAVAILABLE');
  const service=createOriginalLifecycleCommandService(config.port,config.clock);
  return createBillingCandidateAdmission(config,BILLING_COMMAND_PATH,parseOriginalLifecycleCommand,service.run);
+}
+
+export function createBillingLifecycleCommandCandidate(config:BillingCandidateAdmission&Readonly<{port:BillingQuoteCommandPort&BillingInvoiceCommandPort&BillingClosureCommandPort&BillingSuccessorQuotePort;clock?:()=>number}>){
+ const p=config.port;
+ if(typeof p?.journalReserve!=='function'||typeof p.journalQuote!=='function'||typeof p.invoiceReserve!=='function'||typeof p.journalInvoice!=='function'||typeof p.closeCycle!=='function'||typeof p.successorReserve!=='function'||typeof p.successorQuote!=='function')throw Error('BILLING_COMMAND_UNAVAILABLE');
+ const service=createBillingLifecycleCommandService(p,config.clock);
+ return createBillingCandidateAdmission(config,BILLING_COMMAND_PATH,parseBillingLifecycleCommand,service.run);
 }

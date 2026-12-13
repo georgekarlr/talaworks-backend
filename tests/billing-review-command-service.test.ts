@@ -162,3 +162,28 @@ test('original lifecycle HTTP candidate requires opt-in, does not infer success 
  assert.equal((await run(post({...closureOp,kind:'reserve-successor'}))).status,400);assert.equal(calls,0);
  assert.equal((await run(post(closureOp))).status,503);assert.equal(calls,1);
 });
+
+import {createSuccessorQuoteCommandService,parseSuccessorQuoteOperation} from '../src/http/billing-review-command-service.ts';
+import {createBillingLifecycleCommandCandidate} from '../src/workers/billing-command-candidate.ts';
+const successorCycleId='00000000-0000-4000-8000-000000000088';
+const successorReserveOp={kind:'reserve-successor-quote',confirm:true,cycleId:successorCycleId,priorQuoteId:closeCommand.quoteId,priorInvoiceId:closeCommand.invoiceId,command};
+const successorExecuteOp={kind:'execute-successor-quote',confirm:true,cycleId:successorCycleId,command};
+test('successor quote operation binds exact predecessor and cycle and separates reserve from execute',async()=>{
+ const calls:string[]=[];
+ const service=createSuccessorQuoteCommandService({async successorReserve(a,cycle,q,i,c,confirm){assert.deepEqual(a,actor);assert.equal(cycle,successorCycleId);assert.equal(q,closeCommand.quoteId);assert.equal(i,closeCommand.invoiceId);assert.deepEqual(c,command);assert.equal(confirm,true);calls.push('reserve');return 'reserved';},async successorQuote(a,cycle,c){assert.deepEqual(a,actor);assert.equal(cycle,successorCycleId);assert.deepEqual(c,command);calls.push('execute');return detail;}},()=>time);
+ const signal=new AbortController().signal;
+ for(const bad of [{...successorReserveOp,confirm:false},{...successorReserveOp,priorInvoiceId:closeCommand.quoteId},{...successorExecuteOp,priorQuoteId:closeCommand.quoteId},{...successorReserveOp,cycleId:command.requestId},{...successorExecuteOp,command:invoiceCommand}]){assert.throws(()=>parseSuccessorQuoteOperation(bad));await assert.rejects(service.run(bad,async()=>actor,signal));}
+ assert.equal(calls.length,0);
+ const ack=await service.run(successorReserveOp,async()=>actor,signal);assert.equal(ack.cycleId,successorCycleId);assert.deepEqual(ack.payload,{status:'reserved'});assert.deepEqual(calls,['reserve']);
+ const q=await service.run(successorExecuteOp,async()=>actor,signal);assert.equal(q.cycleId,successorCycleId);assert.deepEqual(q.command,command);assert.equal((q.payload as {payable:boolean}).payable,false);assert.deepEqual(calls,['reserve','execute']);
+});
+test('successor lifecycle candidate is opt-in and lost acknowledgment never triggers execution',async()=>{
+ let reservations=0,executions=0;
+ const port={async journalReserve(){throw Error('unexpected');},async journalQuote(){throw Error('unexpected');},async invoiceReserve(){throw Error('unexpected');},async journalInvoice(){throw Error('unexpected');},async closeCycle(){throw Error('unexpected');},async successorReserve(){reservations++;throw Error('lost acknowledgment');},async successorQuote(){executions++;return detail;}};
+ const config={apiOrigin:'https://api.fixture.test',frontendOrigin:'https://app.fixture.test',verify:async()=>actor,limit:async()=>true,port,clock:()=>time};
+ const post=(body:unknown)=>new Request(config.apiOrigin+BILLING_COMMAND_PATH,{method:'POST',headers:{authorization:'Bearer a.b.c',origin:config.frontendOrigin,'content-type':'application/json'},body:JSON.stringify(body)});
+ assert.equal((await createBillingLifecycleCommandCandidate(config)(post(successorReserveOp))).status,503);assert.equal(reservations,0);
+ const run=createBillingLifecycleCommandCandidate({...config,candidateReviewed:true});
+ assert.equal((await run(post(successorReserveOp))).status,503);assert.equal(reservations,1);assert.equal(executions,0);
+ assert.equal((await run(post({...successorExecuteOp,confirm:false}))).status,400);assert.equal(executions,0);
+});

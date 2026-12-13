@@ -118,3 +118,53 @@ export function createOriginalLifecycleCommandService(port:BillingQuoteCommandPo
   return operation.kind==='close-original-cycle'?closure.run(raw,verify,signal):original.run(raw,verify,signal);
  }});
 }
+
+export type SuccessorQuoteOperation=
+ |Readonly<{kind:'reserve-successor-quote';confirm:true;cycleId:string;priorQuoteId:string;priorInvoiceId:string;command:ReviewQuoteCommand}>
+ |Readonly<{kind:'execute-successor-quote';confirm:true;cycleId:string;command:ReviewQuoteCommand}>;
+export function parseSuccessorQuoteOperation(raw:unknown):SuccessorQuoteOperation{
+ if(!raw||typeof raw!=='object'||Array.isArray(raw)||Object.getPrototypeOf(raw)!==Object.prototype)throw new RangeError('Invalid successor command');
+ const v=raw as Record<string,unknown>;
+ const keys=v.kind==='reserve-successor-quote'?['kind','confirm','cycleId','priorQuoteId','priorInvoiceId','command']:['kind','confirm','cycleId','command'];
+ if(Reflect.ownKeys(v).length!==keys.length||!keys.every(k=>Object.hasOwn(v,k))||v.confirm!==true||!id(v.cycleId)||(v.kind!=='reserve-successor-quote'&&v.kind!=='execute-successor-quote'))throw new RangeError('Invalid successor command');
+ const command=parseBillingReviewCommand(v.command);
+ if(command.kind!=='quote'||command.requestId===v.cycleId)throw new RangeError('Invalid successor quotation');
+ if(v.kind==='reserve-successor-quote'){
+  if(!id(v.priorQuoteId)||!id(v.priorInvoiceId)||new Set([v.cycleId,v.priorQuoteId,v.priorInvoiceId,command.requestId]).size!==4)throw new RangeError('Invalid predecessor');
+  return Object.freeze({kind:v.kind,confirm:true,cycleId:v.cycleId,priorQuoteId:v.priorQuoteId,priorInvoiceId:v.priorInvoiceId,command});
+ }
+ return Object.freeze({kind:v.kind,confirm:true,cycleId:v.cycleId,command});
+}
+export type BillingSuccessorQuotePort=Readonly<{
+ successorReserve(actor:BillingReviewActor,cycleId:string,priorQuoteId:string,priorInvoiceId:string,command:ReviewQuoteCommand,confirm:true,signal:AbortSignal):Promise<unknown>;
+ successorQuote(actor:BillingReviewActor,cycleId:string,command:ReviewQuoteCommand,signal:AbortSignal):Promise<unknown>;
+}>;
+export function createSuccessorQuoteCommandService(port:BillingSuccessorQuotePort,clock:()=>number=Date.now){
+ return Object.freeze({async run(raw:unknown,verify:()=>Promise<BillingReviewActor>,signal:AbortSignal){
+  const op=parseSuccessorQuoteOperation(raw),command=op.command;
+  signal.throwIfAborted();const actor=verified(await verify());signal.throwIfAborted();
+  let payload:unknown;
+  if(op.kind==='reserve-successor-quote'){
+   const status=await port.successorReserve(actor,op.cycleId,op.priorQuoteId,op.priorInvoiceId,command,true,signal);
+   if(status!=='reserved'&&status!=='existing-reservation'&&status!=='blocked')return fail();
+   payload=Object.freeze({status});
+  }else{
+   const execution=createBillingReviewService({runCommitted:(a,c,s)=>c.kind==='quote'?port.successorQuote(a,op.cycleId,c,s):fail()},clock);
+   payload=await execution.execute(command,async()=>actor,signal);
+  }
+  signal.throwIfAborted();const after=verified(await verify());signal.throwIfAborted();
+  if(after.principalId!==actor.principalId||after.sessionId!==actor.sessionId)return fail();
+  return Object.freeze({version:BILLING_COMMAND_VERSION,kind:op.kind,scope:Object.freeze({organizationId:command.organizationId,...actor}),cycleId:op.cycleId,...(op.kind==='reserve-successor-quote'?{priorQuoteId:op.priorQuoteId,priorInvoiceId:op.priorInvoiceId}:{}),command,payload});
+ }});
+}
+export function parseBillingLifecycleCommand(raw:unknown){
+ if(raw&&typeof raw==='object'&&'kind' in raw&&(raw.kind==='reserve-successor-quote'||raw.kind==='execute-successor-quote'))return parseSuccessorQuoteOperation(raw);
+ return parseOriginalLifecycleCommand(raw);
+}
+export function createBillingLifecycleCommandService(port:BillingQuoteCommandPort&BillingInvoiceCommandPort&BillingClosureCommandPort&BillingSuccessorQuotePort,clock:()=>number=Date.now){
+ const original=createOriginalLifecycleCommandService(port,clock),successor=createSuccessorQuoteCommandService(port,clock);
+ return Object.freeze({async run(raw:unknown,verify:()=>Promise<BillingReviewActor>,signal:AbortSignal){
+  const op=parseBillingLifecycleCommand(raw);
+  return op.kind==='reserve-successor-quote'||op.kind==='execute-successor-quote'?successor.run(raw,verify,signal):original.run(raw,verify,signal);
+ }});
+}
