@@ -102,3 +102,16 @@ BEGIN
 END $denied$;
 RESET ROLE;
 ROLLBACK;
+-- Confirm the rollback removed every synthetic row, not merely the quote.
+DO $after$
+BEGIN
+ IF EXISTS(SELECT 1 FROM auth.users) OR EXISTS(SELECT 1 FROM auth.sessions)
+ OR EXISTS(SELECT 1 FROM tw_identity.principals) OR EXISTS(SELECT 1 FROM tw_identity.organizations)
+ OR EXISTS(SELECT 1 FROM tw_identity.memberships)
+ OR EXISTS(SELECT 1 FROM tw_billing_private.billing_accounts)
+ OR EXISTS(SELECT 1 FROM tw_billing_private.contract_snapshots)
+ OR EXISTS(SELECT 1 FROM tw_billing_private.quote_drafts)
+ OR EXISTS(SELECT 1 FROM tw_billing_private.invoice_drafts)
+ OR (SELECT count(*) FROM tw_billing_private.standard_price_versions)<>1
+ THEN RAISE EXCEPTION 'Synthetic billing rollback failed'; END IF;
+END $after$;
