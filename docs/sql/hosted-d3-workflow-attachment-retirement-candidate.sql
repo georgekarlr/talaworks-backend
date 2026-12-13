@@ -431,7 +431,7 @@ BEGIN
  OR tw_identity.workflow_staff_step_allowed(r.org_id,r.group_id,r.version,r.step_id,p_operator) IS DISTINCT FROM true
  OR NOT EXISTS(SELECT 1 FROM tw_identity.memberships m JOIN tw_identity.principals p ON p.id=m.principal_id WHERE m.org_id=r.org_id AND m.principal_id=p_operator AND m.status='active' AND p.state='active')
  OR r.expires_at+interval '120 seconds'>clock_timestamp()
- OR EXISTS(SELECT 1 FROM tw_identity.workflow_attachment_publications_v1 p WHERE p.attempt_id=a.attempt_id AND NOT EXISTS(SELECT 1 FROM tw_identity.workflow_attachment_retirements_v1 x WHERE x.reservation_id=p.reservation_id AND x.attachment_id=p.attachment_id AND x.kind='draft-detached'))
+ OR NOT NOT EXISTS(SELECT 1 FROM tw_identity.workflow_attachment_publications_v1 p WHERE p.attempt_id=a.attempt_id AND NOT EXISTS(SELECT 1 FROM tw_identity.workflow_attachment_retirements_v1 x WHERE x.reservation_id=p.reservation_id AND x.attachment_id=p.attachment_id AND x.org_id=p.org_id AND x.kind='draft-detached'))
  OR EXISTS(SELECT 1 FROM tw_identity.workflow_attachment_cancellations_v1 WHERE reservation_id=r.id)
  OR NOT EXISTS(SELECT 1 FROM tw_identity.storage_object_identity_v2 i WHERE (i.object_id,i.reservation_kind,i.reservation_id,i.destination_id,i.slot_id)=(r.object_id,'workflow',r.id,r.destination_id,r.field_id))
  OR NOT EXISTS(SELECT 1 FROM tw_identity.database_workflow_transfer_completion_v1 h WHERE h.attempt_id=a.attempt_id AND h.org_id=a.org_id)
@@ -441,14 +441,15 @@ BEGIN
  RETURN r;
 END $scope$;
 
+-- Preserve the current recheck response contract when extending recovery to detached drafts.
 CREATE OR REPLACE FUNCTION tw_identity.workflow_recovery_jobs_page_v1(q jsonb)
 RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $f$
-DECLARE actor_id uuid:=tw_identity.actor();org uuid;after_id uuid;lim integer;items jsonb:='[]';last_id uuid;n integer:=0;more boolean:=false;x record;state text;ie timestamptz;re timestamptz;
+DECLARE actor_id uuid:=tw_identity.actor();org uuid;after_id uuid;lim integer;items jsonb:='[]';last_id uuid;n integer:=0;more boolean:=false;x record;state text;ie timestamptz;re timestamptz;as_of timestamptz;approve_recheck boolean;execute_recheck boolean;
 BEGIN
- IF tw_attachment_http_private.user_storage_context_ok() IS DISTINCT FROM true OR actor_id IS DISTINCT FROM auth.uid()
+ IF actor_id IS NULL OR tw_attachment_http_private.user_storage_context_ok() IS DISTINCT FROM true OR actor_id IS DISTINCT FROM auth.uid()
  OR NOT EXISTS(SELECT 1 FROM tw_identity.data_intake_gate WHERE singleton AND workflow_attachment_recovery_enabled)
- OR NOT coalesce(tw_identity.workflow_exact_keys(q,ARRAY['organizationId','after','limit']),false)
- OR jsonb_typeof(q->'organizationId') IS DISTINCT FROM 'string' OR jsonb_typeof(q->'after') NOT IN ('null','string')
+ OR NOT coalesce(tw_identity.workflow_exact_keys(q,ARRAY['after','limit','organizationId']),false)
+ OR NOT coalesce(tw_identity.workflow_uuid(q->'organizationId'),false) OR NOT (q->'after'='null'::jsonb OR coalesce(tw_identity.workflow_uuid(q->'after'),false))
  OR NOT coalesce(tw_identity.workflow_integer(q->'limit',1,10),false)
  THEN RAISE EXCEPTION 'Recovery page denied' USING errcode='42501';END IF;
  org:=(q->>'organizationId')::uuid;after_id:=(q->>'after')::uuid;lim:=(q->>'limit')::integer;
@@ -459,7 +460,18 @@ BEGIN
   o.job_id IS NOT NULL AS opened,e.job_id IS NOT NULL AS observed,
   m.expires_at AS removal_expiry,s.job_id IS NOT NULL AS spent,ev.job_id IS NOT NULL AS positive_removal,t.job_id IS NOT NULL AND h.remaining_bytes=0 AS settled,
   ir.job_id IS NOT NULL AS inspection_renewed,mr.job_id IS NOT NULL AS removal_renewed,
-  z.owner_id=actor_id AS is_owner
+  z.owner_id=actor_id AS is_owner,
+  j.operator_id=actor_id AND o.operator_session::text=auth.jwt()->>'session_id' AS original_operator_session,
+  rc.job_id IS NOT NULL AS recheck_approved,rc.expires_at AS recheck_expiry,ro.job_id IS NOT NULL AS recheck_opened,
+  coalesce(j.operation_id=pending.operation_id AND j.intent_digest=pending.intent_digest AND j.approved_by=z.owner_id AND j.operator_id<>z.owner_id
+   AND EXISTS(SELECT 1 FROM tw_identity.memberships om JOIN tw_identity.principals op ON op.id=om.principal_id WHERE om.org_id=r.org_id AND om.principal_id=z.owner_id AND om.status='active' AND op.state='active')
+   AND EXISTS(SELECT 1 FROM tw_identity.memberships mm JOIN tw_identity.principals mp ON mp.id=mm.principal_id WHERE mm.org_id=r.org_id AND mm.principal_id=j.operator_id AND mm.status='active' AND mp.state='active')
+   AND coalesce(tw_identity.data_staff_role(r.org_id,r.group_id,j.operator_id) IN ('Owner','Manager'),false)
+   AND tw_identity.workflow_staff_step_allowed(r.org_id,r.group_id,r.version,r.step_id,j.operator_id)
+   AND NOT EXISTS(SELECT 1 FROM tw_identity.workflow_attachment_cancellations_v1 cx WHERE cx.reservation_id=r.id AND cx.org_id=r.org_id)
+   AND EXISTS(SELECT 1 FROM tw_identity.storage_object_identity_v2 i WHERE (i.object_id,i.reservation_kind,i.reservation_id,i.destination_id,i.slot_id)=(r.object_id,'workflow',r.id,r.destination_id,r.field_id))
+   AND coalesce(tw_identity.runtime_destination_registered(r.destination_id),false)
+   AND coalesce(tw_identity.physical_binding_matches(r.destination_id,r.binding_mode,r.binding_fingerprint),false),false) AS recheck_scope_ready
  FROM tw_identity.workflow_attachment_attempts_v1 a
  JOIN tw_identity.workflow_attachment_reservations r ON r.id=a.reservation_id AND r.org_id=a.org_id
  JOIN tw_identity.organizations z ON z.id=a.org_id AND z.status='active'
@@ -469,6 +481,8 @@ BEGIN
  LEFT JOIN tw_identity.workflow_recovery_jobs_v1 j ON j.attempt_id=a.attempt_id
  LEFT JOIN tw_identity.workflow_recovery_opens_v1 o ON o.job_id=j.job_id
  LEFT JOIN tw_identity.workflow_recovery_evidence_v1 e ON e.job_id=j.job_id
+ LEFT JOIN tw_identity.workflow_recovery_rechecks_v1 rc ON rc.job_id=j.job_id
+ LEFT JOIN tw_identity.workflow_recovery_recheck_opens_v1 ro ON ro.job_id=j.job_id
  LEFT JOIN tw_identity.workflow_removal_approvals_v1 m ON m.job_id=j.job_id
  LEFT JOIN tw_identity.workflow_removal_spends_v1 s ON s.job_id=j.job_id
  LEFT JOIN tw_identity.workflow_removal_evidence_v1 ev ON ev.job_id=j.job_id
@@ -477,7 +491,7 @@ BEGIN
  LEFT JOIN tw_identity.workflow_recovery_renewals_v1 mr ON mr.job_id=j.job_id AND mr.phase='removal'
  WHERE a.org_id=org AND (after_id IS NULL OR a.attempt_id>after_id)
  AND r.expires_at+interval '120 seconds'<=clock_timestamp()
- AND NOT EXISTS(SELECT 1 FROM tw_identity.workflow_attachment_publications_v1 p WHERE p.attempt_id=a.attempt_id AND NOT EXISTS(SELECT 1 FROM tw_identity.workflow_attachment_retirements_v1 x WHERE x.reservation_id=p.reservation_id AND x.attachment_id=p.attachment_id AND x.kind='draft-detached'))
+ AND NOT EXISTS(SELECT 1 FROM tw_identity.workflow_attachment_publications_v1 p WHERE p.attempt_id=a.attempt_id AND NOT EXISTS(SELECT 1 FROM tw_identity.workflow_attachment_retirements_v1 x WHERE x.reservation_id=p.reservation_id AND x.attachment_id=p.attachment_id AND x.org_id=p.org_id AND x.kind='draft-detached'))
  AND ((z.owner_id=actor_id AND (j.job_id IS NULL OR j.approved_by=actor_id))
   OR (j.operator_id=actor_id AND j.approved_by=z.owner_id
    AND coalesce(tw_identity.data_staff_role(r.org_id,r.group_id,actor_id) IN ('Owner','Manager'),false)
@@ -487,14 +501,25 @@ BEGIN
   IF n=lim THEN more:=true;EXIT;END IF;
   ie:=tw_identity.workflow_recovery_effective_expiry_v1(x.job_id,'inspection',x.inspection_expiry);
   re:=tw_identity.workflow_recovery_effective_expiry_v1(x.job_id,'removal',x.removal_expiry);
+  as_of:=clock_timestamp();
   state:=CASE WHEN x.settled THEN 'removed' WHEN x.positive_removal THEN 'removal-evidence-held' WHEN x.spent THEN 'removal-unconfirmed-held'
    WHEN x.removal_expiry IS NOT NULL THEN CASE WHEN re<=clock_timestamp() THEN 'removal-expired-held' ELSE 'removal-approved-held' END
-   WHEN x.observed THEN 'observed-held' WHEN x.opened THEN 'inspection-unconfirmed-held'
+   WHEN x.observed THEN 'observed-held'
+   WHEN x.recheck_opened THEN 'recheck-unconfirmed-held'
+   WHEN x.recheck_approved THEN CASE WHEN x.recheck_expiry<=as_of THEN 'recheck-expired-held' ELSE 'recheck-approved-held' END
+   WHEN x.opened THEN 'inspection-unconfirmed-held'
    WHEN x.job_id IS NULL THEN 'awaiting-approval-held'
    WHEN ie<=clock_timestamp() THEN 'inspection-expired-held' ELSE 'approved-held' END;
+  -- Advisory readiness only: command handlers recheck locked scope, exact operation,
+  -- time, original session and one-use immutable rows before any provider access.
+  approve_recheck:=coalesce(x.is_owner AND state='inspection-unconfirmed-held' AND x.opened AND NOT x.recheck_approved AND x.recheck_scope_ready
+   AND ie+interval '120 seconds'<=as_of,false);
+  execute_recheck:=coalesce(NOT x.is_owner AND state='recheck-approved-held' AND x.original_operator_session AND x.opened
+   AND x.recheck_scope_ready AND x.recheck_expiry>as_of AND NOT x.recheck_opened,false);
   items:=items||jsonb_build_array(jsonb_build_object('attemptId',x.attempt_id,'jobId',x.job_id,'operationId',x.operation_id,
    'groupId',x.group_id,'submissionId',x.submission_id,'fieldId',x.field_id,'bytes',x.expected_bytes,'action',x.action,'status',state,
-   'canRenew',x.is_owner AND ((state='inspection-expired-held' AND NOT x.inspection_renewed) OR (state='removal-expired-held' AND NOT x.removal_renewed))));
+   'canApproveRecheck',approve_recheck,'canRecheck',execute_recheck,
+   'canRenew',x.is_owner AND x.recheck_scope_ready AND ((state='inspection-expired-held' AND NOT x.inspection_renewed) OR (state='removal-expired-held' AND NOT x.removal_renewed))));
   last_id:=x.attempt_id;n:=n+1;
  END LOOP;
  RETURN jsonb_build_object('organizationId',org,'items',items,'nextAfter',CASE WHEN more THEN last_id ELSE NULL END);

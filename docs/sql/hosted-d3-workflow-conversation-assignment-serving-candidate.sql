@@ -98,7 +98,7 @@ BEGIN
  RETURN result;
 END $f$;
 REVOKE ALL ON FUNCTION tw_identity.workflow_conversation_command_v1(text,jsonb),tw_identity.workflow_assignment_command_v1(text,jsonb) FROM PUBLIC,anon,authenticated,service_role,authenticator,supabase_auth_admin,tw_attachment_http_transfer,tw_attachment_http_cleanup,tw_attachment_http_owner,tw_attachment_http_cleanup_owner,tw_attachment_http_guard_owner,tw_attachment_http_hook_owner,tw_attachment_service,tw_attachment_cleanup,tw_storage_v2_registry_owner;
--- Owner-only discovery for an exact unapproved, unpublished recovery attempt.
+-- Owner-only discovery for an exact unapproved, unpublished or explicitly detached recovery attempt.
 -- Readiness is advisory. Recovery approval still locks and rechecks the scope.
 CREATE FUNCTION tw_identity.workflow_recovery_candidates_v1(q jsonb)
 RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $f$
@@ -127,8 +127,9 @@ BEGIN
  OR (SELECT count(*) FROM tw_identity.workflow_recovery_operation_v1 k WHERE k.attempt_id=attempt)<>1
  OR NOT EXISTS(SELECT 1 FROM tw_identity.workflow_recovery_operation_v1 k WHERE k.attempt_id=attempt AND k.operation_id=operation)
  OR EXISTS(SELECT 1 FROM tw_identity.workflow_recovery_jobs_v1 j WHERE j.attempt_id=attempt)
- OR EXISTS(SELECT 1 FROM tw_identity.workflow_attachment_publications_v1 p WHERE p.attempt_id=attempt)
+ OR EXISTS(SELECT 1 FROM tw_identity.workflow_attachment_publications_v1 p WHERE p.attempt_id=attempt AND NOT EXISTS(SELECT 1 FROM tw_identity.workflow_attachment_retirements_v1 x WHERE x.reservation_id=p.reservation_id AND x.attachment_id=p.attachment_id AND x.org_id=p.org_id AND x.kind='draft-detached'))
  OR EXISTS(SELECT 1 FROM tw_identity.workflow_attachment_cancellations_v1 c WHERE c.reservation_id=r.id)
+ OR EXISTS(SELECT 1 FROM tw_identity.workflow_unspent_retirements_v1 u WHERE u.attempt_id=attempt AND u.org_id=org)
  OR NOT EXISTS(SELECT 1 FROM tw_identity.storage_object_identity_v2 i WHERE (i.object_id,i.reservation_kind,i.reservation_id,i.destination_id,i.slot_id)=(r.object_id,'workflow',r.id,r.destination_id,r.field_id))
  OR NOT EXISTS(SELECT 1 FROM tw_identity.database_workflow_transfer_completion_v1 h WHERE h.attempt_id=attempt AND h.org_id=org)
  OR NOT coalesce(tw_identity.runtime_destination_registered(r.destination_id),false)

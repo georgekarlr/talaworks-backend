@@ -169,7 +169,9 @@ CREATE FUNCTION tw_identity.workflow_removal_settle_evidence_v1(q jsonb)
 RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $f$
 DECLARE e tw_identity.workflow_removal_evidence_v1%rowtype;j tw_identity.workflow_recovery_jobs_v1%rowtype;
 BEGIN
- IF NOT coalesce(tw_identity.workflow_exact_keys(q,ARRAY['confirm','jobId']),false) OR q->'confirm' IS DISTINCT FROM 'true'::jsonb THEN RAISE EXCEPTION 'Confirmation required';END IF;
+ IF tw_attachment_http_private.user_storage_context_ok() IS DISTINCT FROM true OR tw_identity.actor() IS NULL OR tw_identity.actor() IS DISTINCT FROM auth.uid()
+ OR NOT EXISTS(SELECT 1 FROM tw_identity.data_intake_gate WHERE singleton AND workflow_attachment_recovery_enabled AND workflow_attachment_removal_enabled)
+ OR NOT coalesce(tw_identity.workflow_exact_keys(q,ARRAY['confirm','jobId']),false) OR NOT coalesce(tw_identity.workflow_uuid(q->'jobId'),false) OR q->'confirm' IS DISTINCT FROM 'true'::jsonb THEN RAISE EXCEPTION 'Settlement denied' USING errcode='42501';END IF;
  PERFORM tw_identity.storage_lock_budget_v2();
  SELECT * INTO STRICT j FROM tw_identity.workflow_recovery_jobs_v1 WHERE job_id=(q->>'jobId')::uuid FOR UPDATE;
  PERFORM tw_identity.workflow_recovery_scope_v1(j.attempt_id,j.approved_by,j.operator_id);
@@ -178,6 +180,11 @@ BEGIN
  IF NOT EXISTS(SELECT 1 FROM tw_identity.workflow_removal_terminals_v1 t JOIN tw_identity.database_workflow_transfer_completion_v1 h ON h.attempt_id=t.attempt_id AND h.org_id=t.org_id AND h.remaining_bytes=0 WHERE t.job_id=j.job_id) THEN
   PERFORM tw_identity.workflow_removal_terminal_v1(e.job_id,e.operation_id,e.intent_digest,e.provider_id,e.evidence_digest);
  END IF;
+ IF NOT EXISTS(SELECT 1 FROM tw_identity.workflow_removal_terminals_v1 t
+ JOIN tw_identity.database_workflow_transfer_completion_v1 h ON h.attempt_id=t.attempt_id AND h.org_id=t.org_id AND h.remaining_bytes=0
+ WHERE (t.job_id,t.attempt_id,t.org_id,t.reservation_id,t.destination_id,t.provider_id,t.operator_id,t.operator_session,t.operation_id,t.intent_digest,t.evidence_digest)
+ =(e.job_id,e.attempt_id,e.org_id,e.reservation_id,e.destination_id,e.provider_id,e.operator_id,e.operator_session,e.operation_id,e.intent_digest,e.evidence_digest))
+ THEN RAISE EXCEPTION 'Settlement not confirmed';END IF;
  RETURN jsonb_build_object('jobId',j.job_id,'status','removed');
 END $f$;
 CREATE OR REPLACE FUNCTION tw_identity.workflow_recovery_jobs_page_v1(q jsonb)
