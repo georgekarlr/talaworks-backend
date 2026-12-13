@@ -22,6 +22,8 @@ STAFF_RECOVERY='tests/sql/fixtures/standard-billing-staff-recovery-setup.sql'
 STAFF_RECOVERY_PIN='90b521a4c0f50c3054ea9906286be48b98eacdea'
 ELIGIBILITY='tests/sql/fixtures/standard-billing-eligibility-fence-setup.sql'
 ELIGIBILITY_PIN='bf88b645c6b1755b5acd4303ca136a3a1f62b04f'
+IDENTITY_ELIGIBILITY='tests/sql/fixtures/standard-billing-identity-eligibility-fence-setup.sql'
+IDENTITY_ELIGIBILITY_PIN='89dff222aea09bb4ffa5844c2b6cd8177758b369'
 ORG='00000000-0000-4000-8000-000000000011'
 ACCOUNT='00000000-0000-4000-8000-000000000031'
 CONTRACT='00000000-0000-4000-8000-000000000041'
@@ -37,7 +39,9 @@ def load_billing():
     spec.loader.exec_module(module)
     return module
 
-def prepare(billing,managed,review,root=ROOT,*,revocation=False,boundary=False,driver=False,authorization=False,staff_recovery=False,eligibility=False):
+def prepare(billing,managed,review,root=ROOT,*,revocation=False,boundary=False,driver=False,authorization=False,staff_recovery=False,eligibility=False,identity_eligibility=False):
+    if identity_eligibility:
+        eligibility=True
     if eligibility:
         staff_recovery=True
     if staff_recovery:
@@ -80,6 +84,11 @@ def prepare(billing,managed,review,root=ROOT,*,revocation=False,boundary=False,d
         review.require(ELIGIBILITY not in {x[0] for x in staged} and review.blob_sha(body)==ELIGIBILITY_PIN,'Eligibility fence pin mismatch')
         review.require(sum(len(x[1]) for x in staged)+len(body)<=review.MAX_TOTAL,'Eligibility fence byte budget exceeded')
         staged=(*staged,(ELIGIBILITY,body,(),'supabase_admin'))
+    if identity_eligibility:
+        body=review.read_sql(root,IDENTITY_ELIGIBILITY)
+        review.require(IDENTITY_ELIGIBILITY not in {x[0] for x in staged} and review.blob_sha(body)==IDENTITY_ELIGIBILITY_PIN,'Identity eligibility pin mismatch')
+        review.require(sum(len(x[1]) for x in staged)+len(body)<=review.MAX_TOTAL,'Identity eligibility byte budget exceeded')
+        staged=(*staged,(IDENTITY_ELIGIBILITY,body,(),'supabase_admin'))
     return staged
 
 def begin(name):
@@ -240,17 +249,18 @@ def main():
     parser.add_argument('--authorization',action='store_true',help='Run separate fixed session-fence and reverse revocation driver review')
     parser.add_argument('--staff-recovery',action='store_true',help='Separate disposable staff grant concurrency and read-only recovery review')
     parser.add_argument('--eligibility',action='store_true',help='Separate fixed membership/group eligibility concurrency review')
+    parser.add_argument('--identity-eligibility',action='store_true',help='Separate disposable principal and Auth eligibility review')
     args=parser.parse_args()
     billing=load_billing()
     managed=billing.load_managed()
     review=managed.load_runner()
-    staged=prepare(billing,managed,review,revocation=args.revocation,boundary=args.boundary,driver=args.driver,authorization=args.authorization,staff_recovery=args.staff_recovery,eligibility=args.eligibility)
+    staged=prepare(billing,managed,review,revocation=args.revocation,boundary=args.boundary,driver=args.driver,authorization=args.authorization,staff_recovery=args.staff_recovery,eligibility=args.eligibility,identity_eligibility=args.identity_eligibility)
     if args.check:
         print(f'PASS: {len(staged)} fixed parallel billing source pins; no database execution.')
         return
     review.require(args.pg_bin is not None,'Provide --pg-bin')
-    if args.driver or args.authorization or args.staff_recovery or args.eligibility:
-        with review.disposable_cluster(args.pg_bin,managed_role_probe=True,billing_driver=True,billing_authorization=args.authorization,billing_staff_recovery=args.staff_recovery,billing_eligibility=args.eligibility) as (execute,run_billing_driver):
+    if args.driver or args.authorization or args.staff_recovery or args.eligibility or args.identity_eligibility:
+        with review.disposable_cluster(args.pg_bin,managed_role_probe=True,billing_driver=True,billing_authorization=args.authorization,billing_staff_recovery=args.staff_recovery,billing_eligibility=args.eligibility,billing_identity_eligibility=args.identity_eligibility) as (execute,run_billing_driver):
             managed.apply_staged_checkpoint(review,execute,staged)
             run_billing_driver()
         print('PASS: actual private pg driver integration; scratch cluster destroyed; no release authorization.')

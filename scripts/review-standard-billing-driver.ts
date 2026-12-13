@@ -8,7 +8,8 @@ import {createBillingFixtureAdapter,BillingFixtureError,type BillingFixtureConne
 import {createBillingReviewService} from '../src/http/billing-review-service.ts';
 
 const socket=process.argv[2];
-const eligibility=process.argv[3]==='--eligibility';
+const identityEligibility=process.argv[3]==='--identity-eligibility';
+const eligibility=process.argv[3]==='--eligibility'||identityEligibility;
 const staffRecovery=process.argv[3]==='--staff-recovery'||eligibility;
 const authorization=process.argv[3]==='--authorization'||staffRecovery;
 assert.equal(process.argv.length,authorization?4:3);
@@ -156,6 +157,14 @@ async function eligibilityChanges(service:ReturnType<typeof createBillingReviewS
    restore:"UPDATE tw_identity.memberships SET status='active' WHERE org_id=$1::uuid AND principal_id=$2::uuid",restoreArgs:[org,staff],expected:1},
   {name:'sponsored group archival',request:93,mutation:"UPDATE tw_identity.groups SET status='archived' WHERE org_id=$1::uuid AND id=$2::uuid",args:[org,group],
    restore:"UPDATE tw_identity.groups SET status='active' WHERE org_id=$1::uuid AND id=$2::uuid",restoreArgs:[org,group],expected:null},
+  ...(identityEligibility?[
+   {name:'staff principal lock',request:96,mutation:"UPDATE tw_identity.principals SET state='locked' WHERE id=$1::uuid",args:[staff],
+    restore:"UPDATE tw_identity.principals SET state='active' WHERE id=$1::uuid",restoreArgs:[staff],expected:1},
+   {name:'staff Auth soft deletion',request:99,mutation:"UPDATE auth.users SET deleted_at=clock_timestamp() WHERE id=$1::uuid",args:[staff],
+    restore:"UPDATE auth.users SET deleted_at=NULL WHERE id=$1::uuid",restoreArgs:[staff],expected:1,auth:true},
+   {name:'staff Auth ban',request:102,mutation:"UPDATE auth.users SET banned_until=clock_timestamp()+interval '1 day' WHERE id=$1::uuid",args:[staff],
+    restore:"UPDATE auth.users SET banned_until=NULL WHERE id=$1::uuid",restoreArgs:[staff],expected:1,auth:true},
+  ]:[]),
  ] as const;
  for(const scenario of cases){
   const q=await service.execute(quoteCommand(scenario.request),async()=>actor,signal());
@@ -169,6 +178,7 @@ async function eligibilityChanges(service:ReturnType<typeof createBillingReviewS
    await writer.connect();await writer.query('BEGIN');
    await writer.query("SET LOCAL lock_timeout='5s'");
    await writer.query('SELECT 1 FROM tw_identity.organizations WHERE id=$1::uuid FOR UPDATE',[org]);
+   if('auth' in scenario&&scenario.auth)await writer.query('SET LOCAL ROLE supabase_auth_admin');
    const changed=await writer.query(scenario.mutation,[...scenario.args]);assert.equal(changed.rowCount,1);
    contender=service.execute(command,async()=>actor,signal()).then(()=>({ok:true}),error=>({ok:false,error}));
    await waitActivity(app,'fixture_api.invoice(',true);
@@ -294,7 +304,7 @@ async function main(){
  }
  await assert.rejects(service.execute(quoteCommand(75),async()=>actor,signal()),failKind('denied'));
  await assert.rejects(a.discover(actor,org,signal()),failKind('denied'));
- assert.equal(await count('quote_drafts'),eligibility?13:staffRecovery?6:authorization?3:2);assert.equal(await count('invoice_drafts'),authorization?2:1);
+ assert.equal(await count('quote_drafts'),identityEligibility?19:eligibility?13:staffRecovery?6:authorization?3:2);assert.equal(await count('invoice_drafts'),authorization?2:1);
  const gates=await observer.query("SELECT (SELECT count(*) FROM tw_identity.data_intake_gate g CROSS JOIN LATERAL jsonb_each(to_jsonb(g)) j WHERE j.key~'enabled$' AND j.value='true'::jsonb)=0 AND NOT EXISTS(SELECT 1 FROM tw_attachment_http_private.registry) AND NOT EXISTS(SELECT 1 FROM tw_billing_private.invoice_drafts WHERE state<>'review-draft') AS closed");
  assert.equal(gates.rows[0].closed,true);
  await drain();
