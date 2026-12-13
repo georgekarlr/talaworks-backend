@@ -114,4 +114,8 @@ docker run --rm --network none --user postgres --read-only \
     python3 -B scripts/review-standard-billing-concurrency.py --check --successor-cycle
     echo "=== Actual PG17 separate successor quotation review ==="
     python3 -B scripts/review-standard-billing-concurrency.py --run --successor-cycle --pg-bin /usr/lib/postgresql/17/bin
+    echo "=== Fixed successor invoice source preflight ==="
+    python3 -B scripts/review-standard-billing-concurrency.py --check --successor-invoice
+    echo "=== Actual PG17 separate successor invoice review ==="
+    python3 -B scripts/review-standard-billing-concurrency.py --run --successor-invoice --pg-bin /usr/lib/postgresql/17/bin
   '

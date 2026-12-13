@@ -36,6 +36,8 @@ CYCLE_CLOSURE='tests/sql/fixtures/standard-billing-cycle-closure-setup.sql'
 CYCLE_CLOSURE_PIN='d8e543229266d8c93930d18fc1c79cab14efc693'
 SUCCESSOR_CYCLE='tests/sql/fixtures/standard-billing-successor-cycle-setup.sql'
 SUCCESSOR_CYCLE_PIN='91371417b7855a4b7c92b20ea8215486e32c3f25'
+SUCCESSOR_INVOICE='tests/sql/fixtures/standard-billing-successor-invoice-setup.sql'
+SUCCESSOR_INVOICE_PIN='86a4b07397abe8603935e50e05c09ecde20daf4b'
 ORG='00000000-0000-4000-8000-000000000011'
 ACCOUNT='00000000-0000-4000-8000-000000000031'
 CONTRACT='00000000-0000-4000-8000-000000000041'
@@ -51,7 +53,9 @@ def load_billing():
     spec.loader.exec_module(module)
     return module
 
-def prepare(billing,managed,review,root=ROOT,*,revocation=False,boundary=False,driver=False,authorization=False,staff_recovery=False,eligibility=False,identity_eligibility=False,allocation_review=False,journal_review=False,journal_enforcement=False,invoice_journal=False,cycle_closure=False,successor_cycle=False):
+def prepare(billing,managed,review,root=ROOT,*,revocation=False,boundary=False,driver=False,authorization=False,staff_recovery=False,eligibility=False,identity_eligibility=False,allocation_review=False,journal_review=False,journal_enforcement=False,invoice_journal=False,cycle_closure=False,successor_cycle=False,successor_invoice=False):
+    if successor_invoice:
+        successor_cycle=True
     if successor_cycle:
         cycle_closure=True
     if cycle_closure:
@@ -143,6 +147,11 @@ def prepare(billing,managed,review,root=ROOT,*,revocation=False,boundary=False,d
         review.require(SUCCESSOR_CYCLE not in {x[0] for x in staged} and review.blob_sha(body)==SUCCESSOR_CYCLE_PIN,'Successor cycle pin mismatch')
         review.require(sum(len(x[1]) for x in staged)+len(body)<=review.MAX_TOTAL,'Successor cycle byte budget exceeded')
         staged=(*staged,(SUCCESSOR_CYCLE,body,(),'supabase_admin'))
+    if successor_invoice:
+        body=review.read_sql(root,SUCCESSOR_INVOICE)
+        review.require(SUCCESSOR_INVOICE not in {x[0] for x in staged} and review.blob_sha(body)==SUCCESSOR_INVOICE_PIN,'Successor invoice pin mismatch')
+        review.require(sum(len(x[1]) for x in staged)+len(body)<=review.MAX_TOTAL,'Successor invoice byte budget exceeded')
+        staged=(*staged,(SUCCESSOR_INVOICE,body,(),'supabase_admin'))
     return staged
 
 def begin(name):
@@ -310,17 +319,18 @@ def main():
     parser.add_argument('--invoice-journal',action='store_true',help='Separate disposable invoice reservation handoff review')
     parser.add_argument('--cycle-closure',action='store_true',help='Separate disposable completed review closure')
     parser.add_argument('--successor-cycle',action='store_true',help='Separate disposable successor quotation review')
+    parser.add_argument('--successor-invoice',action='store_true',help='Separate disposable successor invoice review')
     args=parser.parse_args()
     billing=load_billing()
     managed=billing.load_managed()
     review=managed.load_runner()
-    staged=prepare(billing,managed,review,revocation=args.revocation,boundary=args.boundary,driver=args.driver,authorization=args.authorization,staff_recovery=args.staff_recovery,eligibility=args.eligibility,identity_eligibility=args.identity_eligibility,allocation_review=args.allocation_review,journal_review=args.journal_review,journal_enforcement=args.journal_enforcement,invoice_journal=args.invoice_journal,cycle_closure=args.cycle_closure,successor_cycle=args.successor_cycle)
+    staged=prepare(billing,managed,review,revocation=args.revocation,boundary=args.boundary,driver=args.driver,authorization=args.authorization,staff_recovery=args.staff_recovery,eligibility=args.eligibility,identity_eligibility=args.identity_eligibility,allocation_review=args.allocation_review,journal_review=args.journal_review,journal_enforcement=args.journal_enforcement,invoice_journal=args.invoice_journal,cycle_closure=args.cycle_closure,successor_cycle=args.successor_cycle,successor_invoice=args.successor_invoice)
     if args.check:
         print(f'PASS: {len(staged)} fixed parallel billing source pins; no database execution.')
         return
     review.require(args.pg_bin is not None,'Provide --pg-bin')
-    if args.driver or args.authorization or args.staff_recovery or args.eligibility or args.identity_eligibility or args.allocation_review or args.journal_review or args.journal_enforcement or args.invoice_journal or args.cycle_closure or args.successor_cycle:
-        with review.disposable_cluster(args.pg_bin,managed_role_probe=True,billing_driver=True,billing_authorization=args.authorization,billing_staff_recovery=args.staff_recovery,billing_eligibility=args.eligibility,billing_identity_eligibility=args.identity_eligibility,billing_allocation_review=args.allocation_review,billing_journal_review=args.journal_review,billing_journal_enforcement=args.journal_enforcement,billing_invoice_journal=args.invoice_journal,billing_cycle_closure=args.cycle_closure,billing_successor_cycle=args.successor_cycle) as (execute,run_billing_driver):
+    if args.driver or args.authorization or args.staff_recovery or args.eligibility or args.identity_eligibility or args.allocation_review or args.journal_review or args.journal_enforcement or args.invoice_journal or args.cycle_closure or args.successor_cycle or args.successor_invoice:
+        with review.disposable_cluster(args.pg_bin,managed_role_probe=True,billing_driver=True,billing_authorization=args.authorization,billing_staff_recovery=args.staff_recovery,billing_eligibility=args.eligibility,billing_identity_eligibility=args.identity_eligibility,billing_allocation_review=args.allocation_review,billing_journal_review=args.journal_review,billing_journal_enforcement=args.journal_enforcement,billing_invoice_journal=args.invoice_journal,billing_cycle_closure=args.cycle_closure,billing_successor_cycle=args.successor_cycle,billing_successor_invoice=args.successor_invoice) as (execute,run_billing_driver):
             managed.apply_staged_checkpoint(review,execute,staged)
             run_billing_driver()
         print('PASS: actual private pg driver integration; scratch cluster destroyed; no release authorization.')

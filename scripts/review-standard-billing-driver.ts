@@ -8,7 +8,8 @@ import {createBillingFixtureAdapter,BillingFixtureError,type BillingFixtureConne
 import {createBillingReviewService} from '../src/http/billing-review-service.ts';
 
 const socket=process.argv[2];
-const successorCycle=process.argv[3]==='--successor-cycle';
+const successorInvoice=process.argv[3]==='--successor-invoice';
+const successorCycle=process.argv[3]==='--successor-cycle'||successorInvoice;
 const cycleClosure=process.argv[3]==='--cycle-closure'||successorCycle;
 const invoiceJournal=process.argv[3]==='--invoice-journal'||cycleClosure;
 const journalEnforcement=process.argv[3]==='--journal-enforcement'||invoiceJournal;
@@ -53,8 +54,8 @@ function adapter(fault:Fault={}){
     assert.equal(ended,false);
     const r=await client.query(statement,parameters===undefined?undefined:[...parameters]);
     if((statement.includes('fixture_api.quote(')||statement.includes('fixture_api.journal_quote(')||statement.includes('fixture_api.successor_quote('))&&fault.afterQuote)await fault.afterQuote();
-    if(statement.includes('fixture_api.successor_reserve(')&&fault.afterSuccessorReserve)await fault.afterSuccessorReserve();
-    if((statement.includes('fixture_api.invoice(')||statement.includes('fixture_api.journal_invoice('))&&fault.afterInvoice)await fault.afterInvoice();
+    if((statement.includes('fixture_api.successor_reserve(')||statement.includes('fixture_api.successor_invoice_reserve('))&&fault.afterSuccessorReserve)await fault.afterSuccessorReserve();
+    if((statement.includes('fixture_api.invoice(')||statement.includes('fixture_api.journal_invoice(')||statement.includes('fixture_api.successor_invoice('))&&fault.afterInvoice)await fault.afterInvoice();
     if(statement.includes('fixture_api.close_cycle(')&&fault.afterClose)await fault.afterClose();
     if(statement==='COMMIT'&&fault.afterCommit)throw Error('synthetic lost commit acknowledgment');
     return {rows:r.rows};
@@ -468,7 +469,48 @@ async function successorReview(priorQuoteId:string,priorInvoiceId:string){
  await assert.rejects(a.invoiceReserve(actor,{kind:'confirm-invoice',organizationId:org,accountId:account,quoteId:recovered.outcome.draftId!,requestId:id(122),confirm:true},signal()),failKind('denied'));
  await assert.rejects(observer.query('DELETE FROM tw_billing_journal_fixture.successor_cycles'),(e:unknown)=>!!e&&typeof e==='object'&&'code' in e&&e.code==='23514');
  await drain();
- console.log('PASS: immutable successor quotation; exact predecessor retained, alternate cycle denied, rollback and lost commit recovery, no successor invoice');
+ console.log('PASS: immutable successor quotation; exact predecessor retained, alternate cycle denied, rollback and lost commit recovery, no successor invoice yet');
+ if(successorInvoice)await successorInvoiceReview(cycle,priorQuoteId,priorInvoiceId,recovered.outcome.draftId!);
+}
+async function successorInvoiceReview(cycle:string,priorQuoteId:string,priorInvoiceId:string,quoteId:string){
+ const a=adapter();
+ const cmd={kind:'confirm-invoice',organizationId:org,accountId:account,quoteId,requestId:id(122),confirm:true} as const;
+ const reserve=(x:ReturnType<typeof adapter>,raw=cmd)=>x.successorInvoiceReserve(actor,cycle,raw,signal());
+ const execute=(x:ReturnType<typeof adapter>,raw:unknown=cmd,abort=signal())=>createBillingReviewService({runCommitted:(who,c,s)=>x.successorInvoice(who,cycle,c,s)}).execute(raw,async()=>actor,abort);
+ const load=()=>adapter().successorInvoiceLoad(actor,org,account,cycle,signal());
+ assert.equal(await load(),null);
+ await assert.rejects(execute(a),failKind('denied'));
+ await assert.rejects(reserve(a,{...cmd,quoteId:priorQuoteId}),failKind('denied'));
+ await assert.rejects(a.successorInvoiceReserve(actor,id(99),cmd,signal()),failKind('denied'));
+ for(const requestId of [id(116),id(117),id(120)])assert.equal(await reserve(a,{...cmd,requestId}),'blocked');
+ const before=await observer.query('SELECT revision::text AS revision FROM tw_billing_staff_fixture.revision WHERE org_id=$1::uuid',[org]);
+ await successorOverlap('fixture_api.successor_invoice_reserve(',hold=>reserve(adapter({afterSuccessorReserve:()=>hold,afterCommit:true})),()=>reserve(a,{...cmd,requestId:id(123)}));
+ const after=await observer.query('SELECT revision::text AS revision FROM tw_billing_staff_fixture.revision WHERE org_id=$1::uuid',[org]);
+ assert.equal(BigInt(after.rows[0].revision),BigInt(before.rows[0].revision)+1n);
+ const pending=await load();assert.ok(pending);assert.deepEqual(pending.command,cmd);assert.equal(pending.contractId,contract);assert.equal(pending.outcome.status,'not-observed');assert.equal(pending.priorInvoiceId,priorInvoiceId);
+ assert.equal(await reserve(a),'existing-reservation');
+ assert.equal(await reserve(a,{...cmd,requestId:id(123)}),'blocked');
+ await assert.rejects(execute(a,{...cmd,requestId:id(123)}),failKind('denied'));
+ await assert.rejects(a.successorInvoiceLoad({principalId:id(2),sessionId:actor.sessionId},org,account,cycle,signal()),failKind('denied'));
+ await observer.query("UPDATE tw_identity.principals SET state='locked' WHERE id=$1::uuid",[id(2)]);
+ await assert.rejects(execute(a),failKind('unavailable'));
+ assert.equal(await count('invoice_drafts'),1);
+ await observer.query("UPDATE tw_identity.principals SET state='active' WHERE id=$1::uuid",[id(2)]);
+ const cancel=new AbortController();
+ await assert.rejects(execute(adapter({afterInvoice:async()=>{cancel.abort();}}),cmd,cancel.signal));
+ assert.equal(await count('invoice_drafts'),1);assert.equal((await load())?.outcome.status,'not-observed');
+ await successorOverlap('fixture_api.successor_invoice(',hold=>execute(adapter({afterInvoice:()=>hold,afterCommit:true})),()=>execute(a));
+ const committed=await load();assert.ok(committed);assert.equal(committed.outcome.status,'committed-review-draft');assert.equal(committed.outcome.payable,false);
+ assert.notEqual(committed.outcome.draftId,priorInvoiceId);
+ assert.equal((await execute(a)).draftId,committed.outcome.draftId);
+ assert.equal(await count('invoice_drafts'),2);assert.equal(await count('quote_drafts'),2);
+ assert.equal((await a.cycleLoad(actor,org,account,signal()))?.invoiceId,priorInvoiceId);
+ assert.equal((await a.invoiceLoad(actor,org,account,signal()))?.outcome.draftId,priorInvoiceId);
+ assert.equal((await a.successorLoad(actor,org,account,cycle,signal())).outcome.draftId,quoteId);
+ const rows=await observer.query('SELECT count(*)::int AS n FROM tw_billing_journal_fixture.successor_invoice_reservations');assert.equal(rows.rows[0].n,1);
+ await assert.rejects(observer.query('DELETE FROM tw_billing_journal_fixture.successor_invoice_reservations'),(e:unknown)=>!!e&&typeof e==='object'&&'code' in e&&e.code==='23514');
+ await drain();
+ console.log('PASS: successor invoice reservation and execution lock waits, exact replay, cancellation, stale eligibility, lost acknowledgment and distinct immutable nonpayable invoice history');
 }
 async function invoiceJournalReview(){
  const a=adapter();
@@ -552,9 +594,10 @@ async function invoiceJournalReview(){
  await assert.rejects(a.invoiceLoad(actor,org,account,signal()),failKind('denied'));
  if(cycleClosure)await assert.rejects(a.cycleLoad(actor,org,account,signal()),failKind('denied'));
  if(successorCycle)await assert.rejects(a.successorLoad(actor,org,account,id(119),signal()),failKind('denied'));
+ if(successorInvoice)await assert.rejects(a.successorInvoiceLoad(actor,org,account,id(119),signal()),failKind('denied'));
  const gates=await observer.query("SELECT (SELECT count(*) FROM tw_identity.data_intake_gate g CROSS JOIN LATERAL jsonb_each(to_jsonb(g)) j WHERE j.key~'enabled$' AND j.value='true'::jsonb)=0 AND NOT EXISTS(SELECT 1 FROM tw_attachment_http_private.registry) AND NOT EXISTS(SELECT 1 FROM tw_billing_private.invoice_drafts WHERE state<>'review-draft') AS closed");assert.equal(gates.rows[0].closed,true);
  await drain();
- console.log('PASS: exact invoice reservation handoff; original quote preserved; stale scope denied; cancellation rollback; lost acknowledgment recovery; one nonpayable invoice; deleted-session denial');
+ console.log('PASS: exact invoice reservation handoff; original quote preserved; stale scope denied; cancellation rollback; lost acknowledgment recovery; deleted-session denial');
 }
 
 async function main(){
