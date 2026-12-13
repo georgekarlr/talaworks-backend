@@ -102,4 +102,8 @@ docker run --rm --network none --user postgres --read-only \
     python3 -B scripts/review-standard-billing-concurrency.py --check --journal-enforcement
     echo "=== Actual PG17 exact reservation enforcement and denial of unbound writes ==="
     python3 -B scripts/review-standard-billing-concurrency.py --run --journal-enforcement --pg-bin /usr/lib/postgresql/17/bin
+    echo "=== Fixed invoice journal source preflight ==="
+    python3 -B scripts/review-standard-billing-concurrency.py --check --invoice-journal
+    echo "=== Actual PG17 exact nonpayable invoice reservation handoff ==="
+    python3 -B scripts/review-standard-billing-concurrency.py --run --invoice-journal --pg-bin /usr/lib/postgresql/17/bin
   '

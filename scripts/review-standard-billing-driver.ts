@@ -8,7 +8,8 @@ import {createBillingFixtureAdapter,BillingFixtureError,type BillingFixtureConne
 import {createBillingReviewService} from '../src/http/billing-review-service.ts';
 
 const socket=process.argv[2];
-const journalEnforcement=process.argv[3]==='--journal-enforcement';
+const invoiceJournal=process.argv[3]==='--invoice-journal';
+const journalEnforcement=process.argv[3]==='--journal-enforcement'||invoiceJournal;
 const journalReview=process.argv[3]==='--journal-review'||journalEnforcement;
 const allocationReview=process.argv[3]==='--allocation-review'||journalReview;
 const identityEligibility=process.argv[3]==='--identity-eligibility'||allocationReview;
@@ -50,7 +51,7 @@ function adapter(fault:Fault={}){
     assert.equal(ended,false);
     const r=await client.query(statement,parameters===undefined?undefined:[...parameters]);
     if(statement.includes('fixture_api.quote(')||statement.includes('fixture_api.journal_quote('))fault.afterQuote?.();
-    if(statement.includes('fixture_api.invoice(')&&fault.afterInvoice)await fault.afterInvoice();
+    if((statement.includes('fixture_api.invoice(')||statement.includes('fixture_api.journal_invoice('))&&fault.afterInvoice)await fault.afterInvoice();
     if(statement==='COMMIT'&&fault.afterCommit)throw Error('synthetic lost commit acknowledgment');
     return {rows:r.rows};
    },
@@ -365,11 +366,66 @@ async function journalEnforcementReview(){
  console.log('PASS: exact reserved quote enforcement; unbound and changed commands denied; cancellation rollback; lost commit recovered; invoice closed; deleted-session denial');
 }
 
+// Independent 91-source invoice handoff. The 90-source mode remains closed.
+async function invoiceJournalReview(){
+ const a=adapter();
+ const quote=quoteCommand(116) as Parameters<typeof a.journalReserve>[1];
+ const makeService=(x:ReturnType<typeof adapter>)=>createBillingReviewService({runCommitted:(who,cmd,abort)=>cmd.kind==='quote'?x.journalQuote(who,cmd,abort):x.journalInvoice(who,cmd,abort)});
+ const bound=makeService(a);
+ const execute=(raw:unknown)=>bound.execute(raw,async()=>actor,signal());
+ assert.equal(await a.invoiceLoad(actor,org,account,signal()),null);
+ assert.equal(await a.journalReserve(actor,quote,signal()),'reserved');
+ const q=await execute(quote);
+ const command={kind:'confirm-invoice',organizationId:org,accountId:account,quoteId:q.draftId,requestId:id(117),confirm:true} as const;
+ await assert.rejects(execute(command),failKind('denied'));
+ await assert.rejects(a.invoiceReserve(actor,{...command,quoteId:id(99)},signal()),failKind('denied'));
+ // Missing explicit confirmation is rejected by the command parser.
+ await assert.rejects(a.invoiceReserve(actor,{...command,confirm:false} as unknown as typeof command,signal()));
+ const unbound=createBillingReviewService(a);
+ await assert.rejects(unbound.execute(command,async()=>actor,signal()),failKind('denied'));
+ assert.equal(await count('invoice_drafts'),0);
+ // An actual committed reservation survives a lost acknowledgment.
+ await assert.rejects(adapter({afterCommit:true}).invoiceReserve(actor,command,signal()),failKind('unknown-outcome'));
+ const entry=await a.invoiceLoad(actor,org,account,signal());assert.ok(entry);
+ assert.equal(entry.contractId,contract);assert.deepEqual(entry.command,command);assert.equal(entry.outcome.status,'not-observed');
+ assert.equal(await a.invoiceReserve(actor,command,signal()),'existing-reservation');
+ assert.equal(await a.invoiceReserve(actor,{...command,requestId:id(118)},signal()),'blocked');
+ await assert.rejects(execute({...command,requestId:id(118)}),failKind('denied'));
+ await assert.rejects(execute({...command,quoteId:id(99)}),failKind('denied'));
+ await assert.rejects(a.invoiceLoad({principalId:id(2),sessionId:id(101)},org,account,signal()),failKind('denied'));
+ // A changed staff scope must still deny execution after reservation.
+ await observer.query("UPDATE tw_identity.principals SET state='locked' WHERE id=$1::uuid",[id(2)]);
+ await assert.rejects(execute(command),failKind('unavailable'));
+ assert.equal(await count('invoice_drafts'),0);
+ await observer.query("UPDATE tw_identity.principals SET state='active' WHERE id=$1::uuid",[id(2)]);
+ const cancel=new AbortController();
+ const cancelled=makeService(adapter({afterInvoice:async()=>{cancel.abort();}}));
+ await assert.rejects(cancelled.execute(command,async()=>actor,cancel.signal));
+ assert.equal(await count('invoice_drafts'),0);
+ assert.equal((await a.invoiceLoad(actor,org,account,signal()))?.outcome.status,'not-observed');
+ await assert.rejects(makeService(adapter({afterCommit:true})).execute(command,async()=>actor,signal()),failKind('unknown-outcome'));
+ const historical=await adapter().invoiceLoad(actor,org,account,signal());assert.ok(historical);
+ assert.equal(historical.outcome.status,'committed-review-draft');assert.equal(historical.outcome.payable,false);
+ assert.equal(historical.contractId,contract);assert.deepEqual(historical.command,command);
+ const replay=await execute(command);assert.equal(replay.draftId,historical.outcome.draftId);assert.equal(replay.payable,false);
+ assert.equal(await count('invoice_drafts'),1);assert.equal(await count('quote_drafts'),1);
+ assert.equal((await a.journalLoad(actor,org,account,signal()))?.outcome.draftId,q.draftId);
+ const rows=await observer.query('SELECT count(*)::int AS n FROM tw_billing_journal_fixture.invoice_reservations');assert.equal(rows.rows[0].n,1);
+ await assert.rejects(observer.query('DELETE FROM tw_billing_journal_fixture.invoice_reservations'),(e:unknown)=>!!e&&typeof e==='object'&&'code' in e&&e.code==='23514');
+ await observer.query('DELETE FROM auth.sessions WHERE id=$1::uuid',[actor.sessionId]);
+ await assert.rejects(execute(command),failKind('denied'));
+ await assert.rejects(a.invoiceLoad(actor,org,account,signal()),failKind('denied'));
+ const gates=await observer.query("SELECT (SELECT count(*) FROM tw_identity.data_intake_gate g CROSS JOIN LATERAL jsonb_each(to_jsonb(g)) j WHERE j.key~'enabled$' AND j.value='true'::jsonb)=0 AND NOT EXISTS(SELECT 1 FROM tw_attachment_http_private.registry) AND NOT EXISTS(SELECT 1 FROM tw_billing_private.invoice_drafts WHERE state<>'review-draft') AS closed");assert.equal(gates.rows[0].closed,true);
+ await drain();
+ console.log('PASS: exact invoice reservation handoff; original quote preserved; stale scope denied; cancellation rollback; lost acknowledgment recovery; one nonpayable invoice; deleted-session denial');
+}
+
 async function main(){
  await observer.connect();
  const endpoint=await observer.query("SELECT current_setting('data_directory') AS data,current_setting('tw_review.disposable',true) AS marker,current_setting('listen_addresses') AS listen,current_setting('server_version_num')::int AS version,inet_server_addr() IS NULL AS unix,session_user AS role");
  const ep=endpoint.rows[0];assert.equal(ep.data,socket.slice(0,-7)+'/data');assert.equal(ep.marker,'d3-fixture-v1');assert.equal(ep.listen,'');assert.ok(ep.version>=170000&&ep.version<=179999);assert.equal(ep.unix,true);assert.equal(ep.role,'supabase_admin');
  assert.equal(await count('quote_drafts'),0);assert.equal(await count('invoice_drafts'),0);
+ if(invoiceJournal){await invoiceJournalReview();return;}
  if(journalEnforcement){await journalEnforcementReview();return;}
  const a=adapter(),service=createBillingReviewService(a);
  assert.deepEqual(await a.discover(actor,org,signal()),[{accountId:account,contractId:contract,pricingVersion:'2026.12-standard-v1'}]);

@@ -247,3 +247,22 @@ class BillingConcurrencyReviewTests(unittest.TestCase):
         with patch.object(self.review,'MAX_TOTAL',sum(len(x[1]) for x in prefix)):
             with self.assertRaisesRegex(ValueError,'Journal enforcement byte budget exceeded'):
                 module.prepare(self.billing,self.managed,self.review,ROOT,journal_enforcement=True)
+
+    def test_invoice_journal_preserves_90_source_prefix(self):
+        prefix=module.prepare(self.billing,self.managed,self.review,ROOT,journal_enforcement=True)
+        staged=module.prepare(self.billing,self.managed,self.review,ROOT,invoice_journal=True)
+        self.assertEqual(staged[:90],prefix)
+        self.assertEqual(len(staged),91)
+        self.assertEqual(staged[-1][0],module.INVOICE_JOURNAL)
+        self.assertEqual(self.review.blob_sha(staged[-1][1]),module.INVOICE_JOURNAL_PIN)
+        self.assertEqual(staged[-1][2:],((),'supabase_admin'))
+
+    def test_invoice_journal_pin_and_budget(self):
+        original=self.review.read_sql
+        with patch.object(self.review,'read_sql',side_effect=lambda root,name: original(root,name)+(b'\n-- changed' if name==module.INVOICE_JOURNAL else b'')):
+            with self.assertRaisesRegex(ValueError,'Invoice journal pin mismatch'):
+                module.prepare(self.billing,self.managed,self.review,ROOT,invoice_journal=True)
+        prefix=module.prepare(self.billing,self.managed,self.review,ROOT,journal_enforcement=True)
+        with patch.object(self.review,'MAX_TOTAL',sum(len(x[1]) for x in prefix)):
+            with self.assertRaisesRegex(ValueError,'Invoice journal byte budget exceeded'):
+                module.prepare(self.billing,self.managed,self.review,ROOT,invoice_journal=True)
