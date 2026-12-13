@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {BILLING_COMMAND_PATH,BILLING_COMMAND_VERSION,createBillingQuoteCommandService,parseBillingQuoteOperation} from '../src/http/billing-review-command-service.ts';
-import {createBillingQuoteCommandCandidate} from '../src/workers/billing-command-candidate.ts';
+import {createBillingQuoteCommandCandidate,createOriginalBillingCommandCandidate} from '../src/workers/billing-command-candidate.ts';
+import {createBillingInvoiceCommandService,parseBillingInvoiceOperation} from '../src/http/billing-review-command-service.ts';
 import {createBillingReadCandidate} from '../src/workers/billing-read-candidate.ts';
 import {BILLING_READ_PATH} from '../src/http/billing-review-read-service.ts';
 const id=(n:number)=>'00000000-0000-4000-8000-'+String(n).padStart(12,'0');
@@ -77,4 +78,37 @@ test('separate read and command candidates recover lost acknowledgment without i
  assert.equal((await mutations(post(BILLING_COMMAND_PATH,execute))).status,503);
  const history=await refresh();assert.equal(history.quote.outcome.draftId,detail.draftId);assert.equal(history.quote.outcome.payable,false);
  assert.equal(reservations,1);assert.equal(executions,1);assert.equal(reads,3);
+});
+
+const invoiceCommand={kind:'confirm-invoice',organizationId:command.organizationId,accountId:command.accountId,quoteId:detail.draftId,requestId:'00000000-0000-4000-8000-000000000098',confirm:true} as const;
+const invoiceOp=(kind:'reserve-invoice'|'execute-invoice',cmd:unknown=invoiceCommand)=>({kind,confirm:true,command:cmd});
+test('invoice command service admits only explicit exact invoice operations and returns nonpayable receipt',async()=>{
+ const calls:string[]=[];
+ const port={async invoiceReserve(a:unknown,c:unknown){assert.deepEqual(a,actor);assert.deepEqual(c,invoiceCommand);calls.push('reserve');return 'reserved';},async journalInvoice(a:unknown,c:unknown){assert.deepEqual(a,actor);assert.deepEqual(c,invoiceCommand);calls.push('execute');return {draftId:'00000000-0000-4000-8000-000000000099'};}};
+ const service=createBillingInvoiceCommandService(port,()=>time);
+ const signal=new AbortController().signal;
+ for(const bad of [{...invoiceOp('reserve-invoice'),confirm:false},invoiceOp('execute-invoice',{...invoiceCommand,confirm:false}),invoiceOp('reserve-invoice',command),invoiceOp('reserve-invoice',{...invoiceCommand,payable:true}),invoiceOp('reserve-invoice',{...invoiceCommand,requestId:invoiceCommand.quoteId})]){
+  assert.throws(()=>parseBillingInvoiceOperation(bad));await assert.rejects(service.run(bad,async()=>actor,signal));
+ }
+ assert.equal(calls.length,0);
+ assert.deepEqual((await service.run(invoiceOp('reserve-invoice'),async()=>actor,signal)).payload,{status:'reserved'});
+ const result=await service.run(invoiceOp('execute-invoice'),async()=>actor,signal);
+ assert.equal(result.kind,'execute-invoice');assert.deepEqual(result.command,invoiceCommand);
+ assert.deepEqual(result.payload,{contractVersion:'2026.12-billing-review-v1',kind:'confirm-invoice',organizationId:invoiceCommand.organizationId,accountId:invoiceCommand.accountId,requestId:invoiceCommand.requestId,draftId:'00000000-0000-4000-8000-000000000099',status:'review-draft',payable:false});
+ assert.deepEqual(calls,['reserve','execute']);
+});
+test('combined original command candidate is default-disabled and does not dispatch on failed verification or lost acknowledgment',async()=>{
+ let reserve=0,executeCount=0,quotes=0;
+ const port={async journalReserve(){quotes++;return 'reserved';},async journalQuote(){quotes++;return detail;},async invoiceReserve(){reserve++;throw Error('lost acknowledgment');},async journalInvoice(){executeCount++;return {draftId:detail.draftId};}};
+ const config={apiOrigin:'https://api.fixture.test',frontendOrigin:'https://app.fixture.test',verify:async()=>actor,limit:async()=>true,port,clock:()=>time};
+ const post=(body:unknown)=>new Request(config.apiOrigin+BILLING_COMMAND_PATH,{method:'POST',headers:{authorization:'Bearer a.b.c',origin:config.frontendOrigin,'content-type':'application/json'},body:JSON.stringify(body)});
+ assert.equal((await createOriginalBillingCommandCandidate(config)(post(invoiceOp('reserve-invoice')))).status,503);
+ const run=createOriginalBillingCommandCandidate({...config,candidateReviewed:true});
+ assert.equal((await run(post(invoiceOp('reserve-invoice')))).status,503);
+ assert.equal(reserve,1);assert.equal(executeCount,0);assert.equal(quotes,0);
+ assert.equal((await run(post({...invoiceOp('execute-invoice'),confirm:false}))).status,400);
+ assert.equal(executeCount,0);
+ let verifications=0;
+ const stale=createOriginalBillingCommandCandidate({...config,candidateReviewed:true,verify:async()=>++verifications===1?actor:{...actor,sessionId:'00000000-0000-4000-8000-000000000099'}});
+ assert.equal((await stale(post(invoiceOp('execute-invoice')))).status,503);assert.equal(executeCount,0);
 });

@@ -7,8 +7,8 @@ import pg from 'pg';
 import {createBillingFixtureAdapter,BillingFixtureError,type BillingFixtureConnection} from '../src/http/billing-review-fixture-adapter.ts';
 import {createBillingReviewService} from '../src/http/billing-review-service.ts';
 import {createBillingReadService} from '../src/http/billing-review-read-service.ts';
-import {BILLING_COMMAND_PATH,createBillingQuoteCommandService} from '../src/http/billing-review-command-service.ts';
-import {createBillingQuoteCommandCandidate} from '../src/workers/billing-command-candidate.ts';
+import {BILLING_COMMAND_PATH,createBillingQuoteCommandService,createBillingInvoiceCommandService} from '../src/http/billing-review-command-service.ts';
+import {createOriginalBillingCommandCandidate} from '../src/workers/billing-command-candidate.ts';
 import {createBillingReadCandidate} from '../src/workers/billing-read-candidate.ts';
 import {BILLING_READ_PATH} from '../src/http/billing-review-read-service.ts';
 
@@ -610,7 +610,7 @@ async function invoiceJournalReview(){
  await expectOriginal(null,null,false);
  const operation=(kind:'reserve-quote'|'execute-quote',command=quote)=>({kind,confirm:true,command});
  const nativeCommand=(x:ReturnType<typeof adapter>)=>createBillingQuoteCommandService(x);
- const throughHttp=createBillingQuoteCommandCandidate({apiOrigin:'https://api.fixture.test',frontendOrigin:'https://app.fixture.test',candidateReviewed:true,port:a,verify:async()=>actor,limit:async()=>true});
+ const throughHttp=createOriginalBillingCommandCandidate({apiOrigin:'https://api.fixture.test',frontendOrigin:'https://app.fixture.test',candidateReviewed:true,port:a,verify:async()=>actor,limit:async()=>true});
  const post=(raw:unknown)=>throughHttp(new Request('https://api.fixture.test'+BILLING_COMMAND_PATH,{method:'POST',headers:{authorization:'Bearer a.b.c',origin:'https://app.fixture.test','content-type':'application/json'},body:JSON.stringify(raw)}));
  const readHttp=createBillingReadCandidate({apiOrigin:'https://api.fixture.test',frontendOrigin:'https://app.fixture.test',candidateReviewed:true,port:a,verify:async()=>actor,limit:async()=>true});
  const readCycle=async()=>{
@@ -656,7 +656,15 @@ async function invoiceJournalReview(){
  await assert.rejects(unbound.execute(command,async()=>actor,signal()),failKind('denied'));
  assert.equal(await count('invoice_drafts'),0);
  // An actual committed reservation survives a lost acknowledgment.
- await assert.rejects(adapter({afterCommit:true}).invoiceReserve(actor,command,signal()),failKind('unknown-outcome'));
+ const invoiceOp=(kind:'reserve-invoice'|'execute-invoice',c=command)=>({kind,confirm:true,command:c});
+ const invoiceService=(x:ReturnType<typeof adapter>)=>createBillingInvoiceCommandService(x);
+ if(successorDiscovery){
+  await assert.rejects(invoiceService(a).run(invoiceOp('execute-invoice'),async()=>actor,signal()),failKind('denied'));
+  await assert.rejects(invoiceService(a).run(invoiceOp('reserve-invoice',{...command,quoteId:id(99)}),async()=>actor,signal()),failKind('denied'));
+  await assert.rejects(invoiceService(adapter({afterCommit:true})).run(invoiceOp('reserve-invoice'),async()=>actor,signal()),failKind('unknown-outcome'));
+  const pending=await readCycle();assert.deepEqual(pending.invoice.command,command);assert.equal(pending.invoice.outcome.status,'not-observed');
+  const response=await post(invoiceOp('reserve-invoice'));assert.equal(response.status,200);assert.equal((await response.json()).payload.status,'existing-reservation');
+ }else await assert.rejects(adapter({afterCommit:true}).invoiceReserve(actor,command,signal()),failKind('unknown-outcome'));
  const entry=await a.invoiceLoad(actor,org,account,signal());assert.ok(entry);
  assert.equal(entry.contractId,contract);assert.deepEqual(entry.command,command);assert.equal(entry.outcome.status,'not-observed');
  await expectOriginal('committed-review-draft','not-observed',false);
@@ -675,11 +683,19 @@ async function invoiceJournalReview(){
  await assert.rejects(cancelled.execute(command,async()=>actor,cancel.signal));
  assert.equal(await count('invoice_drafts'),0);
  assert.equal((await a.invoiceLoad(actor,org,account,signal()))?.outcome.status,'not-observed');
- await assert.rejects(makeService(adapter({afterCommit:true})).execute(command,async()=>actor,signal()),failKind('unknown-outcome'));
+ if(successorDiscovery)await assert.rejects(invoiceService(adapter({afterCommit:true})).run(invoiceOp('execute-invoice'),async()=>actor,signal()),failKind('unknown-outcome'));
+ else await assert.rejects(makeService(adapter({afterCommit:true})).execute(command,async()=>actor,signal()),failKind('unknown-outcome'));
  const historical=await adapter().invoiceLoad(actor,org,account,signal());assert.ok(historical);
  assert.equal(historical.outcome.status,'committed-review-draft');assert.equal(historical.outcome.payable,false);
  assert.equal(historical.contractId,contract);assert.deepEqual(historical.command,command);
  const replay=await execute(command);assert.equal(replay.draftId,historical.outcome.draftId);assert.equal(replay.payable,false);
+ if(successorDiscovery){
+  const response=await post(invoiceOp('execute-invoice'));assert.equal(response.status,200);
+  const out=await response.json();assert.equal(out.payload.draftId,replay.draftId);assert.equal(out.payload.payable,false);assert.deepEqual(out.command,command);
+  const observed=await readCycle();assert.equal(observed.invoice.outcome.draftId,replay.draftId);
+  assert.equal((await post(invoiceOp('execute-invoice',{...command,requestId:id(118)}))).status,503);
+  console.log('PASS: invoice command transport exact parent, lost acknowledgments and single nonpayable draft');
+ }
  await expectOriginal('committed-review-draft','committed-review-draft',false);
  assert.equal(await count('invoice_drafts'),1);assert.equal(await count('quote_drafts'),1);
  assert.equal((await a.journalLoad(actor,org,account,signal()))?.outcome.draftId,q.draftId);
@@ -701,6 +717,7 @@ async function invoiceJournalReview(){
   await assert.rejects(execute(command),failKind('denied'));
   await assert.rejects(a.journalReserve(actor,quote,signal()),failKind('denied'));
   await assert.rejects(a.invoiceReserve(actor,command,signal()),failKind('denied'));
+  if(successorDiscovery){assert.equal((await post(invoiceOp('reserve-invoice'))).status,503);assert.equal((await post(invoiceOp('execute-invoice'))).status,503);}
   assert.equal((await a.journalLoad(actor,org,account,signal()))?.outcome.draftId,q.draftId);
   assert.equal((await a.invoiceLoad(actor,org,account,signal()))?.outcome.draftId,replay.draftId);
   await assert.rejects(a.cycleLoad({principalId:id(2),sessionId:id(101)},org,account,signal()),failKind('denied'));
