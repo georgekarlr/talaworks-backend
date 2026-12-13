@@ -8,7 +8,8 @@ import {createBillingFixtureAdapter,BillingFixtureError,type BillingFixtureConne
 import {createBillingReviewService} from '../src/http/billing-review-service.ts';
 
 const socket=process.argv[2];
-const invoiceJournal=process.argv[3]==='--invoice-journal';
+const cycleClosure=process.argv[3]==='--cycle-closure';
+const invoiceJournal=process.argv[3]==='--invoice-journal'||cycleClosure;
 const journalEnforcement=process.argv[3]==='--journal-enforcement'||invoiceJournal;
 const journalReview=process.argv[3]==='--journal-review'||journalEnforcement;
 const allocationReview=process.argv[3]==='--allocation-review'||journalReview;
@@ -376,6 +377,10 @@ async function invoiceJournalReview(){
  assert.equal(await a.invoiceLoad(actor,org,account,signal()),null);
  assert.equal(await a.journalReserve(actor,quote,signal()),'reserved');
  const q=await execute(quote);
+ if(cycleClosure){
+  assert.equal(await a.cycleLoad(actor,org,account,signal()),null);
+  assert.equal(await a.closeCycle(actor,org,account,q.draftId,id(99),true,signal()),'blocked');
+ }
  const command={kind:'confirm-invoice',organizationId:org,accountId:account,quoteId:q.draftId,requestId:id(117),confirm:true} as const;
  await assert.rejects(execute(command),failKind('denied'));
  await assert.rejects(a.invoiceReserve(actor,{...command,quoteId:id(99)},signal()),failKind('denied'));
@@ -415,9 +420,33 @@ async function invoiceJournalReview(){
  assert.equal((await a.journalLoad(actor,org,account,signal()))?.outcome.draftId,q.draftId);
  const rows=await observer.query('SELECT count(*)::int AS n FROM tw_billing_journal_fixture.invoice_reservations');assert.equal(rows.rows[0].n,1);
  await assert.rejects(observer.query('DELETE FROM tw_billing_journal_fixture.invoice_reservations'),(e:unknown)=>!!e&&typeof e==='object'&&'code' in e&&e.code==='23514');
+ if(cycleClosure){
+  assert.equal(await a.cycleLoad(actor,org,account,signal()),null);
+  await assert.rejects(a.closeCycle(actor,org,account,q.draftId,replay.draftId,false as true,signal()),failKind('unavailable'));
+  assert.equal(await a.closeCycle(actor,org,account,q.draftId,id(99),true,signal()),'blocked');
+  const before=await observer.query('SELECT revision::text AS revision FROM tw_billing_staff_fixture.revision WHERE org_id=$1::uuid',[org]);
+  await assert.rejects(adapter({afterCommit:true}).closeCycle(actor,org,account,q.draftId,replay.draftId,true,signal()),failKind('unknown-outcome'));
+  const closed=await adapter().cycleLoad(actor,org,account,signal());
+  assert.deepEqual(closed,{status:'closed',organizationId:org,accountId:account,quoteId:q.draftId,invoiceId:replay.draftId,payable:false});
+  assert.equal(await a.closeCycle(actor,org,account,q.draftId,replay.draftId,true,signal()),'already-closed');
+  assert.equal(await a.closeCycle(actor,org,account,q.draftId,id(99),true,signal()),'blocked');
+  const after=await observer.query('SELECT revision::text AS revision FROM tw_billing_staff_fixture.revision WHERE org_id=$1::uuid',[org]);
+  assert.equal(BigInt(after.rows[0].revision),BigInt(before.rows[0].revision)+1n);
+  await assert.rejects(execute(quote),failKind('denied'));
+  await assert.rejects(execute(command),failKind('denied'));
+  await assert.rejects(a.journalReserve(actor,quote,signal()),failKind('denied'));
+  await assert.rejects(a.invoiceReserve(actor,command,signal()),failKind('denied'));
+  assert.equal((await a.journalLoad(actor,org,account,signal()))?.outcome.draftId,q.draftId);
+  assert.equal((await a.invoiceLoad(actor,org,account,signal()))?.outcome.draftId,replay.draftId);
+  await assert.rejects(a.cycleLoad({principalId:id(2),sessionId:id(101)},org,account,signal()),failKind('denied'));
+  await assert.rejects(observer.query('DELETE FROM tw_billing_journal_fixture.closed_cycles'),(e:unknown)=>!!e&&typeof e==='object'&&'code' in e&&e.code==='23514');
+  assert.equal(await count('quote_drafts'),1);assert.equal(await count('invoice_drafts'),1);
+  console.log('PASS: immutable cycle closure; lost acknowledgment recovered; exact historical drafts preserved; further writes denied');
+ }
  await observer.query('DELETE FROM auth.sessions WHERE id=$1::uuid',[actor.sessionId]);
  await assert.rejects(execute(command),failKind('denied'));
  await assert.rejects(a.invoiceLoad(actor,org,account,signal()),failKind('denied'));
+ if(cycleClosure)await assert.rejects(a.cycleLoad(actor,org,account,signal()),failKind('denied'));
  const gates=await observer.query("SELECT (SELECT count(*) FROM tw_identity.data_intake_gate g CROSS JOIN LATERAL jsonb_each(to_jsonb(g)) j WHERE j.key~'enabled$' AND j.value='true'::jsonb)=0 AND NOT EXISTS(SELECT 1 FROM tw_attachment_http_private.registry) AND NOT EXISTS(SELECT 1 FROM tw_billing_private.invoice_drafts WHERE state<>'review-draft') AS closed");assert.equal(gates.rows[0].closed,true);
  await drain();
  console.log('PASS: exact invoice reservation handoff; original quote preserved; stale scope denied; cancellation rollback; lost acknowledgment recovery; one nonpayable invoice; deleted-session denial');

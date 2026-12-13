@@ -266,3 +266,22 @@ class BillingConcurrencyReviewTests(unittest.TestCase):
         with patch.object(self.review,'MAX_TOTAL',sum(len(x[1]) for x in prefix)):
             with self.assertRaisesRegex(ValueError,'Invoice journal byte budget exceeded'):
                 module.prepare(self.billing,self.managed,self.review,ROOT,invoice_journal=True)
+
+    def test_cycle_closure_preserves_91_source_prefix(self):
+        prefix=module.prepare(self.billing,self.managed,self.review,ROOT,invoice_journal=True)
+        staged=module.prepare(self.billing,self.managed,self.review,ROOT,cycle_closure=True)
+        self.assertEqual(staged[:91],prefix)
+        self.assertEqual(len(staged),92)
+        self.assertEqual(staged[-1][0],module.CYCLE_CLOSURE)
+        self.assertEqual(self.review.blob_sha(staged[-1][1]),module.CYCLE_CLOSURE_PIN)
+        self.assertEqual(staged[-1][2:],((),'supabase_admin'))
+
+    def test_cycle_closure_pin_and_budget(self):
+        original=self.review.read_sql
+        with patch.object(self.review,'read_sql',side_effect=lambda root,name: original(root,name)+(b'\n-- changed' if name==module.CYCLE_CLOSURE else b'')):
+            with self.assertRaisesRegex(ValueError,'Cycle closure pin mismatch'):
+                module.prepare(self.billing,self.managed,self.review,ROOT,cycle_closure=True)
+        prefix=module.prepare(self.billing,self.managed,self.review,ROOT,invoice_journal=True)
+        with patch.object(self.review,'MAX_TOTAL',sum(len(x[1]) for x in prefix)):
+            with self.assertRaisesRegex(ValueError,'Cycle closure byte budget exceeded'):
+                module.prepare(self.billing,self.managed,self.review,ROOT,cycle_closure=True)

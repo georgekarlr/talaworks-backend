@@ -106,4 +106,8 @@ docker run --rm --network none --user postgres --read-only \
     python3 -B scripts/review-standard-billing-concurrency.py --check --invoice-journal
     echo "=== Actual PG17 exact nonpayable invoice reservation handoff ==="
     python3 -B scripts/review-standard-billing-concurrency.py --run --invoice-journal --pg-bin /usr/lib/postgresql/17/bin
+    echo "=== Fixed completed-cycle closure source preflight ==="
+    python3 -B scripts/review-standard-billing-concurrency.py --check --cycle-closure
+    echo "=== Actual PG17 immutable review cycle closure ==="
+    python3 -B scripts/review-standard-billing-concurrency.py --run --cycle-closure --pg-bin /usr/lib/postgresql/17/bin
   '

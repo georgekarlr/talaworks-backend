@@ -35,6 +35,8 @@ const BIND="SELECT set_config('request.jwt.claims',$1,true),set_config('request.
 const QUOTE="SELECT tw_billing_review_fixture_api.quote($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::integer,$6::integer,$7::text) AS value";
 const INVOICE="SELECT tw_billing_review_fixture_api.invoice($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::boolean) AS value";
 const RECONCILE="SELECT tw_billing_review_fixture_api.reconcile($1::uuid,$2::uuid,$3::uuid,$4::text,$5::uuid,$6::integer,$7::integer,$8::text,$9::uuid) AS value";
+const CLOSE_CYCLE="SELECT tw_billing_review_fixture_api.close_cycle($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::boolean) AS value";
+const CYCLE_LOAD="SELECT tw_billing_review_fixture_api.cycle_load($1::uuid,$2::uuid) AS value";
 const INVOICE_RESERVE="SELECT tw_billing_review_fixture_api.invoice_reserve($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::boolean) AS value";
 const INVOICE_LOAD="SELECT tw_billing_review_fixture_api.invoice_load($1::uuid,$2::uuid) AS value";
 const JOURNAL_INVOICE="SELECT tw_billing_review_fixture_api.journal_invoice($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::boolean) AS value";
@@ -98,6 +100,18 @@ export function parseFixtureOutcome(raw:unknown,command:BillingReviewCommand):Bi
 }
 export type BillingFixtureReservation='reserved'|'existing-reservation'|'blocked';
 export type BillingFixtureJournalEntry=Readonly<{command:Readonly<BillingReviewCommand>;outcome:BillingFixtureOutcome}>;
+export type FixtureClosedCycle=Readonly<{status:'closed';organizationId:string;accountId:string;quoteId:string;invoiceId:string;payable:false}>;
+export type FixtureClosureStatus='closed'|'already-closed'|'blocked';
+function parseClosureStatus(raw:unknown):FixtureClosureStatus{
+ if(!obj(raw)||!exact(raw,['status'])||(raw.status!=='closed'&&raw.status!=='already-closed'&&raw.status!=='blocked'))return unavailable();
+ return raw.status;
+}
+export function parseFixtureClosedCycle(raw:unknown,org:string,account:string):FixtureClosedCycle|null{
+ if(!id(org)||!id(account))return unavailable();
+ if(raw===null)return null;
+ if(!obj(raw)||!exact(raw,['status','organizationId','accountId','quoteId','invoiceId','payable'])||raw.status!=='closed'||raw.organizationId!==org||raw.accountId!==account||!id(raw.quoteId)||!id(raw.invoiceId)||raw.payable!==false)return unavailable();
+ return Object.freeze({status:'closed',organizationId:org,accountId:account,quoteId:raw.quoteId,invoiceId:raw.invoiceId,payable:false});
+}
 export type BillingFixtureInvoiceJournal=Readonly<BillingFixtureJournalEntry&{contractId:string}>;
 export function parseFixtureInvoiceJournal(raw:unknown,organizationId:string,accountId:string):BillingFixtureInvoiceJournal|null{
  if(!id(organizationId)||!id(accountId))return unavailable();
@@ -122,11 +136,19 @@ export function parseFixtureJournalEntry(raw:unknown,organizationId:string,accou
  if(command.organizationId!==organizationId||command.accountId!==accountId)return unavailable();
  return Object.freeze({command:Object.freeze(command),outcome:parseFixtureOutcome(raw.outcome,command)});
 }
-export function createBillingFixtureAdapter(connections:BillingFixtureConnections,clock:()=>number=Date.now):BillingReviewTransactionPort&{discover(actor:BillingReviewActor,organizationId:string,signal:AbortSignal):Promise<readonly BillingFixtureAccount[]>;reconcile(actor:BillingReviewActor,command:BillingReviewCommand,signal:AbortSignal):Promise<BillingFixtureOutcome>;journalReserve(actor:BillingReviewActor,command:BillingReviewCommand,signal:AbortSignal):Promise<BillingFixtureReservation>;journalLoad(actor:BillingReviewActor,organizationId:string,accountId:string,signal:AbortSignal):Promise<BillingFixtureJournalEntry|null>;journalQuote(actor:BillingReviewActor,command:BillingReviewCommand,signal:AbortSignal):Promise<unknown>;invoiceReserve(actor:BillingReviewActor,command:BillingReviewCommand,signal:AbortSignal):Promise<BillingFixtureReservation>;invoiceLoad(actor:BillingReviewActor,organizationId:string,accountId:string,signal:AbortSignal):Promise<BillingFixtureInvoiceJournal|null>;journalInvoice(actor:BillingReviewActor,command:BillingReviewCommand,signal:AbortSignal):Promise<unknown>}{
+export function createBillingFixtureAdapter(connections:BillingFixtureConnections,clock:()=>number=Date.now):BillingReviewTransactionPort&{discover(actor:BillingReviewActor,organizationId:string,signal:AbortSignal):Promise<readonly BillingFixtureAccount[]>;reconcile(actor:BillingReviewActor,command:BillingReviewCommand,signal:AbortSignal):Promise<BillingFixtureOutcome>;journalReserve(actor:BillingReviewActor,command:BillingReviewCommand,signal:AbortSignal):Promise<BillingFixtureReservation>;journalLoad(actor:BillingReviewActor,organizationId:string,accountId:string,signal:AbortSignal):Promise<BillingFixtureJournalEntry|null>;journalQuote(actor:BillingReviewActor,command:BillingReviewCommand,signal:AbortSignal):Promise<unknown>;invoiceReserve(actor:BillingReviewActor,command:BillingReviewCommand,signal:AbortSignal):Promise<BillingFixtureReservation>;invoiceLoad(actor:BillingReviewActor,organizationId:string,accountId:string,signal:AbortSignal):Promise<BillingFixtureInvoiceJournal|null>;journalInvoice(actor:BillingReviewActor,command:BillingReviewCommand,signal:AbortSignal):Promise<unknown>;closeCycle(actor:BillingReviewActor,organizationId:string,accountId:string,quoteId:string,invoiceId:string,confirm:true,signal:AbortSignal):Promise<FixtureClosureStatus>;cycleLoad(actor:BillingReviewActor,organizationId:string,accountId:string,signal:AbortSignal):Promise<FixtureClosedCycle|null>}{
  return Object.freeze({
   discover(actor,organizationId,signal){
    if(!id(organizationId))return Promise.reject(new BillingFixtureError('unavailable'));
    return fixtureTransaction(connections,actor,signal,async c=>parseFixtureAccountDiscovery(oneValue(await c.query(ACCOUNTS,[organizationId]))));
+  },
+  closeCycle(actor,organizationId,accountId,quoteId,invoiceId,confirm,signal){
+   if(!id(organizationId)||!id(accountId)||!id(quoteId)||!id(invoiceId)||confirm!==true)return Promise.reject(new BillingFixtureError('unavailable'));
+   return fixtureTransaction(connections,actor,signal,async c=>parseClosureStatus(oneValue(await c.query(CLOSE_CYCLE,[organizationId,accountId,quoteId,invoiceId,true]))));
+  },
+  cycleLoad(actor,organizationId,accountId,signal){
+   if(!id(organizationId)||!id(accountId))return Promise.reject(new BillingFixtureError('unavailable'));
+   return fixtureTransaction(connections,actor,signal,async c=>parseFixtureClosedCycle(oneValue(await c.query(CYCLE_LOAD,[organizationId,accountId])),organizationId,accountId));
   },
   invoiceReserve(actor,raw,signal){
    const command=parseBillingReviewCommand(raw);
