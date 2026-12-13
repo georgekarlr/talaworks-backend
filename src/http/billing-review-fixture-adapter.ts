@@ -35,6 +35,8 @@ const BIND="SELECT set_config('request.jwt.claims',$1,true),set_config('request.
 const QUOTE="SELECT tw_billing_review_fixture_api.quote($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::integer,$6::integer,$7::text) AS value";
 const INVOICE="SELECT tw_billing_review_fixture_api.invoice($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::boolean) AS value";
 const RECONCILE="SELECT tw_billing_review_fixture_api.reconcile($1::uuid,$2::uuid,$3::uuid,$4::text,$5::uuid,$6::integer,$7::integer,$8::text,$9::uuid) AS value";
+const JOURNAL_RESERVE="SELECT tw_billing_review_fixture_api.journal_reserve($1::uuid,$2::uuid,$3::uuid,$4::text,$5::uuid,$6::integer,$7::integer,$8::text,$9::uuid) AS value";
+const JOURNAL_LOAD="SELECT tw_billing_review_fixture_api.journal_load($1::uuid,$2::uuid) AS value";
 const ACCOUNTS="SELECT tw_billing_review_fixture_api.accounts($1::uuid) AS value";
 
 async function fixtureTransaction<T>(connections:BillingFixtureConnections,actor:BillingReviewActor,signal:AbortSignal,work:(c:BillingFixtureConnection)=>Promise<T>):Promise<T>{
@@ -90,15 +92,40 @@ export function parseFixtureOutcome(raw:unknown,command:BillingReviewCommand):Bi
  if(raw.status==='committed-review-draft'&&id(raw.draftId))return Object.freeze({kind:command.kind,organizationId:command.organizationId,accountId:command.accountId,requestId:command.requestId,status:raw.status,draftId:raw.draftId,payable:false});
  return unavailable();
 }
-export function createBillingFixtureAdapter(connections:BillingFixtureConnections,clock:()=>number=Date.now):BillingReviewTransactionPort&{discover(actor:BillingReviewActor,organizationId:string,signal:AbortSignal):Promise<readonly BillingFixtureAccount[]>;reconcile(actor:BillingReviewActor,command:BillingReviewCommand,signal:AbortSignal):Promise<BillingFixtureOutcome>}{
+export type BillingFixtureReservation='reserved'|'existing-reservation'|'blocked';
+export type BillingFixtureJournalEntry=Readonly<{command:Readonly<BillingReviewCommand>;outcome:BillingFixtureOutcome}>;
+function commandArgs(command:BillingReviewCommand):readonly unknown[]{
+ return command.kind==='quote'?[command.organizationId,command.accountId,command.requestId,command.kind,command.contractId,command.additionalDatabaseGb,command.managedStorageTb,command.interval,null]:[command.organizationId,command.accountId,command.requestId,command.kind,null,null,null,null,command.quoteId];
+}
+export function parseFixtureReservation(raw:unknown):BillingFixtureReservation{
+ if(!obj(raw)||!exact(raw,['status'])||(raw.status!=='reserved'&&raw.status!=='existing-reservation'&&raw.status!=='blocked'))return unavailable();
+ return raw.status;
+}
+export function parseFixtureJournalEntry(raw:unknown,organizationId:string,accountId:string):BillingFixtureJournalEntry|null{
+ if(!id(organizationId)||!id(accountId))return unavailable();
+ if(raw===null)return null;
+ if(!obj(raw)||!exact(raw,['command','outcome']))return unavailable();
+ const command=parseBillingReviewCommand(raw.command);
+ if(command.organizationId!==organizationId||command.accountId!==accountId)return unavailable();
+ return Object.freeze({command:Object.freeze(command),outcome:parseFixtureOutcome(raw.outcome,command)});
+}
+export function createBillingFixtureAdapter(connections:BillingFixtureConnections,clock:()=>number=Date.now):BillingReviewTransactionPort&{discover(actor:BillingReviewActor,organizationId:string,signal:AbortSignal):Promise<readonly BillingFixtureAccount[]>;reconcile(actor:BillingReviewActor,command:BillingReviewCommand,signal:AbortSignal):Promise<BillingFixtureOutcome>;journalReserve(actor:BillingReviewActor,command:BillingReviewCommand,signal:AbortSignal):Promise<BillingFixtureReservation>;journalLoad(actor:BillingReviewActor,organizationId:string,accountId:string,signal:AbortSignal):Promise<BillingFixtureJournalEntry|null>}{
  return Object.freeze({
   discover(actor,organizationId,signal){
    if(!id(organizationId))return Promise.reject(new BillingFixtureError('unavailable'));
    return fixtureTransaction(connections,actor,signal,async c=>parseFixtureAccountDiscovery(oneValue(await c.query(ACCOUNTS,[organizationId]))));
   },
+  journalReserve(actor,raw,signal){
+   const command=parseBillingReviewCommand(raw);
+   return fixtureTransaction(connections,actor,signal,async c=>parseFixtureReservation(oneValue(await c.query(JOURNAL_RESERVE,commandArgs(command)))));
+  },
+  journalLoad(actor,organizationId,accountId,signal){
+   if(!id(organizationId)||!id(accountId))return Promise.reject(new BillingFixtureError('unavailable'));
+   return fixtureTransaction(connections,actor,signal,async c=>parseFixtureJournalEntry(oneValue(await c.query(JOURNAL_LOAD,[organizationId,accountId])),organizationId,accountId));
+  },
   reconcile(actor,raw,signal){
    const command=parseBillingReviewCommand(raw);
-   const args=command.kind==='quote'?[command.organizationId,command.accountId,command.requestId,command.kind,command.contractId,command.additionalDatabaseGb,command.managedStorageTb,command.interval,null]:[command.organizationId,command.accountId,command.requestId,command.kind,null,null,null,null,command.quoteId];
+   const args=commandArgs(command);
    return fixtureTransaction(connections,actor,signal,async c=>parseFixtureOutcome(oneValue(await c.query(RECONCILE,args)),command));
   },
   runCommitted(actor,raw,signal){

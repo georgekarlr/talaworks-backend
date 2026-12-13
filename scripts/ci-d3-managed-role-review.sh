@@ -91,4 +91,8 @@ docker run --rm --network none --user postgres --read-only \
     python3 -B scripts/review-standard-billing-concurrency.py --check --allocation-review
     echo "=== Actual PG17 allocation insertion race and immutability ==="
     python3 -B scripts/review-standard-billing-concurrency.py --run --allocation-review --pg-bin /usr/lib/postgresql/17/bin
+    echo "=== Fixed durable journal source preflight ==="
+    python3 -B scripts/review-standard-billing-concurrency.py --check --journal-review
+    echo "=== Actual PG17 durable reservation and historical recovery ==="
+    python3 -B scripts/review-standard-billing-concurrency.py --run --journal-review --pg-bin /usr/lib/postgresql/17/bin
   '

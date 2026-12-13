@@ -8,7 +8,8 @@ import {createBillingFixtureAdapter,BillingFixtureError,type BillingFixtureConne
 import {createBillingReviewService} from '../src/http/billing-review-service.ts';
 
 const socket=process.argv[2];
-const allocationReview=process.argv[3]==='--allocation-review';
+const journalReview=process.argv[3]==='--journal-review';
+const allocationReview=process.argv[3]==='--allocation-review'||journalReview;
 const identityEligibility=process.argv[3]==='--identity-eligibility'||allocationReview;
 const eligibility=process.argv[3]==='--eligibility'||identityEligibility;
 const staffRecovery=process.argv[3]==='--staff-recovery'||eligibility;
@@ -240,6 +241,32 @@ async function allocationChangeFirst(service:ReturnType<typeof createBillingRevi
  }finally{await writer.end();if(contender)await contender;}
  await drain();
 }
+async function durableJournalReview(service:ReturnType<typeof createBillingReviewService>){
+ const command=quoteCommand(110) as Parameters<ReturnType<typeof adapter>['journalReserve']>[1];
+ const fresh=adapter();
+ assert.equal(await fresh.journalLoad(actor,org,account,signal()),null);
+ const prior=await count('quote_drafts');
+ // A real committed reservation with a deliberately lost acknowledgment.
+ await assert.rejects(adapter({afterCommit:true}).journalReserve(actor,command,signal()),failKind('unknown-outcome'));
+ await drain();
+ const recovered=adapter();
+ const entry=await recovered.journalLoad(actor,org,account,signal());assert.ok(entry);
+ assert.deepEqual(entry.command,command);assert.equal(entry.outcome.status,'not-observed');assert.equal(entry.outcome.draftId,null);
+ assert.equal(await recovered.journalReserve(actor,command,signal()),'existing-reservation');
+ assert.equal(await recovered.journalReserve(actor,{...command,requestId:id(111)},signal()),'blocked');
+ assert.equal(await count('quote_drafts'),prior);
+ await assert.rejects(recovered.journalLoad({principalId:id(2),sessionId:id(101)},org,account,signal()),failKind('denied'));
+ const q=await service.execute(command,async()=>actor,signal());
+ await drain();
+ const historical=await adapter().journalLoad(actor,org,account,signal());assert.ok(historical);
+ assert.deepEqual(historical.command,command);assert.equal(historical.outcome.status,'committed-review-draft');assert.equal(historical.outcome.draftId,q.draftId);assert.equal(historical.outcome.payable,false);
+ assert.equal(await recovered.journalReserve(actor,command,signal()),'existing-reservation');
+ assert.equal(await count('quote_drafts'),prior+1);
+ const rows=await observer.query('SELECT count(*)::int AS n FROM tw_billing_journal_fixture.reservations');assert.equal(rows.rows[0].n,1);
+ await assert.rejects(observer.query("UPDATE tw_billing_journal_fixture.reservations SET request_id=$1::uuid",[id(112)]),(e:unknown)=>!!e&&typeof e==='object'&&'code' in e&&e.code==='23514');
+ await drain();
+ console.log('PASS: durable synthetic journal reservation survives disconnected clients and lost commit acknowledgment; exact historical draft recovered without resubmission');
+}
 async function reconcileCommitted(a:ReturnType<typeof adapter>,invoice:Parameters<typeof a.reconcile>[1]){
  const committed=await a.reconcile(actor,quoteCommand(74) as Parameters<typeof a.reconcile>[1],signal());
  assert.equal(committed.status,'committed-review-draft');assert.equal(committed.payable,false);
@@ -333,7 +360,9 @@ async function main(){
    await staffChangeFirst(service);await drain();
    if(eligibility)await eligibilityChanges(service);
    if(allocationReview)await allocationChangeFirst(service);
+   if(journalReview)await durableJournalReview(service);
    await invoiceDeletionFirst(service);
+   if(journalReview)await assert.rejects(a.journalLoad(actor,org,account,signal()),failKind('denied'));
    await assert.rejects(a.reconcile(actor,invoice as Parameters<typeof a.reconcile>[1],signal()),failKind('denied'));
   }else await deletionFirst(service);
  }else{
@@ -342,7 +371,7 @@ async function main(){
  }
  await assert.rejects(service.execute(quoteCommand(75),async()=>actor,signal()),failKind('denied'));
  await assert.rejects(a.discover(actor,org,signal()),failKind('denied'));
- assert.equal(await count('quote_drafts'),allocationReview?21:identityEligibility?19:eligibility?13:staffRecovery?6:authorization?3:2);assert.equal(await count('invoice_drafts'),authorization?2:1);
+ assert.equal(await count('quote_drafts'),journalReview?22:allocationReview?21:identityEligibility?19:eligibility?13:staffRecovery?6:authorization?3:2);assert.equal(await count('invoice_drafts'),authorization?2:1);
  const gates=await observer.query("SELECT (SELECT count(*) FROM tw_identity.data_intake_gate g CROSS JOIN LATERAL jsonb_each(to_jsonb(g)) j WHERE j.key~'enabled$' AND j.value='true'::jsonb)=0 AND NOT EXISTS(SELECT 1 FROM tw_attachment_http_private.registry) AND NOT EXISTS(SELECT 1 FROM tw_billing_private.invoice_drafts WHERE state<>'review-draft') AS closed");
  assert.equal(gates.rows[0].closed,true);
  await drain();
