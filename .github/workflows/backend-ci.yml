@@ -1,7 +1,11 @@
 name: Backend CI
 
 on:
-  # Manual final-product verification; no intermediate branch-triggered CI.
+  # Review-only automation on the existing D3 development branch.
+  # Manual dispatch remains available for deliberate verification.
+  push:
+    branches:
+      - d3-recovery-operator-discovery
   workflow_dispatch:
 
 permissions:
@@ -52,7 +56,7 @@ jobs:
 
   d3-managed-role-review:
     name: D3 PostgreSQL 17 managed-role experiment
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/d3-recovery-operator-discovery'
+    if: github.ref == 'refs/heads/d3-recovery-operator-discovery' && (github.event_name == 'workflow_dispatch' || github.event_name == 'push')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
