@@ -676,11 +676,13 @@ async function invoiceJournalReview(){
  // A changed staff scope must still deny execution after reservation.
  await observer.query("UPDATE tw_identity.principals SET state='locked' WHERE id=$1::uuid",[id(2)]);
  await assert.rejects(execute(command),failKind('unavailable'));
+ if(successorDiscovery){assert.equal((await post(invoiceOp('execute-invoice'))).status,503);assert.equal((await readCycle()).invoice.outcome.status,'not-observed');}
  assert.equal(await count('invoice_drafts'),0);
  await observer.query("UPDATE tw_identity.principals SET state='active' WHERE id=$1::uuid",[id(2)]);
  const cancel=new AbortController();
  const cancelled=makeService(adapter({afterInvoice:async()=>{cancel.abort();}}));
- await assert.rejects(cancelled.execute(command,async()=>actor,cancel.signal));
+ if(successorDiscovery)await assert.rejects(invoiceService(adapter({afterInvoice:async()=>{cancel.abort();}})).run(invoiceOp('execute-invoice'),async()=>actor,cancel.signal));
+ else await assert.rejects(cancelled.execute(command,async()=>actor,cancel.signal));
  assert.equal(await count('invoice_drafts'),0);
  assert.equal((await a.invoiceLoad(actor,org,account,signal()))?.outcome.status,'not-observed');
  if(successorDiscovery)await assert.rejects(invoiceService(adapter({afterCommit:true})).run(invoiceOp('execute-invoice'),async()=>actor,signal()),failKind('unknown-outcome'));
@@ -694,6 +696,7 @@ async function invoiceJournalReview(){
   const out=await response.json();assert.equal(out.payload.draftId,replay.draftId);assert.equal(out.payload.payable,false);assert.deepEqual(out.command,command);
   const observed=await readCycle();assert.equal(observed.invoice.outcome.draftId,replay.draftId);
   assert.equal((await post(invoiceOp('execute-invoice',{...command,requestId:id(118)}))).status,503);
+  console.log('PASS: invoice workspace handoff rejects changed staff scope and recovers cancelled or lost acknowledgment without duplicate invoice');
   console.log('PASS: invoice command transport exact parent, lost acknowledgments and single nonpayable draft');
  }
  await expectOriginal('committed-review-draft','committed-review-draft',false);

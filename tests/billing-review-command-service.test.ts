@@ -112,3 +112,24 @@ test('combined original command candidate is default-disabled and does not dispa
  const stale=createOriginalBillingCommandCandidate({...config,candidateReviewed:true,verify:async()=>++verifications===1?actor:{...actor,sessionId:'00000000-0000-4000-8000-000000000099'}});
  assert.equal((await stale(post(invoiceOp('execute-invoice')))).status,503);assert.equal(executeCount,0);
 });
+
+test('invoice HTTP handoff recovers exact pending and committed evidence after uncertain responses without mutation from reads',async()=>{
+ let reserved=false,committed=false,reservations=0,executions=0,reads=0;
+ const config={apiOrigin:'https://api.fixture.test',frontendOrigin:'https://app.fixture.test',candidateReviewed:true,verify:async()=>actor,limit:async()=>true};
+ const quoteOutcome={kind:'quote',organizationId:command.organizationId,accountId:command.accountId,requestId:command.requestId,status:'committed-review-draft',draftId:detail.draftId,payable:false};
+ const invoiceId='00000000-0000-4000-8000-000000000099';
+ const mutations=createOriginalBillingCommandCandidate({...config,clock:()=>time,port:{
+  async journalReserve(){throw Error('unexpected quote command');},async journalQuote(){throw Error('unexpected quote command');},
+  async invoiceReserve(_actor,cmd){assert.deepEqual(cmd,invoiceCommand);reservations++;reserved=true;throw Error('lost reservation acknowledgment');},
+  async journalInvoice(_actor,cmd){assert.deepEqual(cmd,invoiceCommand);executions++;assert.ok(reserved);committed=true;throw Error('lost execution acknowledgment');}
+ }});
+ const read=createBillingReadCandidate({...config,port:{async read(){reads++;return {references:[{accountId:command.accountId,contractId:command.contractId,pricingVersion:'2026.12-standard-v1'}],quote:{command,outcome:quoteOutcome},invoice:reserved?{contractId:command.contractId,command:invoiceCommand,outcome:{kind:'confirm-invoice',organizationId:command.organizationId,accountId:command.accountId,requestId:invoiceCommand.requestId,status:committed?'committed-review-draft':'not-observed',draftId:committed?invoiceId:null,payable:false}}:null,closure:null,successor:null};}}});
+ const post=(path:string,body:unknown)=>new Request(config.apiOrigin+path,{method:'POST',headers:{authorization:'Bearer a.b.c',origin:config.frontendOrigin,'content-type':'application/json'},body:JSON.stringify(body)});
+ const refresh=async()=>{const r=await read(post(BILLING_READ_PATH,{kind:'cycle-history',organizationId:command.organizationId,accountId:command.accountId,contractId:command.contractId}));assert.equal(r.status,200);return (await r.json()).payload;};
+ assert.equal((await refresh()).invoice,null);
+ assert.equal((await mutations(post(BILLING_COMMAND_PATH,invoiceOp('reserve-invoice')))).status,503);
+ const pending=await refresh();assert.deepEqual(pending.invoice.command,invoiceCommand);assert.equal(pending.invoice.outcome.status,'not-observed');assert.equal(executions,0);
+ assert.equal((await mutations(post(BILLING_COMMAND_PATH,invoiceOp('execute-invoice')))).status,503);
+ const committedHistory=await refresh();assert.equal(committedHistory.invoice.outcome.draftId,invoiceId);assert.equal(committedHistory.invoice.outcome.payable,false);
+ assert.equal(reservations,1);assert.equal(executions,1);assert.equal(reads,3);
+});
