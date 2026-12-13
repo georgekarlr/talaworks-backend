@@ -46,3 +46,14 @@ test('reserved billing review route stays unavailable without calling an upstrea
   assert.equal(r.status,503);assert.equal(called,0);
  }finally{await new Promise<void>((resolve,reject)=>server.close(e=>e?reject(e):resolve()));}
 });
+
+test('unmounted billing read candidate is unavailable on the existing application',async()=>{
+ let calls=0;
+ const server=createApp(undefined,async()=>{calls++;throw Error('unexpected upstream');});
+ await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
+ try{
+  const a=server.address();assert.ok(a&&typeof a!=='string');
+  const r=await fetch('http://127.0.0.1:'+a.port+'/api/v1/billing/review/read',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({kind:'discover',organizationId:id(1)})});
+  assert.ok([404,503].includes(r.status));assert.equal(calls,0);
+ }finally{await new Promise<void>((resolve,reject)=>server.close(e=>e?reject(e):resolve()));}
+});

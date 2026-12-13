@@ -6,6 +6,7 @@ import {networkInterfaces} from 'node:os';
 import pg from 'pg';
 import {createBillingFixtureAdapter,BillingFixtureError,type BillingFixtureConnection} from '../src/http/billing-review-fixture-adapter.ts';
 import {createBillingReviewService} from '../src/http/billing-review-service.ts';
+import {createBillingReadService} from '../src/http/billing-review-read-service.ts';
 
 const socket=process.argv[2];
 const successorClosure=process.argv[3]==='--successor-closure';
@@ -551,6 +552,17 @@ async function successorClosureReview(cycle:string,priorQuoteId:string,priorInvo
  await assert.rejects(observer.query('DELETE FROM tw_billing_journal_fixture.successor_closed_cycles'),(e:unknown)=>!!e&&typeof e==='object'&&'code' in e&&e.code==='23514');
  assert.equal(await count('quote_drafts'),2);assert.equal(await count('invoice_drafts'),2);
  await drain();
+ const reader=createBillingReadService(a),verify=async()=>actor;
+ const discovered=await reader.read({kind:'discover',organizationId:org},verify,signal());
+ assert.ok(discovered.payload.references.some(r=>r.accountId===account&&r.contractId===contract));
+ const readRequest={kind:'completed-history',organizationId:org,accountId:account,contractId:contract,cycleId:cycle} as const;
+ const history=await reader.read(readRequest,verify,signal());
+ assert.equal(history.kind,'completed-history');assert.ok('successor' in history.payload&&history.payload.successor);
+ assert.equal(history.payload.successor.closure.invoiceId,invoiceId);assert.equal(history.payload.closure.invoiceId,priorInvoiceId);
+ await assert.rejects(reader.read({...readRequest,contractId:id(99)},verify,signal()),failKind('denied'));
+ await assert.rejects(reader.read(readRequest,async()=>({principalId:id(2),sessionId:actor.sessionId}),signal()),failKind('denied'));
+ await drain();
+ console.log('PASS: authorized single-transaction completed billing history and exact contract/payer denial');
  console.log('PASS: terminal successor closure contention, cancellation, lost acknowledgment, immutable read-only histories and denial of further writes');
 }
 async function invoiceJournalReview(){
@@ -636,7 +648,7 @@ async function invoiceJournalReview(){
  if(cycleClosure)await assert.rejects(a.cycleLoad(actor,org,account,signal()),failKind('denied'));
  if(successorCycle)await assert.rejects(a.successorLoad(actor,org,account,id(119),signal()),failKind('denied'));
  if(successorInvoice)await assert.rejects(a.successorInvoiceLoad(actor,org,account,id(119),signal()),failKind('denied'));
- if(successorClosure)await assert.rejects(a.successorClosureLoad(actor,org,account,id(119),signal()),failKind('denied'));
+ if(successorClosure){await assert.rejects(a.successorClosureLoad(actor,org,account,id(119),signal()),failKind('denied'));await assert.rejects(createBillingReadService(a).read({kind:'completed-history',organizationId:org,accountId:account,contractId:contract,cycleId:id(119)},async()=>actor,signal()),failKind('denied'));}
  const gates=await observer.query("SELECT (SELECT count(*) FROM tw_identity.data_intake_gate g CROSS JOIN LATERAL jsonb_each(to_jsonb(g)) j WHERE j.key~'enabled$' AND j.value='true'::jsonb)=0 AND NOT EXISTS(SELECT 1 FROM tw_attachment_http_private.registry) AND NOT EXISTS(SELECT 1 FROM tw_billing_private.invoice_drafts WHERE state<>'review-draft') AS closed");assert.equal(gates.rows[0].closed,true);
  await drain();
  console.log('PASS: exact invoice reservation handoff; original quote preserved; stale scope denied; cancellation rollback; lost acknowledgment recovery; deleted-session denial');
