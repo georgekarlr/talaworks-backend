@@ -16,3 +16,9 @@ export function createCombinedBillingReviewCandidate(config:Config){
   return Promise.resolve(Response.json({error:'SERVICE_UNAVAILABLE'},{status:503,headers:{'cache-control':'private, no-store','x-content-type-options':'nosniff','content-security-policy':"default-src 'none'"}}));
  };
 }
+
+// The distributed variant cannot silently fall back to isolate-local admission.
+export function createDistributedBillingReviewCandidate(config:Config&Readonly<{distributed:NonNullable<Config['distributed']>}>){
+ if(typeof config.distributed?.admit!=='function')throw Error('BILLING_REVIEW_UNAVAILABLE');
+ return createCombinedBillingReviewCandidate(config);
+}

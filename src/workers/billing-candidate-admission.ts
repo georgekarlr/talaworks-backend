@@ -3,9 +3,12 @@ import type {BillingReviewActor} from '../http/billing-review-service.ts';
 import {normalizeStorageRequest} from './storage-request.ts';
 import {withinStorageDeadline} from './ledger-request-admission.ts';
 import {ApiError} from '../http/gateway.ts';
+import type {BillingDistributedAdmission} from './billing-distributed-admission.ts';
+import {BILLING_READ_PATH} from '../http/billing-review-read-service.ts';
+import {BILLING_COMMAND_PATH} from '../http/billing-review-command-service.ts';
 const bearer=/^Bearer [A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
 const httpsOrigin=(v:string)=>{try{return v.startsWith('https://')&&new URL(v).origin===v;}catch{return false;}};
-export type BillingCandidateAdmission=Readonly<{apiOrigin:string;frontendOrigin:string;candidateReviewed?:boolean;verify:(token:string,signal:AbortSignal)=>Promise<BillingReviewActor>;limit:(request:Request,signal:AbortSignal)=>Promise<boolean>}>;
+export type BillingCandidateAdmission=Readonly<{apiOrigin:string;frontendOrigin:string;candidateReviewed?:boolean;verify:(token:string,signal:AbortSignal)=>Promise<BillingReviewActor>;limit:(request:Request,signal:AbortSignal)=>Promise<boolean>;distributed?:BillingDistributedAdmission}>;
 const actorId=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(v);
 function pinActor(v:BillingReviewActor):BillingReviewActor{
  if(!v||!actorId(v.principalId)||!actorId(v.sessionId))throw Error('BILLING_REVIEW_UNAVAILABLE');
@@ -23,7 +26,9 @@ export function createBillingAdmissionBudget(){
 }
 export function createBillingCandidateAdmission(config:BillingCandidateAdmission,path:string,parse:(raw:unknown)=>unknown,run:(raw:unknown,verify:()=>Promise<BillingReviewActor>,signal:AbortSignal)=>Promise<unknown>,budget=createBillingAdmissionBudget()){
  const {apiOrigin,frontendOrigin,verify,limit}=config;
- const reviewed=config.candidateReviewed===true;
+ const reviewed=config.candidateReviewed===true,distributed=config.distributed;
+ const lane=path===BILLING_READ_PATH?'read':path===BILLING_COMMAND_PATH?'command':null;
+ if(distributed&&(!lane||typeof distributed.admit!=='function'))throw Error('BILLING_REVIEW_UNAVAILABLE');
  if(!httpsOrigin(apiOrigin)||!httpsOrigin(frontendOrigin)||typeof verify!=='function'||typeof limit!=='function'||typeof parse!=='function'||typeof run!=='function')throw Error('BILLING_REVIEW_UNAVAILABLE');
  return async(request:Request):Promise<Response>=>{
   const headers=new Headers({'cache-control':'private, no-store','x-content-type-options':'nosniff','content-security-policy':"default-src 'none'"});
@@ -57,6 +62,7 @@ export function createBillingCandidateAdmission(config:BillingCandidateAdmission
    // Verify and freeze identity before consuming the body; reject mutable
    // verifier objects and recheck the canonical actor at the service boundary.
    const pinned=pinActor(await tracked(()=>verify(auth.slice(7),signal)));
+   if(distributed&&await tracked(()=>distributed.admit(pinned,lane!,signal))!==true)return error(429,'RATE_LIMITED');
    const checked=async()=>{const now=pinActor(await withinStorageDeadline(signal,()=>verify(auth.slice(7),signal)));if(now.principalId!==pinned.principalId||now.sessionId!==pinned.sessionId)throw Error('BILLING_READ_UNAVAILABLE');return now;};
    const normalized=await normalizeStorageRequest(request,{kind:'json',length:length===null?null:Number(length),max:length===null?1024:Number(length),headers:new Headers({'content-type':'application/json'})},signal);
    let raw:unknown;try{raw=await normalized.json();parse(raw);}catch{return error(400,'INVALID_REQUEST');}

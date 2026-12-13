@@ -366,3 +366,48 @@ test('hosted RPC rejects late revocation, redirect, oversized result and uncerta
   await assert.rejects(port.journalReserve(actor,q,sig()));await assert.rejects(port.journalReserve(actor,q,sig()));assert.equal(sent,1);
  }
 });
+
+import {createDistributedBillingReviewCandidate} from '../src/workers/billing-combined-candidate.ts';
+import {createBillingDistributedAdmission,parseBillingRateRequest,BILLING_RATE_VERSION,type BillingRateRequest} from '../src/workers/billing-distributed-admission.ts';
+test('distributed billing admission shares principal allowance across candidate instances and session changes',async()=>{
+ const {f,config,post}=combinedFixture(),seen:BillingRateRequest[]=[];
+ const consumed=new Map<string,number>();
+ const provider={async consume(request:BillingRateRequest){
+  seen.push(request);const n=consumed.get(request.principalId)??0;consumed.set(request.principalId,n+1);
+  return {...request,status:n<2?'admitted':'limited'};
+ }};
+ const distributed=createBillingDistributedAdmission({provider,reviewed:true});
+ const one=createDistributedBillingReviewCandidate({...config,distributed,candidateReviewed:true});
+ const two=createDistributedBillingReviewCandidate({...config,distributed,candidateReviewed:true,verify:async()=>({...actor,sessionId:id(99)})});
+ const discovery={kind:'discover',organizationId:id(1)};
+ assert.equal((await one(post(BILLING_COMMAND_PATH,raw))).status,200);
+ assert.equal((await two(post(BILLING_READ_PATH,discovery))).status,200);
+ assert.equal((await one(post(BILLING_READ_PATH,discovery))).status,429);
+ assert.deepEqual(seen,[{version:BILLING_RATE_VERSION,principalId:actor.principalId,lane:'command'},{version:BILLING_RATE_VERSION,principalId:actor.principalId,lane:'read'},{version:BILLING_RATE_VERSION,principalId:actor.principalId,lane:'read'}]);
+ assert.deepEqual(f.calls,['reserve']);
+ assert.ok(seen.every(Object.isFrozen));
+});
+test('distributed billing candidate rejects unavailable, disabled or substituted admission before business operation',async()=>{
+ const {f,config,post}=combinedFixture();let calls=0;
+ assert.throws(()=>createDistributedBillingReviewCandidate({...config,distributed:undefined!,candidateReviewed:true}));
+ const provider={async consume(request:BillingRateRequest){calls++;return {...request,status:'admitted'};}};
+ const disabled=createDistributedBillingReviewCandidate({...config,candidateReviewed:true,distributed:createBillingDistributedAdmission({provider})});
+ assert.equal((await disabled(post(BILLING_COMMAND_PATH,raw))).status,503);assert.equal(calls,0);
+ for(const patch of [{principalId:id(99)},{lane:'read'},{version:'invalid'},{status:'unknown'},{extra:true}]){
+  const run=createDistributedBillingReviewCandidate({...config,candidateReviewed:true,distributed:createBillingDistributedAdmission({reviewed:true,provider:{async consume(request){calls++;return {...request,status:'admitted',...patch};}}})});
+  assert.equal((await run(post(BILLING_COMMAND_PATH,raw))).status,503);
+ }
+ const failed=createDistributedBillingReviewCandidate({...config,candidateReviewed:true,distributed:createBillingDistributedAdmission({reviewed:true,provider:{async consume(){calls++;throw Error('unavailable');}}})});
+ assert.equal((await failed(post(BILLING_COMMAND_PATH,raw))).status,503);assert.equal(calls,6);assert.deepEqual(f.calls,[]);
+ for(const bad of [{version:BILLING_RATE_VERSION,principalId:id(1),lane:'payment'},{version:BILLING_RATE_VERSION,principalId:id(1),lane:'read',sessionId:id(2)}])assert.throws(()=>parseBillingRateRequest(bad));
+});
+test('distributed admission is after verified identity and before body and command; cancelled consumption is never refunded or retried',async()=>{
+ const {f,config,post}=combinedFixture();let calls=0,finish!:()=>void,started!:()=>void;
+ const held=new Promise<void>(r=>{finish=r;}),ready=new Promise<void>(r=>{started=r;});
+ const distributed=createBillingDistributedAdmission({reviewed:true,provider:{async consume(request){calls++;started();await held;return {...request,status:'admitted'};}}});
+ const bad=createDistributedBillingReviewCandidate({...config,candidateReviewed:true,distributed,verify:async()=>{throw Error('not authenticated');}});
+ assert.equal((await bad(post(BILLING_COMMAND_PATH,raw))).status,503);assert.equal(calls,0);
+ const run=createDistributedBillingReviewCandidate({...config,candidateReviewed:true,distributed});
+ const c=new AbortController(),pending=run(post(BILLING_COMMAND_PATH,raw,c.signal));await ready;
+ c.abort();assert.equal((await pending).status,503);finish();await held;assert.equal(calls,1);assert.deepEqual(f.calls,[]);
+});
