@@ -75,4 +75,8 @@ docker run --rm --network none --user postgres --read-only \
     python3 -B scripts/review-standard-billing-concurrency.py --check --authorization
     echo "=== Actual PostgreSQL 17 connected authorization races ==="
     python3 -B scripts/review-standard-billing-concurrency.py --run --authorization --pg-bin /usr/lib/postgresql/17/bin
+    echo "=== Fixed staff scope and read-only recovery source preflight ==="
+    python3 -B scripts/review-standard-billing-concurrency.py --check --staff-recovery
+    echo "=== Actual PG17 staff grant concurrency, invoice session deletion and recovery ==="
+    python3 -B scripts/review-standard-billing-concurrency.py --run --staff-recovery --pg-bin /usr/lib/postgresql/17/bin
   '

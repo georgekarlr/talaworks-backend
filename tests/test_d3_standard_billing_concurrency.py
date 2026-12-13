@@ -134,3 +134,21 @@ class BillingConcurrencyReviewTests(unittest.TestCase):
         with patch.object(self.review,'MAX_TOTAL',sum(len(x[1]) for x in prefix)):
             with self.assertRaisesRegex(ValueError,'Session fence byte budget exceeded'):
                 module.prepare(self.billing,self.managed,self.review,ROOT,authorization=True)
+
+    def test_staff_recovery_preserves_84_source_prefix(self):
+        prefix=module.prepare(self.billing,self.managed,self.review,ROOT,authorization=True)
+        staged=module.prepare(self.billing,self.managed,self.review,ROOT,staff_recovery=True)
+        self.assertEqual(staged[:84],prefix)
+        self.assertEqual(len(staged),85)
+        self.assertEqual(staged[-1][0],module.STAFF_RECOVERY)
+        self.assertEqual(self.review.blob_sha(staged[-1][1]),module.STAFF_RECOVERY_PIN)
+
+    def test_staff_recovery_pin_and_budget(self):
+        original=self.review.read_sql
+        with patch.object(self.review,'read_sql',side_effect=lambda root,name: original(root,name)+(b'\n-- changed' if name==module.STAFF_RECOVERY else b'')):
+            with self.assertRaisesRegex(ValueError,'Staff recovery pin mismatch'):
+                module.prepare(self.billing,self.managed,self.review,ROOT,staff_recovery=True)
+        prefix=module.prepare(self.billing,self.managed,self.review,ROOT,authorization=True)
+        with patch.object(self.review,'MAX_TOTAL',sum(len(x[1]) for x in prefix)):
+            with self.assertRaisesRegex(ValueError,'Staff recovery byte budget exceeded'):
+                module.prepare(self.billing,self.managed,self.review,ROOT,staff_recovery=True)

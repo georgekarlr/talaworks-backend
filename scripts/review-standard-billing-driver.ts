@@ -8,7 +8,8 @@ import {createBillingFixtureAdapter,BillingFixtureError,type BillingFixtureConne
 import {createBillingReviewService} from '../src/http/billing-review-service.ts';
 
 const socket=process.argv[2];
-const authorization=process.argv[3]==='--authorization';
+const staffRecovery=process.argv[3]==='--staff-recovery';
+const authorization=process.argv[3]==='--authorization'||staffRecovery;
 assert.equal(process.argv.length,authorization?4:3);
 assert.ok(typeof process.getuid==='function'&&process.getuid()!==0,'Unprivileged scratch process required');
 assert.deepEqual(Object.keys(networkInterfaces()).sort(),['lo']);
@@ -118,6 +119,58 @@ async function reverseRevocation(service:ReturnType<typeof createBillingReviewSe
   await writer.end();
  }
 }
+async function staffChangeFirst(service:ReturnType<typeof createBillingReviewService>){
+ const q=await service.execute(quoteCommand(79),async()=>actor,signal());
+ const command={kind:'confirm-invoice',organizationId:org,accountId:account,quoteId:q.draftId,requestId:id(80),confirm:true};
+ const writer=newClient('tw-billing-staff-writer');
+ let contender:Promise<{ok:boolean;error?:unknown}>|undefined;
+ try{
+  await writer.connect();await writer.query('BEGIN');
+  await writer.query("SET LOCAL lock_timeout='5s'");
+  await writer.query('SELECT 1 FROM tw_identity.organizations WHERE id=$1::uuid FOR UPDATE',[org]);
+  await writer.query("INSERT INTO tw_identity.group_grants(org_id,group_id,principal_id,preset) VALUES($1::uuid,$2::uuid,$3::uuid,'Viewer')",[org,id(21),id(3)]);
+  contender=service.execute(command,async()=>actor,signal()).then(()=>({ok:true}),error=>({ok:false,error}));
+  await waitActivity(app,'fixture_api.invoice(',true);
+  await writer.query('COMMIT');
+  const result=await contender;
+  assert.equal(result.ok,false);assert.ok(failKind('conflict')(result.error));
+  await assert.rejects(service.execute(command,async()=>actor,signal()),failKind('unavailable'));
+  assert.equal(await count('invoice_drafts'),2);
+  const current=await service.execute(quoteCommand(81),async()=>actor,signal());
+  assert.ok('billableMembers' in current);assert.equal(current.billableMembers,3);assert.equal(current.monthlyTotalCents,4600);
+  await observer.query('DELETE FROM tw_identity.group_grants WHERE org_id=$1::uuid AND group_id=$2::uuid AND principal_id=$3::uuid',[org,id(21),id(3)]);
+  console.log('PASS: staff addition-first overlap; stale confirmation blocked, fresh quote counts added staff, synthetic grant removed');
+ }finally{await writer.end();if(contender)await contender;}
+}
+async function reconcileCommitted(a:ReturnType<typeof adapter>,invoice:Parameters<typeof a.reconcile>[1]){
+ const committed=await a.reconcile(actor,quoteCommand(74) as Parameters<typeof a.reconcile>[1],signal());
+ assert.equal(committed.status,'committed-review-draft');assert.equal(committed.payable,false);
+ const stored=await observer.query('SELECT id::text AS id FROM tw_billing_private.quote_drafts WHERE request_id=$1::uuid',[id(74)]);
+ assert.equal(committed.draftId,stored.rows[0].id);
+ const missing=await a.reconcile(actor,quoteCommand(73) as Parameters<typeof a.reconcile>[1],signal());
+ assert.equal(missing.status,'not-observed');assert.equal(missing.draftId,null);
+ const confirmed=await a.reconcile(actor,invoice,signal());assert.equal(confirmed.status,'committed-review-draft');
+ await assert.rejects(a.reconcile(actor,{...quoteCommand(74),additionalDatabaseGb:6} as Parameters<typeof a.reconcile>[1],signal()),failKind('unavailable'));
+ await assert.rejects(a.reconcile({principalId:id(2),sessionId:id(101)},invoice,signal()),failKind('denied'));
+ assert.equal(await count('quote_drafts'),2);assert.equal(await count('invoice_drafts'),1);
+ console.log('PASS: scoped historical request reconciliation; exact committed identity, not-observed is nonterminal, no new draft');
+}
+async function invoiceDeletionFirst(service:ReturnType<typeof createBillingReviewService>){
+ const q=await service.execute(quoteCommand(82),async()=>actor,signal());
+ const command={kind:'confirm-invoice',organizationId:org,accountId:account,quoteId:q.draftId,requestId:id(83),confirm:true};
+ const writer=newClient('tw-billing-session-delete-writer');
+ let contender:Promise<{ok:boolean;error?:unknown}>|undefined;
+ try{
+  await writer.connect();await writer.query('BEGIN');await writer.query("SET LOCAL lock_timeout='5s'");
+  const deleted=await writer.query('DELETE FROM auth.sessions WHERE id=$1::uuid',[actor.sessionId]);assert.equal(deleted.rowCount,1);
+  contender=service.execute(command,async()=>actor,signal()).then(()=>({ok:true}),error=>({ok:false,error}));
+  await waitActivity(app,'fixture_api.invoice(',true);await writer.query('COMMIT');
+  const result=await contender;assert.equal(result.ok,false);assert.ok(failKind('conflict')(result.error)||failKind('denied')(result.error));
+  await assert.rejects(service.execute(command,async()=>actor,signal()),failKind('denied'));
+  assert.equal(await count('invoice_drafts'),2);
+  console.log('PASS: session deletion-first invoice confirmation overlap; no additional invoice');
+ }finally{await writer.end();if(contender)await contender;}
+}
 async function deletionFirst(service:ReturnType<typeof createBillingReviewService>){
  const writer=newClient('tw-billing-session-delete-writer');
  let contender:Promise<{ok:boolean;error?:unknown}>|undefined;
@@ -175,16 +228,21 @@ async function main(){
  await drain();
  console.log('PASS: actual rollback on cancellation; injected lost acknowledgment after commit; exact replay recovers single draft');
  if(authorization){
+  if(staffRecovery)await reconcileCommitted(a,invoice as Parameters<typeof a.reconcile>[1]);
   await reverseRevocation(service);
   await drain();
-  await deletionFirst(service);
+  if(staffRecovery){
+   await staffChangeFirst(service);await drain();
+   await invoiceDeletionFirst(service);
+   await assert.rejects(a.reconcile(actor,invoice as Parameters<typeof a.reconcile>[1],signal()),failKind('denied'));
+  }else await deletionFirst(service);
  }else{
   // Original independent baseline: fresh deletion, not an overlapping race.
   await observer.query('DELETE FROM auth.sessions WHERE id=$1::uuid',[actor.sessionId]);
  }
  await assert.rejects(service.execute(quoteCommand(75),async()=>actor,signal()),failKind('denied'));
  await assert.rejects(a.discover(actor,org,signal()),failKind('denied'));
- assert.equal(await count('quote_drafts'),authorization?3:2);assert.equal(await count('invoice_drafts'),authorization?2:1);
+ assert.equal(await count('quote_drafts'),staffRecovery?6:authorization?3:2);assert.equal(await count('invoice_drafts'),authorization?2:1);
  const gates=await observer.query("SELECT (SELECT count(*) FROM tw_identity.data_intake_gate g CROSS JOIN LATERAL jsonb_each(to_jsonb(g)) j WHERE j.key~'enabled$' AND j.value='true'::jsonb)=0 AND NOT EXISTS(SELECT 1 FROM tw_attachment_http_private.registry) AND NOT EXISTS(SELECT 1 FROM tw_billing_private.invoice_drafts WHERE state<>'review-draft') AS closed");
  assert.equal(gates.rows[0].closed,true);
  await drain();

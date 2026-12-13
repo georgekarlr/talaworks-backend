@@ -34,6 +34,7 @@ const ROLE="SET LOCAL ROLE tw_billing_review_fixture";
 const BIND="SELECT set_config('request.jwt.claims',$1,true),set_config('request.jwt.claim',$1,true),set_config('request.jwt.claim.sub',$2,true)";
 const QUOTE="SELECT tw_billing_review_fixture_api.quote($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::integer,$6::integer,$7::text) AS value";
 const INVOICE="SELECT tw_billing_review_fixture_api.invoice($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::boolean) AS value";
+const RECONCILE="SELECT tw_billing_review_fixture_api.reconcile($1::uuid,$2::uuid,$3::uuid,$4::text,$5::uuid,$6::integer,$7::integer,$8::text,$9::uuid) AS value";
 const ACCOUNTS="SELECT tw_billing_review_fixture_api.accounts($1::uuid) AS value";
 
 async function fixtureTransaction<T>(connections:BillingFixtureConnections,actor:BillingReviewActor,signal:AbortSignal,work:(c:BillingFixtureConnection)=>Promise<T>):Promise<T>{
@@ -82,11 +83,23 @@ export function parseFixtureAccountDiscovery(raw:unknown):readonly BillingFixtur
  });
  return Object.freeze(result);
 }
-export function createBillingFixtureAdapter(connections:BillingFixtureConnections,clock:()=>number=Date.now):BillingReviewTransactionPort&{discover(actor:BillingReviewActor,organizationId:string,signal:AbortSignal):Promise<readonly BillingFixtureAccount[]>}{
+export type BillingFixtureOutcome=Readonly<{kind:BillingReviewCommand['kind'];organizationId:string;accountId:string;requestId:string;status:'not-observed'|'committed-review-draft';draftId:string|null;payable:false}>;
+export function parseFixtureOutcome(raw:unknown,command:BillingReviewCommand):BillingFixtureOutcome{
+ if(!obj(raw)||!exact(raw,['kind','organizationId','accountId','requestId','status','draftId','payable'])||raw.kind!==command.kind||raw.organizationId!==command.organizationId||raw.accountId!==command.accountId||raw.requestId!==command.requestId||raw.payable!==false)return unavailable();
+ if(raw.status==='not-observed'&&raw.draftId===null)return Object.freeze({kind:command.kind,organizationId:command.organizationId,accountId:command.accountId,requestId:command.requestId,status:raw.status,draftId:null,payable:false});
+ if(raw.status==='committed-review-draft'&&id(raw.draftId))return Object.freeze({kind:command.kind,organizationId:command.organizationId,accountId:command.accountId,requestId:command.requestId,status:raw.status,draftId:raw.draftId,payable:false});
+ return unavailable();
+}
+export function createBillingFixtureAdapter(connections:BillingFixtureConnections,clock:()=>number=Date.now):BillingReviewTransactionPort&{discover(actor:BillingReviewActor,organizationId:string,signal:AbortSignal):Promise<readonly BillingFixtureAccount[]>;reconcile(actor:BillingReviewActor,command:BillingReviewCommand,signal:AbortSignal):Promise<BillingFixtureOutcome>}{
  return Object.freeze({
   discover(actor,organizationId,signal){
    if(!id(organizationId))return Promise.reject(new BillingFixtureError('unavailable'));
    return fixtureTransaction(connections,actor,signal,async c=>parseFixtureAccountDiscovery(oneValue(await c.query(ACCOUNTS,[organizationId]))));
+  },
+  reconcile(actor,raw,signal){
+   const command=parseBillingReviewCommand(raw);
+   const args=command.kind==='quote'?[command.organizationId,command.accountId,command.requestId,command.kind,command.contractId,command.additionalDatabaseGb,command.managedStorageTb,command.interval,null]:[command.organizationId,command.accountId,command.requestId,command.kind,null,null,null,null,command.quoteId];
+   return fixtureTransaction(connections,actor,signal,async c=>parseFixtureOutcome(oneValue(await c.query(RECONCILE,args)),command));
   },
   runCommitted(actor,raw,signal){
    const command:BillingReviewCommand=parseBillingReviewCommand(raw);
