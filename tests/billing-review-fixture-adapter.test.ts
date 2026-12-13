@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createBillingFixtureAdapter,BillingFixtureError,type BillingFixtureConnection,parseFixtureAccountDiscovery,parseFixtureInvoiceJournal,parseFixtureClosedCycle} from '../src/http/billing-review-fixture-adapter.ts';
+import {createBillingFixtureAdapter,BillingFixtureError,type BillingFixtureConnection,parseFixtureAccountDiscovery,parseFixtureInvoiceJournal,parseFixtureClosedCycle,parseFixtureSuccessor} from '../src/http/billing-review-fixture-adapter.ts';
 import {createBillingReviewService} from '../src/http/billing-review-service.ts';
 import {parseBillingReviewCommand} from '../src/http/billing-review-contract.ts';
 const id=(n:number)=>'00000000-0000-4000-8000-'+String(n).padStart(12,'0');
@@ -18,7 +18,8 @@ function fixture(options:{guard?:boolean;value?:unknown;failAt?:string;failure?:
   calls.push({sql,params});options.onQuery?.(sql);
   if(options.failAt&&sql.includes(options.failAt))throw options.failure??Error('connection lost');
   if(sql.startsWith('SELECT (session_user='))return {rows:[{value:options.guard??true}]};
-  if(sql.includes('fixture_api.quote('))return {rows:[{value:options.value??quote}]};
+  if(sql.includes('fixture_api.quote(')||sql.includes('fixture_api.successor_quote('))return {rows:[{value:options.value??quote}]};
+  if(sql.includes('fixture_api.successor_reserve('))return {rows:[{value:options.value??{status:'reserved'}}]};
   if(sql.includes('fixture_api.invoice(')||sql.includes('fixture_api.journal_invoice('))return {rows:[{value:options.value??{draftId:id(11)}}]};
   if(sql.includes('fixture_api.invoice_reserve('))return {rows:[{value:options.value??{status:'reserved'}}]};
   if(sql.includes('fixture_api.close_cycle('))return {rows:[{value:options.value??{status:'closed'}}]};
@@ -130,4 +131,27 @@ test('closed cycle projection preserves only exact nonpayable scoped draft refer
  assert.equal(parseFixtureClosedCycle(null,id(1),id(2)),null);
  for(const raw of [{...marker,quoteId:'bad'},{...marker,invoiceId:null},{...marker,payable:true},{...marker,canRotate:true}])assert.throws(()=>parseFixtureClosedCycle(raw,id(1),id(2)));
  assert.throws(()=>parseFixtureClosedCycle(marker,id(99),id(2)));
+});
+
+test('successor reservation validates confirmation and parameterizes exact cycle and predecessor',async()=>{
+ const f=fixture();
+ await assert.rejects(f.adapter.successorReserve(actor,id(12),id(13),id(14),command,false as true,signal()),isFailure('unavailable'));
+ await assert.rejects(f.adapter.successorReserve(actor,'bad',id(13),id(14),command,true,signal()),isFailure('unavailable'));
+ assert.equal(f.connects(),0);
+ assert.equal(await f.adapter.successorReserve(actor,id(12),id(13),id(14),command,true,signal()),'reserved');
+ assert.deepEqual(f.calls.find(x=>x.sql.includes('fixture_api.successor_reserve('))?.params,[id(1),id(2),id(12),id(13),id(14),id(3),id(4),5,1,'annual',true]);
+ assert.deepEqual(await f.adapter.successorQuote(actor,id(12),command,signal()),quote);
+ assert.deepEqual(f.calls.find(x=>x.sql.includes('fixture_api.successor_quote('))?.params,[id(1),id(2),id(12),id(3),id(4),5,1,'annual']);
+});
+test('successor conflict rolls back without automatic retry',async()=>{
+ const f=fixture({failAt:'fixture_api.successor_reserve(',failure:{code:'40001'}});
+ await assert.rejects(f.adapter.successorReserve(actor,id(12),id(13),id(14),command,true,signal()),isFailure('conflict'));
+ assert.equal(f.connects(),1);assert.equal(f.calls.at(-1)?.sql,'ROLLBACK');
+});
+test('successor projection rejects either predecessor identity as its new committed draft',()=>{
+ const outcome={kind:'quote',organizationId:id(1),accountId:id(2),requestId:id(4),status:'committed-review-draft',draftId:id(9),payable:false};
+ const raw={cycleId:id(12),priorQuoteId:id(13),priorInvoiceId:id(14),command,outcome};
+ assert.deepEqual(parseFixtureSuccessor(raw,id(1),id(2),id(12)),raw);
+ for(const draftId of [id(13),id(14)])assert.throws(()=>parseFixtureSuccessor({...raw,outcome:{...outcome,draftId}},id(1),id(2),id(12)));
+ assert.throws(()=>parseFixtureSuccessor(raw,id(1),id(2),id(99)));
 });

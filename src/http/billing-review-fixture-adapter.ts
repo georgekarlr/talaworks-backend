@@ -107,7 +107,7 @@ export type FixtureSuccessor=Readonly<BillingFixtureJournalEntry&{cycleId:string
 export function parseFixtureSuccessor(raw:unknown,org:string,account:string,cycleId:string):FixtureSuccessor{
  if(!id(cycleId)||!obj(raw)||!exact(raw,['cycleId','priorQuoteId','priorInvoiceId','command','outcome'])||raw.cycleId!==cycleId||!id(raw.priorQuoteId)||!id(raw.priorInvoiceId))return unavailable();
  const entry=parseFixtureJournalEntry({command:raw.command,outcome:raw.outcome},org,account);
- if(!entry||entry.command.kind!=='quote'||entry.outcome.draftId===raw.priorQuoteId)return unavailable();
+ if(!entry||entry.command.kind!=='quote'||entry.outcome.draftId===raw.priorQuoteId||entry.outcome.draftId===raw.priorInvoiceId)return unavailable();
  return Object.freeze({...entry,cycleId,priorQuoteId:raw.priorQuoteId,priorInvoiceId:raw.priorInvoiceId});
 }
 export type FixtureClosedCycle=Readonly<{status:'closed';organizationId:string;accountId:string;quoteId:string;invoiceId:string;payable:false}>;

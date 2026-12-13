@@ -41,7 +41,7 @@ const signal=()=>new AbortController().signal;
 const failKind=(kind:string)=>(e:unknown)=>e instanceof BillingFixtureError&&e.kind===kind;
 const closings:Promise<void>[]=[],closeErrors:unknown[]=[];
 let opened=0,released=0;
-type Fault={afterCommit?:boolean;afterQuote?:()=>void;afterInvoice?:()=>Promise<void>;afterClose?:()=>Promise<void>};
+type Fault={afterCommit?:boolean;afterQuote?:()=>void|Promise<void>;afterSuccessorReserve?:()=>Promise<void>;afterInvoice?:()=>Promise<void>;afterClose?:()=>Promise<void>};
 function adapter(fault:Fault={}){
  return createBillingFixtureAdapter({async connect(){
   const client=newClient();
@@ -52,7 +52,8 @@ function adapter(fault:Fault={}){
    async query(statement,parameters){
     assert.equal(ended,false);
     const r=await client.query(statement,parameters===undefined?undefined:[...parameters]);
-    if(statement.includes('fixture_api.quote(')||statement.includes('fixture_api.journal_quote(')||statement.includes('fixture_api.successor_quote('))fault.afterQuote?.();
+    if((statement.includes('fixture_api.quote(')||statement.includes('fixture_api.journal_quote(')||statement.includes('fixture_api.successor_quote('))&&fault.afterQuote)await fault.afterQuote();
+    if(statement.includes('fixture_api.successor_reserve(')&&fault.afterSuccessorReserve)await fault.afterSuccessorReserve();
     if((statement.includes('fixture_api.invoice(')||statement.includes('fixture_api.journal_invoice('))&&fault.afterInvoice)await fault.afterInvoice();
     if(statement.includes('fixture_api.close_cycle(')&&fault.afterClose)await fault.afterClose();
     if(statement==='COMMIT'&&fault.afterCommit)throw Error('synthetic lost commit acknowledgment');
@@ -412,6 +413,23 @@ async function closureOverlap(command:Parameters<ReturnType<typeof adapter>['jou
  console.log('PASS: closure-first execution overlap; observed lock wait, stale execution conflicted, lost closure acknowledgment recovered by following checks');
 }
 
+// Observe both the held transaction and the contender's real lock wait.
+// Always release the hold and await both settled operations on assertion failure.
+async function successorOverlap<T,U>(part:string,first:(hold:Promise<void>)=>Promise<T>,second:()=>Promise<U>){
+ let resume!:()=>void;
+ const hold=new Promise<void>(resolve=>{resume=resolve;});
+ const winner=first(hold).then(value=>({value}),error=>({error}));
+ let contender:Promise<{value:U}|{error:unknown}>|undefined;
+ try{
+  await waitActivity(app,part,false);
+  contender=second().then(value=>({value}),error=>({error}));
+  await waitActivity(app,part,true);
+  resume();
+  const lost=await winner;assert.ok('error' in lost&&failKind('unknown-outcome')(lost.error));
+  const result=await contender;assert.ok('error' in result&&failKind('conflict')(result.error),'Overlapping stale snapshot must conflict');
+ }finally{resume();await winner;if(contender)await contender;}
+ await drain();
+}
 async function successorReview(priorQuoteId:string,priorInvoiceId:string){
  const a=adapter(),cycle=id(119);
  const command=quoteCommand(120) as Parameters<typeof a.journalReserve>[1];
@@ -420,7 +438,13 @@ async function successorReview(priorQuoteId:string,priorInvoiceId:string){
  await assert.rejects(execute(a),failKind('denied'));
  assert.equal(await a.successorReserve(actor,cycle,priorQuoteId,id(99),command,true,signal()),'blocked');
  assert.equal(await reserve(a,cycle,{...command,requestId:id(116)}),'blocked');
- await assert.rejects(reserve(adapter({afterCommit:true})),failKind('unknown-outcome'));
+ const revisionBefore=await observer.query('SELECT revision::text AS revision FROM tw_billing_staff_fixture.revision WHERE org_id=$1::uuid',[org]);
+ await successorOverlap('fixture_api.successor_reserve(',hold=>reserve(adapter({afterSuccessorReserve:()=>hold,afterCommit:true})),()=>reserve(a,id(121),{...command,requestId:id(121)}));
+ const revisionAfter=await observer.query('SELECT revision::text AS revision FROM tw_billing_staff_fixture.revision WHERE org_id=$1::uuid',[org]);
+ assert.equal(BigInt(revisionAfter.rows[0].revision),BigInt(revisionBefore.rows[0].revision)+1n);
+ const reservedRows=await observer.query('SELECT count(*)::int AS n FROM tw_billing_journal_fixture.successor_cycles');
+ assert.equal(reservedRows.rows[0].n,1);
+ console.log('PASS: concurrent different successor reservations; observed lock wait, stale contender conflicted, exactly one reservation and revision increment');
  const stored=await a.successorLoad(actor,org,account,cycle,signal());
  assert.deepEqual(stored.command,command);assert.equal(stored.priorQuoteId,priorQuoteId);assert.equal(stored.priorInvoiceId,priorInvoiceId);assert.equal(stored.outcome.status,'not-observed');
  assert.equal(await reserve(a),'existing-reservation');
@@ -432,7 +456,8 @@ async function successorReview(priorQuoteId:string,priorInvoiceId:string){
  await assert.rejects(execute(adapter({afterQuote:()=>cancel.abort()}),command,cancel.signal));
  assert.equal(await count('quote_drafts'),1);
  assert.equal((await a.successorLoad(actor,org,account,cycle,signal())).outcome.status,'not-observed');
- await assert.rejects(execute(adapter({afterCommit:true})),failKind('unknown-outcome'));
+ await successorOverlap('fixture_api.successor_quote(',hold=>execute(adapter({afterQuote:()=>hold,afterCommit:true})),()=>execute(a));
+ console.log('PASS: concurrent exact successor quotation; observed lock wait, stale contender conflicted, historical outcome recovered');
  const recovered=await adapter().successorLoad(actor,org,account,cycle,signal());
  assert.equal(recovered.outcome.status,'committed-review-draft');assert.equal(recovered.outcome.payable,false);assert.notEqual(recovered.outcome.draftId,priorQuoteId);
  assert.equal((await execute(a)).draftId,recovered.outcome.draftId);
