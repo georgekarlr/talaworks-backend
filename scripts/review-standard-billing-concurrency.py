@@ -12,6 +12,8 @@ SETUP='tests/sql/fixtures/standard-billing-concurrency-setup.sql'
 SETUP_PIN='28778922b1d2fce5c478c4104df5529249b4105c'
 REVOCATION='docs/sql/standard-billing-payer-concurrency-candidate.sql'
 REVOCATION_PIN='97a8655e2c2a1ae35b49dcca3d38f7acda139722'
+BOUNDARY='tests/sql/fixtures/standard-billing-private-boundary-regression.sql'
+BOUNDARY_PIN='ca08729283fac6640a2f8b76c5147c7999ea86c4'
 ORG='00000000-0000-4000-8000-000000000011'
 ACCOUNT='00000000-0000-4000-8000-000000000031'
 CONTRACT='00000000-0000-4000-8000-000000000041'
@@ -27,16 +29,22 @@ def load_billing():
     spec.loader.exec_module(module)
     return module
 
-def prepare(billing,managed,review,root=ROOT,*,revocation=False):
+def prepare(billing,managed,review,root=ROOT,*,revocation=False,boundary=False):
     staged=billing.prepare_billing_checkpoint(managed,review,root,payer=True)
-    if revocation:
+    if revocation or boundary:
         patch=review.read_sql(root,REVOCATION)
         review.require(REVOCATION not in {x[0] for x in staged} and review.blob_sha(patch)==REVOCATION_PIN,'Revocation candidate pin mismatch')
         staged=(*staged,(REVOCATION,patch,(),'postgres'))
     body=review.read_sql(root,SETUP)
     review.require(SETUP not in {x[0] for x in staged} and review.blob_sha(body)==SETUP_PIN,'Concurrency fixture pin mismatch')
     review.require(sum(len(x[1]) for x in staged)+len(body)<=review.MAX_TOTAL,'Concurrency byte budget exceeded')
-    return (*staged,(SETUP,body,(),'supabase_admin'))
+    staged=(*staged,(SETUP,body,(),'supabase_admin'))
+    if boundary:
+        fixture=review.read_sql(root,BOUNDARY)
+        review.require(BOUNDARY not in {x[0] for x in staged} and review.blob_sha(fixture)==BOUNDARY_PIN,'Private boundary fixture pin mismatch')
+        review.require(sum(len(x[1]) for x in staged)+len(fixture)<=review.MAX_TOTAL,'Private boundary byte budget exceeded')
+        staged=(*staged,(BOUNDARY,fixture,(),'supabase_admin'))
+    return staged
 
 def begin(name):
     # Names are fixed internal labels, not command parameters from a caller.
@@ -191,11 +199,12 @@ def main():
     mode.add_argument('--run',action='store_true')
     parser.add_argument('--pg-bin',type=Path)
     parser.add_argument('--revocation',action='store_true',help='Include fixed payer membership lock candidate and revocation race')
+    parser.add_argument('--boundary',action='store_true',help='Include rollback-only restricted fixture boundary')
     args=parser.parse_args()
     billing=load_billing()
     managed=billing.load_managed()
     review=managed.load_runner()
-    staged=prepare(billing,managed,review,revocation=args.revocation)
+    staged=prepare(billing,managed,review,revocation=args.revocation,boundary=args.boundary)
     if args.check:
         print(f'PASS: {len(staged)} fixed parallel billing source pins; no database execution.')
         return
@@ -203,7 +212,7 @@ def main():
     with review.disposable_cluster(args.pg_bin,managed_role_probe=True,parallel_review=True) as (execute,start,observe):
         managed.apply_staged_checkpoint(review,execute,staged)
         run_races(start,observe)
-        if args.revocation:
+        if args.revocation or args.boundary:
             run_revocation_race(start,observe)
     print('PASS: private concurrent billing draft review; synthetic cluster destroyed; no release authorization.')
 

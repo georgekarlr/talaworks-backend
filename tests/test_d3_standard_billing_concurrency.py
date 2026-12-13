@@ -77,3 +77,22 @@ class BillingConcurrencyReviewTests(unittest.TestCase):
         for value in ('ERROR:  55P03: lock timeout','ERROR:  23505: duplicate key','ERROR:  23514: stale','NOTICE: ERROR:  42501: misleading','CONTEXT: ERROR:  42501: misleading',r'ERROR:\sss40001: malformed',denied+'\nERROR:  55P03: lock timeout',''):
             with self.subTest(value=value):
                 self.assertFalse(module.failed_with_sqlstate(3,value,'40001','42501'))
+
+    def test_private_boundary_preserves_81_source_prefix(self):
+        prefix=module.prepare(self.billing,self.managed,self.review,ROOT,revocation=True)
+        staged=module.prepare(self.billing,self.managed,self.review,ROOT,boundary=True)
+        self.assertEqual(staged[:81],prefix)
+        self.assertEqual(len(staged),82)
+        self.assertEqual(staged[-1][0],module.BOUNDARY)
+        self.assertEqual(self.review.blob_sha(staged[-1][1]),module.BOUNDARY_PIN)
+        self.assertEqual(staged[-1][2:],((),'supabase_admin'))
+
+    def test_private_boundary_pin_and_budget(self):
+        original=self.review.read_sql
+        with patch.object(self.review,'read_sql',side_effect=lambda root,name: original(root,name)+(b'\n-- changed' if name==module.BOUNDARY else b'')):
+            with self.assertRaisesRegex(ValueError,'Private boundary fixture pin mismatch'):
+                module.prepare(self.billing,self.managed,self.review,ROOT,boundary=True)
+        prefix=module.prepare(self.billing,self.managed,self.review,ROOT,revocation=True)
+        with patch.object(self.review,'MAX_TOTAL',sum(len(x[1]) for x in prefix)):
+            with self.assertRaisesRegex(ValueError,'Private boundary byte budget exceeded'):
+                module.prepare(self.billing,self.managed,self.review,ROOT,boundary=True)

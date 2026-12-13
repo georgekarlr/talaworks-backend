@@ -59,4 +59,8 @@ docker run --rm --network none --user postgres --read-only \
     python3 -B scripts/review-standard-billing-concurrency.py --check --revocation
     echo "=== Actual PostgreSQL 17 overlapping payer revocation review ==="
     python3 -B scripts/review-standard-billing-concurrency.py --run --revocation --pg-bin /usr/lib/postgresql/17/bin
+    echo "=== Fixed private billing boundary source preflight ==="
+    python3 -B scripts/review-standard-billing-concurrency.py --check --boundary
+    echo "=== Actual PostgreSQL 17 rollback-only restricted billing boundary ==="
+    python3 -B scripts/review-standard-billing-concurrency.py --run --boundary --pg-bin /usr/lib/postgresql/17/bin
   '
