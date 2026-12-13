@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Manual CI only: build a disposable runtime, then execute with no network.
+# Development-branch CI: build a disposable runtime, then execute with no network.
 set -euo pipefail
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 work=$(mktemp -d)
@@ -30,6 +30,9 @@ docker run --rm --network none --user postgres --read-only \
     /usr/lib/postgresql/17/bin/postgres --version
     python3 --version
     dpkg-query -W postgresql-17 python3
+    echo "=== TypeScript syntax preflight (no execution) ==="
+    /usr/local/bin/node --experimental-strip-types --check scripts/review-standard-billing-driver.ts
+    /usr/local/bin/node --experimental-strip-types --check src/http/billing-review-fixture-adapter.ts
     echo "=== Python harness regression tests (mocked database commands) ==="
     python3 -B -m unittest discover -s tests -p "test_d3*.py" -v
     echo "=== Actual PostgreSQL 17 role-creation experiment ==="
