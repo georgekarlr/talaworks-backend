@@ -71,4 +71,8 @@ docker run --rm --network none --user postgres --read-only \
     python3 -B scripts/review-standard-billing-concurrency.py --check --driver
     echo "=== Actual PostgreSQL 17 connected billing driver review ==="
     python3 -B scripts/review-standard-billing-concurrency.py --run --driver --pg-bin /usr/lib/postgresql/17/bin
+    echo "=== Fixed session fence and reverse revocation source preflight ==="
+    python3 -B scripts/review-standard-billing-concurrency.py --check --authorization
+    echo "=== Actual PostgreSQL 17 connected authorization races ==="
+    python3 -B scripts/review-standard-billing-concurrency.py --run --authorization --pg-bin /usr/lib/postgresql/17/bin
   '

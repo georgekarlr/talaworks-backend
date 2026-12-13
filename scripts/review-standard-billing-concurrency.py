@@ -16,6 +16,8 @@ BOUNDARY='tests/sql/fixtures/standard-billing-private-boundary-regression.sql'
 BOUNDARY_PIN='ca08729283fac6640a2f8b76c5147c7999ea86c4'
 DRIVER_SETUP='tests/sql/fixtures/standard-billing-driver-setup.sql'
 DRIVER_SETUP_PIN='9265d8ac0f767127df49e25aaa040304c21cad6d'
+SESSION_FENCE='tests/sql/fixtures/standard-billing-session-fence-setup.sql'
+SESSION_FENCE_PIN='3a119e544bccc1a321161135d48d5ece25f090fa'
 ORG='00000000-0000-4000-8000-000000000011'
 ACCOUNT='00000000-0000-4000-8000-000000000031'
 CONTRACT='00000000-0000-4000-8000-000000000041'
@@ -31,7 +33,9 @@ def load_billing():
     spec.loader.exec_module(module)
     return module
 
-def prepare(billing,managed,review,root=ROOT,*,revocation=False,boundary=False,driver=False):
+def prepare(billing,managed,review,root=ROOT,*,revocation=False,boundary=False,driver=False,authorization=False):
+    if authorization:
+        driver=True
     if driver:
         boundary=True
     staged=billing.prepare_billing_checkpoint(managed,review,root,payer=True)
@@ -53,6 +57,11 @@ def prepare(billing,managed,review,root=ROOT,*,revocation=False,boundary=False,d
         review.require(DRIVER_SETUP not in {x[0] for x in staged} and review.blob_sha(body)==DRIVER_SETUP_PIN,'Driver setup pin mismatch')
         review.require(sum(len(x[1]) for x in staged)+len(body)<=review.MAX_TOTAL,'Driver setup byte budget exceeded')
         staged=(*staged,(DRIVER_SETUP,body,(),'supabase_admin'))
+    if authorization:
+        body=review.read_sql(root,SESSION_FENCE)
+        review.require(SESSION_FENCE not in {x[0] for x in staged} and review.blob_sha(body)==SESSION_FENCE_PIN,'Session fence pin mismatch')
+        review.require(sum(len(x[1]) for x in staged)+len(body)<=review.MAX_TOTAL,'Session fence byte budget exceeded')
+        staged=(*staged,(SESSION_FENCE,body,(),'supabase_admin'))
     return staged
 
 def begin(name):
@@ -210,17 +219,18 @@ def main():
     parser.add_argument('--revocation',action='store_true',help='Include fixed payer membership lock candidate and revocation race')
     parser.add_argument('--boundary',action='store_true',help='Include rollback-only restricted fixture boundary')
     parser.add_argument('--driver',action='store_true',help='Run fixed native pg driver review in a separate scratch cluster')
+    parser.add_argument('--authorization',action='store_true',help='Run separate fixed session-fence and reverse revocation driver review')
     args=parser.parse_args()
     billing=load_billing()
     managed=billing.load_managed()
     review=managed.load_runner()
-    staged=prepare(billing,managed,review,revocation=args.revocation,boundary=args.boundary,driver=args.driver)
+    staged=prepare(billing,managed,review,revocation=args.revocation,boundary=args.boundary,driver=args.driver,authorization=args.authorization)
     if args.check:
         print(f'PASS: {len(staged)} fixed parallel billing source pins; no database execution.')
         return
     review.require(args.pg_bin is not None,'Provide --pg-bin')
-    if args.driver:
-        with review.disposable_cluster(args.pg_bin,managed_role_probe=True,billing_driver=True) as (execute,run_billing_driver):
+    if args.driver or args.authorization:
+        with review.disposable_cluster(args.pg_bin,managed_role_probe=True,billing_driver=True,billing_authorization=args.authorization) as (execute,run_billing_driver):
             managed.apply_staged_checkpoint(review,execute,staged)
             run_billing_driver()
         print('PASS: actual private pg driver integration; scratch cluster destroyed; no release authorization.')

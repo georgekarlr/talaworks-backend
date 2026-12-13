@@ -115,3 +115,22 @@ class BillingConcurrencyReviewTests(unittest.TestCase):
         with patch.object(self.review,'MAX_TOTAL',sum(len(x[1]) for x in prefix)):
             with self.assertRaisesRegex(ValueError,'Driver setup byte budget exceeded'):
                 module.prepare(self.billing,self.managed,self.review,ROOT,driver=True)
+
+    def test_authorization_driver_preserves_83_step_prefix(self):
+        prefix=module.prepare(self.billing,self.managed,self.review,ROOT,driver=True)
+        staged=module.prepare(self.billing,self.managed,self.review,ROOT,authorization=True)
+        self.assertEqual(staged[:83],prefix)
+        self.assertEqual(len(staged),84)
+        self.assertEqual(staged[-1][0],module.SESSION_FENCE)
+        self.assertEqual(self.review.blob_sha(staged[-1][1]),module.SESSION_FENCE_PIN)
+        self.assertEqual(staged[-1][2:],((),'supabase_admin'))
+
+    def test_session_fence_pin_and_budget(self):
+        original=self.review.read_sql
+        with patch.object(self.review,'read_sql',side_effect=lambda root,name: original(root,name)+(b'\n-- changed' if name==module.SESSION_FENCE else b'')):
+            with self.assertRaisesRegex(ValueError,'Session fence pin mismatch'):
+                module.prepare(self.billing,self.managed,self.review,ROOT,authorization=True)
+        prefix=module.prepare(self.billing,self.managed,self.review,ROOT,driver=True)
+        with patch.object(self.review,'MAX_TOTAL',sum(len(x[1]) for x in prefix)):
+            with self.assertRaisesRegex(ValueError,'Session fence byte budget exceeded'):
+                module.prepare(self.billing,self.managed,self.review,ROOT,authorization=True)

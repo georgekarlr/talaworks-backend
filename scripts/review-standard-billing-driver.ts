@@ -8,7 +8,8 @@ import {createBillingFixtureAdapter,BillingFixtureError,type BillingFixtureConne
 import {createBillingReviewService} from '../src/http/billing-review-service.ts';
 
 const socket=process.argv[2];
-assert.equal(process.argv.length,3);
+const authorization=process.argv[3]==='--authorization';
+assert.equal(process.argv.length,authorization?4:3);
 assert.ok(typeof process.getuid==='function'&&process.getuid()!==0,'Unprivileged scratch process required');
 assert.deepEqual(Object.keys(networkInterfaces()).sort(),['lo']);
 assert.match(socket,/^\/tmp\/tw-d3-review-[A-Za-z0-9_]+\/socket$/);
@@ -19,8 +20,8 @@ for(const path of [socket,socket.slice(0,-7)]){
 const socketStat=lstatSync(socket+'/.s.PGSQL.5432');
 assert.ok(socketStat.isSocket());assert.equal(socketStat.uid,process.getuid());assert.equal(socketStat.mode&0o077,0);
 const app='tw-billing-driver-fixture';
-function newClient(){
- return new pg.Client({host:socket,port:5432,user:'supabase_admin',database:'postgres',password:'',ssl:false,application_name:app,connectionTimeoutMillis:3000,query_timeout:15000});
+function newClient(applicationName=app){
+ return new pg.Client({host:socket,port:5432,user:'supabase_admin',database:'postgres',password:'',ssl:false,application_name:applicationName,connectionTimeoutMillis:3000,query_timeout:15000});
 }
 const observer=newClient();
 const id=(n:number)=>'00000000-0000-4000-8000-'+String(n).padStart(12,'0');
@@ -31,7 +32,7 @@ const signal=()=>new AbortController().signal;
 const failKind=(kind:string)=>(e:unknown)=>e instanceof BillingFixtureError&&e.kind===kind;
 const closings:Promise<void>[]=[],closeErrors:unknown[]=[];
 let opened=0,released=0;
-type Fault={afterCommit?:boolean;afterQuote?:()=>void};
+type Fault={afterCommit?:boolean;afterQuote?:()=>void;afterInvoice?:()=>Promise<void>};
 function adapter(fault:Fault={}){
  return createBillingFixtureAdapter({async connect(){
   const client=newClient();
@@ -43,6 +44,7 @@ function adapter(fault:Fault={}){
     assert.equal(ended,false);
     const r=await client.query(statement,parameters===undefined?undefined:[...parameters]);
     if(statement.includes('fixture_api.quote('))fault.afterQuote?.();
+    if(statement.includes('fixture_api.invoice(')&&fault.afterInvoice)await fault.afterInvoice();
     if(statement==='COMMIT'&&fault.afterCommit)throw Error('synthetic lost commit acknowledgment');
     return {rows:r.rows};
    },
@@ -63,6 +65,80 @@ async function drain(){
 async function count(table:'quote_drafts'|'quote_scope_evidence'|'invoice_drafts'){
  const r=await observer.query('SELECT count(*)::int AS n FROM tw_billing_private.'+table);
  return r.rows[0].n;
+}
+// Bound every wait on an actual observed PostgreSQL session, not sleep alone.
+async function waitActivity(applicationName:string,queryPart:string,blocked:boolean){
+ const deadline=Date.now()+3500;
+ while(Date.now()<deadline){
+  const r=await observer.query("SELECT count(*)::int AS n FROM pg_stat_activity WHERE application_name=$1 AND position($2 in query)>0 AND CASE WHEN $3::boolean THEN wait_event_type='Lock' ELSE state='idle in transaction' END",[applicationName,queryPart,blocked]);
+  if(r.rows[0].n===1)return;
+  await new Promise(resolve=>setTimeout(resolve,20));
+ }
+ throw Error('Expected database transaction state not observed');
+}
+async function reverseRevocation(service:ReturnType<typeof createBillingReviewService>){
+ const q=await service.execute(quoteCommand(76),async()=>actor,signal());
+ const command={kind:'confirm-invoice',organizationId:org,accountId:account,quoteId:q.draftId,requestId:id(77),confirm:true};
+ let resume!:()=>void;
+ const hold=new Promise<void>(resolve=>{resume=resolve;});
+ const heldService=createBillingReviewService(adapter({afterInvoice:()=>hold}));
+ // Attach rejection handlers immediately; never leave a rejected background promise.
+ const confirmed=heldService.execute(command,async()=>actor,signal()).then(value=>({value}),error=>({error}));
+ const writer=newClient('tw-billing-revocation-writer');
+ let revoke:Promise<{ok:boolean;error?:unknown}>|undefined;
+ try{
+  await waitActivity(app,'fixture_api.invoice(',false);
+  await writer.connect();
+  await writer.query('BEGIN');
+  await writer.query("SET LOCAL lock_timeout='5s'");
+  revoke=(async()=>{
+   await writer.query('SELECT 1 FROM tw_identity.organizations WHERE id=$1::uuid FOR UPDATE',[org]);
+   const r=await writer.query("UPDATE tw_identity.memberships SET status='revoked' WHERE org_id=$1::uuid AND principal_id=$2::uuid",[org,actor.principalId]);
+   assert.equal(r.rowCount,1);
+   await writer.query('COMMIT');
+  })().then(()=>({ok:true}),error=>({ok:false,error}));
+  await waitActivity('tw-billing-revocation-writer','FOR UPDATE',true);
+  resume();
+  const result=await confirmed;
+  if('error' in result)throw result.error;
+  assert.equal(result.value.payable,false);
+  const revoked=await revoke;
+  if(!revoked.ok)throw revoked.error;
+  assert.equal(await count('invoice_drafts'),2);
+  await assert.rejects(service.execute(command,async()=>actor,signal()),failKind('denied'));
+  assert.equal(await count('invoice_drafts'),2);
+  // Restore the synthetic fixture solely for the independent deletion-first race.
+  const restored=await observer.query("UPDATE tw_identity.memberships SET status='active' WHERE org_id=$1::uuid AND principal_id=$2::uuid AND status='revoked'",[org,actor.principalId]);
+  assert.equal(restored.rowCount,1);
+  console.log('PASS: confirmation-first overlap; revocation waited, committed draft preserved, fresh revoked replay denied');
+ }finally{
+  resume();
+  await confirmed;
+  if(revoke)await revoke;
+  await writer.end();
+ }
+}
+async function deletionFirst(service:ReturnType<typeof createBillingReviewService>){
+ const writer=newClient('tw-billing-session-delete-writer');
+ let contender:Promise<{ok:boolean;error?:unknown}>|undefined;
+ try{
+  await writer.connect();
+  await writer.query('BEGIN');
+  await writer.query("SET LOCAL lock_timeout='5s'");
+  const deleted=await writer.query('DELETE FROM auth.sessions WHERE id=$1::uuid',[actor.sessionId]);
+  assert.equal(deleted.rowCount,1);
+  contender=service.execute(quoteCommand(78),async()=>actor,signal()).then(()=>({ok:true}),error=>({ok:false,error}));
+  await waitActivity(app,'fixture_api.quote(',true);
+  await writer.query('COMMIT');
+  const result=await contender;
+  assert.equal(result.ok,false,'A session deleted before confirmation may not authorize a draft');
+  assert.ok(failKind('conflict')(result.error)||failKind('denied')(result.error));
+  assert.equal(await count('quote_drafts'),3);assert.equal(await count('quote_scope_evidence'),3);
+  console.log('PASS: session-deletion-first overlap; actual lock wait, denial or serialization conflict, no new draft');
+ }finally{
+  await writer.end();
+  if(contender)await contender;
+ }
 }
 async function main(){
  await observer.connect();
@@ -98,11 +174,17 @@ async function main(){
  assert.equal(persisted.rows.length,1);assert.equal(recovered.draftId,persisted.rows[0].id);assert.equal(await count('quote_drafts'),2);
  await drain();
  console.log('PASS: actual rollback on cancellation; injected lost acknowledgment after commit; exact replay recovers single draft');
- // Fresh transaction after committed session deletion, not an overlapping deletion race.
- await observer.query('DELETE FROM auth.sessions WHERE id=$1::uuid',[actor.sessionId]);
+ if(authorization){
+  await reverseRevocation(service);
+  await drain();
+  await deletionFirst(service);
+ }else{
+  // Original independent baseline: fresh deletion, not an overlapping race.
+  await observer.query('DELETE FROM auth.sessions WHERE id=$1::uuid',[actor.sessionId]);
+ }
  await assert.rejects(service.execute(quoteCommand(75),async()=>actor,signal()),failKind('denied'));
  await assert.rejects(a.discover(actor,org,signal()),failKind('denied'));
- assert.equal(await count('quote_drafts'),2);assert.equal(await count('invoice_drafts'),1);
+ assert.equal(await count('quote_drafts'),authorization?3:2);assert.equal(await count('invoice_drafts'),authorization?2:1);
  const gates=await observer.query("SELECT (SELECT count(*) FROM tw_identity.data_intake_gate g CROSS JOIN LATERAL jsonb_each(to_jsonb(g)) j WHERE j.key~'enabled$' AND j.value='true'::jsonb)=0 AND NOT EXISTS(SELECT 1 FROM tw_attachment_http_private.registry) AND NOT EXISTS(SELECT 1 FROM tw_billing_private.invoice_drafts WHERE state<>'review-draft') AS closed");
  assert.equal(gates.rows[0].closed,true);
  await drain();
