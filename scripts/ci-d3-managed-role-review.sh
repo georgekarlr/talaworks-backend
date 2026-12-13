@@ -47,4 +47,8 @@ docker run --rm --network none --user postgres --read-only \
     python3 -B scripts/review-standard-billing-foundation.py --check
     echo "=== Actual PostgreSQL 17 private billing review and synthetic rollback ==="
     python3 -B scripts/review-standard-billing-foundation.py --run --pg-bin /usr/lib/postgresql/17/bin
+    echo "=== Fixed private payer and quote source preflight ==="
+    python3 -B scripts/review-standard-billing-foundation.py --check --payer
+    echo "=== Actual PostgreSQL 17 private payer and quote regression ==="
+    python3 -B scripts/review-standard-billing-foundation.py --run --payer --pg-bin /usr/lib/postgresql/17/bin
   '

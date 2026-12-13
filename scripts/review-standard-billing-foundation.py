@@ -13,18 +13,23 @@ STEPS=(
     (FIXTURE,'ad410848d243f20cc81971fd5dca281b1c900320','supabase_admin'),
 )
 
+PAYER_STEPS=(
+    ('docs/sql/standard-billing-payer-candidate.sql','8376c7a47c2194b7f7b5fb92a34ef6a46043c7a7','postgres'),
+    ('tests/sql/fixtures/standard-billing-payer-regression.sql','e0f4cd895d1671911d83d48b2fbaeca54a35d57e','supabase_admin'),
+)
+
 def load_managed():
     spec=importlib.util.spec_from_file_location('managed_foundation',ROOT/'scripts/review-d3-managed-foundation.py')
     module=importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
 
-def prepare_billing_checkpoint(managed,review,root=ROOT):
+def prepare_billing_checkpoint(managed,review,root=ROOT,*,payer=False):
     prefix=managed.prepare_ledger_checkpoint(review,root)
     staged=list(prefix)
     seen={step[0] for step in prefix}
     total=sum(len(step[1]) for step in prefix)
-    for name,pin,role in STEPS:
+    for name,pin,role in (*STEPS,*PAYER_STEPS) if payer else STEPS:
         body=review.read_sql(root,name)
         review.require(name not in seen and review.blob_sha(body)==pin,'Billing SQL pin mismatch: '+name)
         total+=len(body)
@@ -40,16 +45,20 @@ def main():
     mode.add_argument('--check',action='store_true')
     mode.add_argument('--run',action='store_true')
     parser.add_argument('--pg-bin',type=Path)
+    parser.add_argument('--payer',action='store_true',help='Include fixed private payer and quotation review')
     args=parser.parse_args()
     managed=load_managed()
     review=managed.load_runner()
-    staged=prepare_billing_checkpoint(managed,review)
+    staged=prepare_billing_checkpoint(managed,review,payer=args.payer)
     if args.check:
         print(f'PASS: {len(staged)} fixed billing review source pins; no database execution.')
         return
     review.require(args.pg_bin is not None,'Provide --pg-bin')
     managed.execute_staged_checkpoint(review,args.pg_bin,staged)
-    print('PASS: private commercial foundation and rollback-only synthetic draft regression. No payment, entitlement or release authorization.')
+    if args.payer:
+        print('PASS: private payer, sponsored group accounting and non-payable quote confirmation review. No payment, entitlement or release authorization.')
+    else:
+        print('PASS: private commercial foundation and rollback-only synthetic draft regression. No payment, entitlement or release authorization.')
 
 if __name__=='__main__':
     try:
