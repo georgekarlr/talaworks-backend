@@ -10,6 +10,8 @@ import time
 ROOT=Path(__file__).resolve().parents[1]
 SETUP='tests/sql/fixtures/standard-billing-concurrency-setup.sql'
 SETUP_PIN='28778922b1d2fce5c478c4104df5529249b4105c'
+REVOCATION='docs/sql/standard-billing-payer-concurrency-candidate.sql'
+REVOCATION_PIN='97a8655e2c2a1ae35b49dcca3d38f7acda139722'
 ORG='00000000-0000-4000-8000-000000000011'
 ACCOUNT='00000000-0000-4000-8000-000000000031'
 CONTRACT='00000000-0000-4000-8000-000000000041'
@@ -25,8 +27,12 @@ def load_billing():
     spec.loader.exec_module(module)
     return module
 
-def prepare(billing,managed,review,root=ROOT):
+def prepare(billing,managed,review,root=ROOT,*,revocation=False):
     staged=billing.prepare_billing_checkpoint(managed,review,root,payer=True)
+    if revocation:
+        patch=review.read_sql(root,REVOCATION)
+        review.require(REVOCATION not in {x[0] for x in staged} and review.blob_sha(patch)==REVOCATION_PIN,'Revocation candidate pin mismatch')
+        staged=(*staged,(REVOCATION,patch,(),'postgres'))
     body=review.read_sql(root,SETUP)
     review.require(SETUP not in {x[0] for x in staged} and review.blob_sha(body)==SETUP_PIN,'Concurrency fixture pin mismatch')
     review.require(sum(len(x[1]) for x in staged)+len(body)<=review.MAX_TOTAL,'Concurrency byte budget exceeded')
@@ -48,10 +54,10 @@ def begin(name):
 def quote_sql(req):
     return f"SELECT tw_billing_private.create_review_quote('{ORG}','{ACCOUNT}','{CONTRACT}','{req}',5,1,'annual');\n"
 
-def invoice_sql(quote):
-    if not UUID_LINE.fullmatch(quote):
+def invoice_sql(quote,request=INVOICE_REQ):
+    if not UUID_LINE.fullmatch(quote) or not UUID_LINE.fullmatch(request):
         raise ValueError('Unexpected quote ID')
-    return f"SELECT tw_billing_private.confirm_review_invoice('{ORG}','{ACCOUNT}','{quote}','{INVOICE_REQ}',true);\n"
+    return f"SELECT tw_billing_private.confirm_review_invoice('{ORG}','{ACCOUNT}','{quote}','{request}',true);\n"
 
 def read_id(output):
     ids=[s.strip() for s in output.splitlines() if UUID_LINE.fullmatch(s.strip())]
@@ -139,17 +145,48 @@ def run_races(start,observe):
         raise ValueError('Concurrency review activated workflow')
     print('PASS: committed same-count scope change rejected in fresh transaction; non-payable state preserved',flush=True)
 
+def run_revocation_race(start,observe):
+    p=start()
+    quote=require_result(*finish(p,begin('billing-replay')+quote_sql('00000000-0000-4000-8000-000000000054')+'COMMIT;\n\\q\n'))
+    statement=invoice_sql(quote,'00000000-0000-4000-8000-000000000055')
+    holder=start()
+    send(holder,begin('billing-holder')+
+        f"SELECT 1 FROM tw_identity.organizations WHERE id='{ORG}' FOR UPDATE;\n"
+        f"UPDATE tw_identity.memberships SET status='revoked' WHERE org_id='{ORG}' AND principal_id='00000000-0000-4000-8000-000000000001';\n")
+    wait_for(observe,holder,
+        "SELECT count(*) FROM pg_stat_activity WHERE application_name='billing-holder' AND state='idle in transaction' AND query LIKE '%UPDATE tw_identity.memberships%'",
+        'payer revocation before commit')
+    contender=start()
+    send(contender,begin('billing-contender')+statement+'COMMIT;\n')
+    wait_for(observe,contender,
+        "SELECT count(*) FROM pg_stat_activity WHERE application_name='billing-contender' AND wait_event_type='Lock' AND query LIKE '%confirm_review_invoice%'",
+        'confirmation waiting behind payer revocation')
+    code,output=finish(holder,'COMMIT;\n\\q\n')
+    if code!=0:
+        raise ValueError('Payer revocation failed: '+output[-2000:])
+    code,output=finish(contender,'\\q\n')
+    if code==0 or not re.search(r'ERROR:\\s+(40001|42501):',output):
+        raise ValueError('Overlapping confirmation did not fail closed: '+output[-2000:])
+    p=start()
+    code,output=finish(p,begin('billing-replay')+statement+'COMMIT;\n\\q\n')
+    if code==0 or not re.search(r'ERROR:\\s+42501:',output):
+        raise ValueError('Fresh revoked payer replay not denied: '+output[-2000:])
+    if observe('SELECT count(*) FROM tw_billing_private.invoice_drafts')!='1':
+        raise ValueError('Revoked payer created invoice draft')
+    print('PASS: overlapping payer revocation first; blocked confirmation denied or serialized, fresh retry denied, no new invoice',flush=True)
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     mode=parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--check',action='store_true')
     mode.add_argument('--run',action='store_true')
     parser.add_argument('--pg-bin',type=Path)
+    parser.add_argument('--revocation',action='store_true',help='Include fixed payer membership lock candidate and revocation race')
     args=parser.parse_args()
     billing=load_billing()
     managed=billing.load_managed()
     review=managed.load_runner()
-    staged=prepare(billing,managed,review)
+    staged=prepare(billing,managed,review,revocation=args.revocation)
     if args.check:
         print(f'PASS: {len(staged)} fixed parallel billing source pins; no database execution.')
         return
@@ -157,6 +194,8 @@ def main():
     with review.disposable_cluster(args.pg_bin,managed_role_probe=True,parallel_review=True) as (execute,start,observe):
         managed.apply_staged_checkpoint(review,execute,staged)
         run_races(start,observe)
+        if args.revocation:
+            run_revocation_race(start,observe)
     print('PASS: private concurrent billing draft review; synthetic cluster destroyed; no release authorization.')
 
 if __name__=='__main__':

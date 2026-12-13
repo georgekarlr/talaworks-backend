@@ -49,3 +49,19 @@ class BillingConcurrencyReviewTests(unittest.TestCase):
             module.invoice_sql("not a uuid")
         with self.assertRaises(ValueError):
             module.begin("not a session")
+
+    def test_revocation_candidate_preserves_original_setup_and_prefix(self):
+        baseline=module.prepare(self.billing,self.managed,self.review,ROOT)
+        staged=module.prepare(self.billing,self.managed,self.review,ROOT,revocation=True)
+        self.assertEqual(len(staged),81)
+        self.assertEqual(staged[:79],baseline[:79])
+        self.assertEqual(staged[-1],baseline[-1])
+        self.assertEqual(staged[-2][0],module.REVOCATION)
+        self.assertEqual(self.review.blob_sha(staged[-2][1]),module.REVOCATION_PIN)
+        self.assertEqual(staged[-2][2:],((),'postgres'))
+
+    def test_changed_revocation_candidate_denied(self):
+        original=self.review.read_sql
+        with patch.object(self.review,'read_sql',side_effect=lambda root,name: original(root,name)+(b'\n-- changed' if name==module.REVOCATION else b'')):
+            with self.assertRaisesRegex(ValueError,'Revocation candidate pin mismatch'):
+                module.prepare(self.billing,self.managed,self.review,ROOT,revocation=True)

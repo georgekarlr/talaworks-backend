@@ -55,4 +55,8 @@ docker run --rm --network none --user postgres --read-only \
     python3 -B scripts/review-standard-billing-concurrency.py --check
     echo "=== Actual PostgreSQL 17 parallel billing transaction review ==="
     python3 -B scripts/review-standard-billing-concurrency.py --run --pg-bin /usr/lib/postgresql/17/bin
+    echo "=== Fixed payer revocation race source preflight ==="
+    python3 -B scripts/review-standard-billing-concurrency.py --check --revocation
+    echo "=== Actual PostgreSQL 17 overlapping payer revocation review ==="
+    python3 -B scripts/review-standard-billing-concurrency.py --run --revocation --pg-bin /usr/lib/postgresql/17/bin
   '
