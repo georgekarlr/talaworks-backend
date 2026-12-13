@@ -568,12 +568,23 @@ async function successorClosureReview(cycle:string,priorQuoteId:string,priorInvo
 async function invoiceJournalReview(){
  const a=adapter();
  const quote=quoteCommand(116) as Parameters<typeof a.journalReserve>[1];
+ const originalRead=async()=>createBillingReadService(a).read({kind:'journal-history',organizationId:org,accountId:account,contractId:contract},async()=>actor,signal());
+ const expectOriginal=async(quoteStatus:string|null,invoiceStatus:string|null,closed:boolean)=>{
+  if(!successorClosure)return;
+  const result=await originalRead();assert.equal(result.kind,'journal-history');assert.ok('quote' in result.payload);
+  assert.equal(result.payload.quote?.outcome.status??null,quoteStatus);
+  assert.equal(result.payload.invoice?.outcome.status??null,invoiceStatus);
+  assert.equal(result.payload.closure!==null,closed);
+ };
  const makeService=(x:ReturnType<typeof adapter>)=>createBillingReviewService({runCommitted:(who,cmd,abort)=>cmd.kind==='quote'?x.journalQuote(who,cmd,abort):x.journalInvoice(who,cmd,abort)});
  const bound=makeService(a);
  const execute=(raw:unknown)=>bound.execute(raw,async()=>actor,signal());
  assert.equal(await a.invoiceLoad(actor,org,account,signal()),null);
+ await expectOriginal(null,null,false);
  assert.equal(await a.journalReserve(actor,quote,signal()),'reserved');
+ await expectOriginal('not-observed',null,false);
  const q=await execute(quote);
+ await expectOriginal('committed-review-draft',null,false);
  if(cycleClosure){
   assert.equal(await a.cycleLoad(actor,org,account,signal()),null);
   assert.equal(await a.closeCycle(actor,org,account,q.draftId,id(99),true,signal()),'blocked');
@@ -594,6 +605,7 @@ async function invoiceJournalReview(){
  await assert.rejects(adapter({afterCommit:true}).invoiceReserve(actor,command,signal()),failKind('unknown-outcome'));
  const entry=await a.invoiceLoad(actor,org,account,signal());assert.ok(entry);
  assert.equal(entry.contractId,contract);assert.deepEqual(entry.command,command);assert.equal(entry.outcome.status,'not-observed');
+ await expectOriginal('committed-review-draft','not-observed',false);
  assert.equal(await a.invoiceReserve(actor,command,signal()),'existing-reservation');
  assert.equal(await a.invoiceReserve(actor,{...command,requestId:id(118)},signal()),'blocked');
  await assert.rejects(execute({...command,requestId:id(118)}),failKind('denied'));
@@ -614,6 +626,7 @@ async function invoiceJournalReview(){
  assert.equal(historical.outcome.status,'committed-review-draft');assert.equal(historical.outcome.payable,false);
  assert.equal(historical.contractId,contract);assert.deepEqual(historical.command,command);
  const replay=await execute(command);assert.equal(replay.draftId,historical.outcome.draftId);assert.equal(replay.payable,false);
+ await expectOriginal('committed-review-draft','committed-review-draft',false);
  assert.equal(await count('invoice_drafts'),1);assert.equal(await count('quote_drafts'),1);
  assert.equal((await a.journalLoad(actor,org,account,signal()))?.outcome.draftId,q.draftId);
  const rows=await observer.query('SELECT count(*)::int AS n FROM tw_billing_journal_fixture.invoice_reservations');assert.equal(rows.rows[0].n,1);
@@ -639,6 +652,8 @@ async function invoiceJournalReview(){
   await assert.rejects(a.cycleLoad({principalId:id(2),sessionId:id(101)},org,account,signal()),failKind('denied'));
   await assert.rejects(observer.query('DELETE FROM tw_billing_journal_fixture.closed_cycles'),(e:unknown)=>!!e&&typeof e==='object'&&'code' in e&&e.code==='23514');
   assert.equal(await count('quote_drafts'),1);assert.equal(await count('invoice_drafts'),1);
+  await expectOriginal('committed-review-draft','committed-review-draft',true);
+  if(successorClosure)console.log('PASS: authorized original journal reads across empty, unresolved, committed and closed stages');
   console.log('PASS: immutable cycle closure; lost acknowledgment recovered; exact historical drafts preserved; further writes denied');
   if(successorCycle)await successorReview(q.draftId,replay.draftId);
  }
@@ -648,6 +663,7 @@ async function invoiceJournalReview(){
  if(cycleClosure)await assert.rejects(a.cycleLoad(actor,org,account,signal()),failKind('denied'));
  if(successorCycle)await assert.rejects(a.successorLoad(actor,org,account,id(119),signal()),failKind('denied'));
  if(successorInvoice)await assert.rejects(a.successorInvoiceLoad(actor,org,account,id(119),signal()),failKind('denied'));
+ if(successorClosure)await assert.rejects(originalRead(),failKind('denied'));
  if(successorClosure){await assert.rejects(a.successorClosureLoad(actor,org,account,id(119),signal()),failKind('denied'));await assert.rejects(createBillingReadService(a).read({kind:'completed-history',organizationId:org,accountId:account,contractId:contract,cycleId:id(119)},async()=>actor,signal()),failKind('denied'));}
  const gates=await observer.query("SELECT (SELECT count(*) FROM tw_identity.data_intake_gate g CROSS JOIN LATERAL jsonb_each(to_jsonb(g)) j WHERE j.key~'enabled$' AND j.value='true'::jsonb)=0 AND NOT EXISTS(SELECT 1 FROM tw_attachment_http_private.registry) AND NOT EXISTS(SELECT 1 FROM tw_billing_private.invoice_drafts WHERE state<>'review-draft') AS closed");assert.equal(gates.rows[0].closed,true);
  await drain();

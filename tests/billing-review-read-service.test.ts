@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {BILLING_READ_PATH,BILLING_READ_VERSION,createBillingReadService,projectCompletedBillingHistory} from '../src/http/billing-review-read-service.ts';
+import {BILLING_READ_PATH,BILLING_READ_VERSION,createBillingReadService,projectCompletedBillingHistory,projectOriginalBillingJournal} from '../src/http/billing-review-read-service.ts';
 import {createBillingReadCandidate} from '../src/workers/billing-read-candidate.ts';
 import {createBillingFixtureAdapter} from '../src/http/billing-review-fixture-adapter.ts';
 const id=(n:number)=>'00000000-0000-4000-8000-'+String(n).padStart(12,'0');
@@ -59,4 +59,33 @@ test('fixture read obtains exact selected history in one serializable transactio
  assert.deepEqual((await createBillingReadService(port).read(query,async()=>actor,sig())).payload,history);
  assert.equal(calls.filter(s=>s==='BEGIN ISOLATION LEVEL SERIALIZABLE').length,1);assert.equal(calls.filter(s=>s==='COMMIT').length,1);
  assert.equal(calls.filter(s=>s.includes('fixture_api.')&&!s.includes('_load(')&&!s.includes('.accounts(')).length,0);
+});
+
+const originalQuery={kind:'journal-history',organizationId:id(1),accountId:id(4),contractId:id(5)} as const;
+const pendingQuote={...quote,outcome:{...quote.outcome,status:'not-observed',draftId:null}};
+const pendingInvoice={...invoice,outcome:{...invoice.outcome,status:'not-observed',draftId:null}};
+const original=(q:unknown,i:unknown,c:unknown)=>({references:refs,quote:q,invoice:i,closure:c});
+test('original journal read supports empty, unresolved, committed and closed evidence without write authority',async()=>{
+ for(const v of [original(null,null,null),original(pendingQuote,null,null),original(quote,null,null),original(quote,pendingInvoice,null),original(quote,invoice,null),original(quote,invoice,closure)]){
+  const reader=createBillingReadService({async read(_actor,request){assert.deepEqual(request,originalQuery);return v;}});
+  assert.deepEqual(await reader.read(originalQuery,async()=>actor,sig()),{version:BILLING_READ_VERSION,kind:'journal-history',scope,payload:v});
+ }
+});
+test('original journal rejects contradictory parent, outcome, selected contract, request and closure',()=>{
+ for(const v of [original(null,invoice,null),original(pendingQuote,pendingInvoice,null),original(quote,pendingInvoice,closure),original(quote,null,closure),original({...pendingQuote,outcome:{...pendingQuote.outcome,draftId:id(99)}},null,null),original(quote,{...invoice,contractId:id(99)},null),original(quote,{...invoice,command:{...invoice.command,requestId:id(6)},outcome:outcome('confirm-invoice',id(6),id(9))},null),original(quote,{...invoice,outcome:{...invoice.outcome,draftId:id(7)}},null),{...original(quote,invoice,closure),successor:null}]){
+  assert.throws(()=>projectOriginalBillingJournal(v,originalQuery));
+ }
+});
+test('original fixture journal reads one transaction without successor lookup or mutation',async()=>{
+ const calls:string[]=[];
+ const port=createBillingFixtureAdapter({async connect(){return {async query(sql){
+  calls.push(sql);if(sql.startsWith('SELECT (session_user='))return {rows:[{value:true}]};
+  if(sql.includes('fixture_api.accounts('))return {rows:[{value:refs}]};
+  if(sql.includes('fixture_api.journal_load('))return {rows:[{value:pendingQuote}]};
+  if(sql.includes('fixture_api.invoice_load(')||sql.includes('fixture_api.cycle_load('))return {rows:[{value:null}]};
+  return {rows:[]};
+ },release(){}};}});
+ assert.deepEqual((await createBillingReadService(port).read(originalQuery,async()=>actor,sig())).payload,original(pendingQuote,null,null));
+ assert.equal(calls.filter(x=>x==='COMMIT').length,1);assert.equal(calls.filter(x=>x.includes('fixture_api.successor')).length,0);
+ await assert.rejects(createBillingReadService(port).read({...originalQuery,cycleId:null},async()=>actor,sig()),RangeError);
 });

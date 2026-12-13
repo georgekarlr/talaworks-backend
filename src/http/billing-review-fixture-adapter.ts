@@ -177,8 +177,10 @@ export function createBillingFixtureAdapter(connections:BillingFixtureConnection
     const refs=parseFixtureAccountDiscovery(oneValue(await c.query(ACCOUNTS,[request.organizationId])));
     if(request.kind==='discover')return refs;
     if(!refs.some(r=>r.accountId===request.accountId&&r.contractId===request.contractId))throw new BillingFixtureError('denied');
-    const args=[request.organizationId,request.accountId],nextArgs=[...args,request.cycleId];
+    const args=[request.organizationId,request.accountId];
     const quote=oneValue(await c.query(JOURNAL_LOAD,args)),invoice=oneValue(await c.query(INVOICE_LOAD,args)),closure=oneValue(await c.query(CYCLE_LOAD,args));
+    if(request.kind==='journal-history')return {references:refs,quote,invoice,closure};
+    const nextArgs=[...args,request.cycleId];
     const successor=request.cycleId===null?null:{quote:oneValue(await c.query(SUCCESSOR_LOAD,nextArgs)),invoice:oneValue(await c.query(SUCCESSOR_INVOICE_LOAD,nextArgs)),closure:oneValue(await c.query(SUCCESSOR_CLOSURE_LOAD,nextArgs))};
     return {references:refs,quote,invoice,closure,successor};
    });

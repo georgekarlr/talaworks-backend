@@ -10,14 +10,15 @@ function shape(raw:unknown,keys:readonly string[]):Record<string,unknown>{
  if(!raw||typeof raw!=='object'||Array.isArray(raw)||Object.getPrototypeOf(raw)!==Object.prototype||Reflect.ownKeys(raw).length!==keys.length||!keys.every(k=>Object.hasOwn(raw,k)))return fail();
  return raw as Record<string,unknown>;
 }
-export type BillingReadRequest=Readonly<{kind:'discover';organizationId:string}>|Readonly<{kind:'completed-history';organizationId:string;accountId:string;contractId:string;cycleId:string|null}>;
+export type BillingReadRequest=Readonly<{kind:'discover';organizationId:string}>|Readonly<{kind:'completed-history';organizationId:string;accountId:string;contractId:string;cycleId:string|null}>|Readonly<{kind:'journal-history';organizationId:string;accountId:string;contractId:string}>;
 export function parseBillingReadRequest(raw:unknown):BillingReadRequest{
  if(!raw||typeof raw!=='object')throw new RangeError('Invalid billing read request');
  const kind=(raw as Record<string,unknown>).kind;
  try{
-  const v=shape(raw,kind==='discover'?['kind','organizationId']:['kind','organizationId','accountId','contractId','cycleId']);
+  const v=shape(raw,kind==='discover'?['kind','organizationId']:kind==='journal-history'?['kind','organizationId','accountId','contractId']:['kind','organizationId','accountId','contractId','cycleId']);
   if(!id(v.organizationId))return fail();
   if(kind==='discover')return Object.freeze({kind,organizationId:v.organizationId});
+  if(kind==='journal-history'&&id(v.accountId)&&id(v.contractId))return Object.freeze({kind,organizationId:v.organizationId,accountId:v.accountId,contractId:v.contractId});
   if(kind==='completed-history'&&id(v.accountId)&&id(v.contractId)&&(v.cycleId===null||id(v.cycleId)))return Object.freeze({kind,organizationId:v.organizationId,accountId:v.accountId,contractId:v.contractId,cycleId:v.cycleId});
  }catch{throw new RangeError('Invalid billing read request');}
  throw new RangeError('Invalid billing read request');
@@ -75,6 +76,38 @@ export function projectCompletedBillingHistory(raw:unknown,q:HistoryRequest){
  const link=Object.freeze({cycleId:q.cycleId,priorQuoteId:closed.quoteId,priorInvoiceId:closed.invoiceId});
  return Object.freeze({references:refs,quote,invoice:inv,closure:closed,successor:Object.freeze({quote:Object.freeze({...next,...link}),invoice:Object.freeze({...ni,...link}),closure:Object.freeze({...nc,...link})})});
 }
+type JournalRequest=Extract<BillingReadRequest,{kind:'journal-history'}>;
+function pendingJournal(raw:unknown,q:JournalRequest,kind:'quote'|'confirm-invoice'){
+ const v=shape(raw,['command','outcome']),command=parseBillingReviewCommand(v.command);
+ if(command.kind!==kind||command.organizationId!==q.organizationId||command.accountId!==q.accountId||(command.kind==='quote'&&command.contractId!==q.contractId))return fail();
+ const o=shape(v.outcome,['kind','organizationId','accountId','requestId','status','draftId','payable']);
+ if(o.kind!==kind||o.organizationId!==q.organizationId||o.accountId!==q.accountId||o.requestId!==command.requestId||o.payable!==false)return fail();
+ if(o.status==='not-observed'&&o.draftId===null)return Object.freeze({command,outcome:Object.freeze({kind,organizationId:q.organizationId,accountId:q.accountId,requestId:command.requestId,status:'not-observed' as const,draftId:null,payable:false as const})});
+ if(o.status==='committed-review-draft'&&id(o.draftId))return Object.freeze({command,outcome:Object.freeze({kind,organizationId:q.organizationId,accountId:q.accountId,requestId:command.requestId,status:'committed-review-draft' as const,draftId:o.draftId,payable:false as const})});
+ return fail();
+}
+// Original cycle only. An empty or unresolved journal is historical observation,
+// not permission to reserve, submit, rotate or fabricate a fresh quote.
+export function projectOriginalBillingJournal(raw:unknown,q:JournalRequest){
+ const v=shape(raw,['references','quote','invoice','closure']);
+ const refs=references(v.references);
+ if(!refs.some(r=>r.accountId===q.accountId&&r.contractId===q.contractId))return fail();
+ const quote=v.quote===null?null:pendingJournal(v.quote,q,'quote');
+ let inv:null|Readonly<ReturnType<typeof pendingJournal>&{contractId:string}>=null;
+ if(v.invoice!==null){
+  if(!quote||quote.outcome.status!=='committed-review-draft')return fail();
+  const i=shape(v.invoice,['command','outcome','contractId']);
+  const entry=pendingJournal({command:i.command,outcome:i.outcome},q,'confirm-invoice');
+  if(i.contractId!==q.contractId||entry.command.kind!=='confirm-invoice'||entry.command.quoteId!==quote.outcome.draftId||entry.command.requestId===quote.command.requestId||entry.outcome.draftId===quote.outcome.draftId)return fail();
+  inv=Object.freeze({...entry,contractId:q.contractId});
+ }
+ if(v.closure!==null){
+  // Reuse the completed boundary instead of duplicating closure validation.
+  const complete=projectCompletedBillingHistory({...v,successor:null},{...q,kind:'completed-history',cycleId:null});
+  return Object.freeze({references:refs,quote:complete.quote,invoice:complete.invoice,closure:complete.closure});
+ }
+ return Object.freeze({references:refs,quote,invoice:inv,closure:null});
+}
 function verified(raw:BillingReviewActor):BillingReviewActor{
  if(!raw||!id(raw.principalId)||!id(raw.sessionId))return fail();
  return Object.freeze({principalId:raw.principalId,sessionId:raw.sessionId});
@@ -85,7 +118,7 @@ export function createBillingReadService(port:BillingReadPort){
   signal.throwIfAborted();
   const actor=verified(await verify());signal.throwIfAborted();
   const result=await port.read(actor,request,signal);signal.throwIfAborted();
-  const payload=request.kind==='discover'?Object.freeze({references:references(result)}):projectCompletedBillingHistory(result,request);
+  const payload=request.kind==='discover'?Object.freeze({references:references(result)}):request.kind==='journal-history'?projectOriginalBillingJournal(result,request):projectCompletedBillingHistory(result,request);
   const after=verified(await verify());signal.throwIfAborted();
   if(after.principalId!==actor.principalId||after.sessionId!==actor.sessionId)return fail();
   return Object.freeze({version:BILLING_READ_VERSION,kind:request.kind,scope:Object.freeze({organizationId:request.organizationId,...actor}),payload});
