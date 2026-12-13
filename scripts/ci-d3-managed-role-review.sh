@@ -39,4 +39,8 @@ docker run --rm --network none --user postgres --read-only \
     python3 -B scripts/review-d3-managed-foundation.py --check --extended
     echo "=== Actual PostgreSQL 17 managed extension through 13D10G ==="
     python3 -B scripts/review-d3-managed-foundation.py --run --extended --pg-bin /usr/lib/postgresql/17/bin
+    echo "=== Fixed managed ledger SQL source preflight ==="
+    python3 -B scripts/review-d3-managed-foundation.py --check --ledger
+    echo "=== Actual PostgreSQL 17 managed ledger through 13D10L ==="
+    python3 -B scripts/review-d3-managed-foundation.py --run --ledger --pg-bin /usr/lib/postgresql/17/bin
   '
