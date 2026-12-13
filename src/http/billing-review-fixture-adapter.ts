@@ -38,6 +38,7 @@ const INVOICE="SELECT tw_billing_review_fixture_api.invoice($1::uuid,$2::uuid,$3
 const RECONCILE="SELECT tw_billing_review_fixture_api.reconcile($1::uuid,$2::uuid,$3::uuid,$4::text,$5::uuid,$6::integer,$7::integer,$8::text,$9::uuid) AS value";
 const SUCCESSOR_RESERVE="SELECT tw_billing_review_fixture_api.successor_reserve($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::uuid,$6::uuid,$7::uuid,$8::integer,$9::integer,$10::text,$11::boolean) AS value";
 const SUCCESSOR_QUOTE="SELECT tw_billing_review_fixture_api.successor_quote($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::uuid,$6::integer,$7::integer,$8::text) AS value";
+const SUCCESSOR_DISCOVER="SELECT tw_billing_review_fixture_api.successor_discover($1::uuid,$2::uuid,$3::uuid) AS value";
 const SUCCESSOR_LOAD="SELECT tw_billing_review_fixture_api.successor_load($1::uuid,$2::uuid,$3::uuid) AS value";
 const SUCCESSOR_INVOICE_RESERVE="SELECT tw_billing_review_fixture_api.successor_invoice_reserve($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::uuid,$6::boolean) AS value";
 const SUCCESSOR_INVOICE_LOAD="SELECT tw_billing_review_fixture_api.successor_invoice_load($1::uuid,$2::uuid,$3::uuid) AS value";
@@ -180,6 +181,17 @@ export function createBillingFixtureAdapter(connections:BillingFixtureConnection
     const args=[request.organizationId,request.accountId];
     const quote=oneValue(await c.query(JOURNAL_LOAD,args)),invoice=oneValue(await c.query(INVOICE_LOAD,args)),closure=oneValue(await c.query(CYCLE_LOAD,args));
     if(request.kind==='journal-history')return {references:refs,quote,invoice,closure};
+    if(request.kind==='cycle-history'){
+     const raw=oneValue(await c.query(SUCCESSOR_DISCOVER,[...args,request.contractId]));
+     if(raw===null)return {references:refs,quote,invoice,closure,successor:null};
+     if(!obj(raw)||!id(raw.cycleId))return unavailable();
+     const parent=parseFixtureSuccessor(raw,request.organizationId,request.accountId,raw.cycleId);
+     if(parent.command.kind!=='quote'||parent.command.contractId!==request.contractId||closure===null)return unavailable();
+     const nextArgs=[...args,parent.cycleId];
+     const nextInvoice=parent.outcome.status==='committed-review-draft'?oneValue(await c.query(SUCCESSOR_INVOICE_LOAD,nextArgs)):null;
+     const nextClosure=nextInvoice!==null?oneValue(await c.query(SUCCESSOR_CLOSURE_LOAD,nextArgs)):null;
+     return {references:refs,quote,invoice,closure,successor:{quote:parent,invoice:nextInvoice,closure:nextClosure}};
+    }
     const nextArgs=[...args,request.cycleId];
     const successor=request.cycleId===null?null:{quote:oneValue(await c.query(SUCCESSOR_LOAD,nextArgs)),invoice:oneValue(await c.query(SUCCESSOR_INVOICE_LOAD,nextArgs)),closure:oneValue(await c.query(SUCCESSOR_CLOSURE_LOAD,nextArgs))};
     return {references:refs,quote,invoice,closure,successor};

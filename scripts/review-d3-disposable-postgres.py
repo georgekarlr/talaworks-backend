@@ -162,7 +162,7 @@ def verify_manifest(root, raw, required_tail=TAIL):
 
 
 @contextmanager
-def disposable_cluster(pg_bin, *, managed_role_probe=False, parallel_review=False, billing_driver=False, billing_authorization=False, billing_staff_recovery=False, billing_eligibility=False, billing_identity_eligibility=False, billing_allocation_review=False, billing_journal_review=False, billing_journal_enforcement=False, billing_invoice_journal=False, billing_cycle_closure=False, billing_successor_cycle=False, billing_successor_invoice=False, billing_successor_closure=False):
+def disposable_cluster(pg_bin, *, managed_role_probe=False, parallel_review=False, billing_driver=False, billing_authorization=False, billing_staff_recovery=False, billing_eligibility=False, billing_identity_eligibility=False, billing_allocation_review=False, billing_journal_review=False, billing_journal_enforcement=False, billing_invoice_journal=False, billing_cycle_closure=False, billing_successor_cycle=False, billing_successor_invoice=False, billing_successor_closure=False,billing_successor_discovery=False):
     require(sys.platform == 'linux' and os.geteuid() != 0, 'Run as an unprivileged Linux user')
     require({name for _, name in socket.if_nameindex()} == {'lo'}, 'Use an isolated network namespace with loopback only')
     require(pg_bin.is_absolute() and pg_bin.is_dir(), 'Provide an absolute PostgreSQL bin directory')
@@ -206,7 +206,9 @@ def disposable_cluster(pg_bin, *, managed_role_probe=False, parallel_review=Fals
             require(node.is_file() and os.access(node, os.X_OK) and script.is_file(), 'Fixed driver review runtime missing')
             def run_billing_driver():
                 args=[str(node), '--experimental-strip-types', str(script), str(sock)]
-                if billing_successor_closure:
+                if billing_successor_discovery:
+                    args.append('--successor-discovery')
+                elif billing_successor_closure:
                     args.append('--successor-closure')
                 elif billing_successor_invoice:
                     args.append('--successor-invoice')

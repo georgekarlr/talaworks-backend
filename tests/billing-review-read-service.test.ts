@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {BILLING_READ_PATH,BILLING_READ_VERSION,createBillingReadService,projectCompletedBillingHistory,projectOriginalBillingJournal} from '../src/http/billing-review-read-service.ts';
+import {BILLING_READ_PATH,BILLING_READ_VERSION,createBillingReadService,projectCompletedBillingHistory,projectOriginalBillingJournal,projectBillingCycleHistory} from '../src/http/billing-review-read-service.ts';
 import {createBillingReadCandidate} from '../src/workers/billing-read-candidate.ts';
 import {createBillingFixtureAdapter} from '../src/http/billing-review-fixture-adapter.ts';
 const id=(n:number)=>'00000000-0000-4000-8000-'+String(n).padStart(12,'0');
@@ -88,4 +88,33 @@ test('original fixture journal reads one transaction without successor lookup or
  assert.deepEqual((await createBillingReadService(port).read(originalQuery,async()=>actor,sig())).payload,original(pendingQuote,null,null));
  assert.equal(calls.filter(x=>x==='COMMIT').length,1);assert.equal(calls.filter(x=>x.includes('fixture_api.successor')).length,0);
  await assert.rejects(createBillingReadService(port).read({...originalQuery,cycleId:null},async()=>actor,sig()),RangeError);
+});
+
+const cycleQuery={...originalQuery,kind:'cycle-history'} as const;
+test('cycle read discovers zero or one successor with incomplete and complete evidence',async()=>{
+ const pendingNext={...successor.quote,outcome:{...successor.quote.outcome,status:'not-observed',draftId:null}};
+ const pendingNextInvoice={...successor.invoice,outcome:{...successor.invoice.outcome,status:'not-observed',draftId:null}};
+ for(const v of [{...original(null,null,null),successor:null},{...history,successor:null},{...history,successor:{quote:pendingNext,invoice:null,closure:null}},{...history,successor:{quote:successor.quote,invoice:null,closure:null}},{...history,successor:{quote:successor.quote,invoice:pendingNextInvoice,closure:null}},{...history,successor:{...successor,closure:null}},history]){
+  const reader=createBillingReadService({async read(_a,q){assert.deepEqual(q,cycleQuery);return v;}});
+  assert.deepEqual((await reader.read(cycleQuery,async()=>actor,sig())).payload,v);
+ }
+});
+test('cycle read rejects missing predecessor, reused identities, foreign binding and caller cycle ID',async()=>{
+ for(const v of [{...history,closure:null},{...history,successor:{...successor,quote:{...successor.quote,priorQuoteId:id(99)}}},{...history,successor:{...successor,invoice:{...successor.invoice,cycleId:id(99)}}},{...history,successor:{...successor,quote:{...successor.quote,command:{...successor.quote.command,requestId:id(6)},outcome:outcome('quote',id(6),id(12))}}},{...history,successor:{...successor,closure:{...successor.closure,payable:true}}}])assert.throws(()=>projectBillingCycleHistory(v,cycleQuery));
+ await assert.rejects(createBillingReadService({async read(){throw Error('must not read');}}).read({...cycleQuery,cycleId:id(10)},async()=>actor,sig()),RangeError);
+});
+test('cycle fixture discovers with exact contract and skips child queries before committed parent',async()=>{
+ const calls:{sql:string;params?:readonly unknown[]}[]=[];
+ const pendingNext={...successor.quote,outcome:{...successor.quote.outcome,status:'not-observed',draftId:null}};
+ const port=createBillingFixtureAdapter({async connect(){return {async query(sql,params){
+  calls.push({sql,params});if(sql.startsWith('SELECT (session_user='))return {rows:[{value:true}]};
+  const map=[['fixture_api.accounts(',refs],['fixture_api.journal_load(',quote],['fixture_api.invoice_load(',invoice],['fixture_api.cycle_load(',closure],['fixture_api.successor_discover(',pendingNext]] as const;
+  for(const [key,value] of map)if(sql.includes(key))return {rows:[{value}]};
+  return {rows:[]};
+ },release(){}};}});
+ const result=await createBillingReadService(port).read(cycleQuery,async()=>actor,sig());
+ assert.deepEqual(result.payload,{...history,successor:{quote:pendingNext,invoice:null,closure:null}});
+ assert.deepEqual(calls.find(x=>x.sql.includes('fixture_api.successor_discover('))?.params,[id(1),id(4),id(5)]);
+ assert.equal(calls.filter(x=>x.sql.includes('fixture_api.successor_invoice_load(')||x.sql.includes('fixture_api.successor_closure_load(')).length,0);
+ assert.equal(calls.filter(x=>x.sql==='COMMIT').length,1);
 });

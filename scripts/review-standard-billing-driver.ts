@@ -9,7 +9,8 @@ import {createBillingReviewService} from '../src/http/billing-review-service.ts'
 import {createBillingReadService} from '../src/http/billing-review-read-service.ts';
 
 const socket=process.argv[2];
-const successorClosure=process.argv[3]==='--successor-closure';
+const successorDiscovery=process.argv[3]==='--successor-discovery';
+const successorClosure=process.argv[3]==='--successor-closure'||successorDiscovery;
 const successorInvoice=process.argv[3]==='--successor-invoice'||successorClosure;
 const successorCycle=process.argv[3]==='--successor-cycle'||successorInvoice;
 const cycleClosure=process.argv[3]==='--cycle-closure'||successorCycle;
@@ -433,8 +434,17 @@ async function successorOverlap<T,U>(part:string,first:(hold:Promise<void>)=>Pro
  }finally{resume();await winner;if(contender)await contender;}
  await drain();
 }
+async function readDiscoveredSuccessor(q:string|null,i:string|null,closed:boolean){
+ if(!successorDiscovery)return;
+ const result=await createBillingReadService(adapter()).read({kind:'cycle-history',organizationId:org,accountId:account,contractId:contract},async()=>actor,signal());
+ assert.ok('successor' in result.payload);
+ if(q===null){assert.equal(result.payload.successor,null);return;}
+ const next=result.payload.successor;assert.ok(next);assert.equal(next.quote.cycleId,id(119));
+ assert.equal(next.quote.outcome.status,q);assert.equal(next.invoice?.outcome.status??null,i);assert.equal(next.closure!==null,closed);
+}
 async function successorReview(priorQuoteId:string,priorInvoiceId:string){
  const a=adapter(),cycle=id(119);
+ await readDiscoveredSuccessor(null,null,false);
  const command=quoteCommand(120) as Parameters<typeof a.journalReserve>[1];
  const reserve=(x:ReturnType<typeof adapter>,cycleId=cycle,raw=command)=>x.successorReserve(actor,cycleId,priorQuoteId,priorInvoiceId,raw,true,signal());
  const execute=(x:ReturnType<typeof adapter>,raw:unknown=command,abort=signal())=>createBillingReviewService({runCommitted:(who,cmd,s)=>x.successorQuote(who,cycle,cmd,s)}).execute(raw,async()=>actor,abort);
@@ -447,6 +457,7 @@ async function successorReview(priorQuoteId:string,priorInvoiceId:string){
  assert.equal(BigInt(revisionAfter.rows[0].revision),BigInt(revisionBefore.rows[0].revision)+1n);
  const reservedRows=await observer.query('SELECT count(*)::int AS n FROM tw_billing_journal_fixture.successor_cycles');
  assert.equal(reservedRows.rows[0].n,1);
+ await readDiscoveredSuccessor('not-observed',null,false);
  console.log('PASS: concurrent different successor reservations; observed lock wait, stale contender conflicted, exactly one reservation and revision increment');
  const stored=await a.successorLoad(actor,org,account,cycle,signal());
  assert.deepEqual(stored.command,command);assert.equal(stored.priorQuoteId,priorQuoteId);assert.equal(stored.priorInvoiceId,priorInvoiceId);assert.equal(stored.outcome.status,'not-observed');
@@ -471,6 +482,7 @@ async function successorReview(priorQuoteId:string,priorInvoiceId:string){
  await assert.rejects(a.invoiceReserve(actor,{kind:'confirm-invoice',organizationId:org,accountId:account,quoteId:recovered.outcome.draftId!,requestId:id(122),confirm:true},signal()),failKind('denied'));
  await assert.rejects(observer.query('DELETE FROM tw_billing_journal_fixture.successor_cycles'),(e:unknown)=>!!e&&typeof e==='object'&&'code' in e&&e.code==='23514');
  await drain();
+ await readDiscoveredSuccessor('committed-review-draft',null,false);
  console.log('PASS: immutable successor quotation; exact predecessor retained, alternate cycle denied, rollback and lost commit recovery, no successor invoice yet');
  if(successorInvoice)await successorInvoiceReview(cycle,priorQuoteId,priorInvoiceId,recovered.outcome.draftId!);
 }
@@ -493,6 +505,7 @@ async function successorInvoiceReview(cycle:string,priorQuoteId:string,priorInvo
  await successorOverlap('fixture_api.successor_invoice_reserve(',hold=>reserve(adapter({afterSuccessorReserve:()=>hold,afterCommit:true})),()=>reserve(a,{...cmd,requestId:id(123)}));
  const after=await observer.query('SELECT revision::text AS revision FROM tw_billing_staff_fixture.revision WHERE org_id=$1::uuid',[org]);
  assert.equal(BigInt(after.rows[0].revision),BigInt(before.rows[0].revision)+1n);
+ await readDiscoveredSuccessor('committed-review-draft','not-observed',false);
  const pending=await load();assert.ok(pending);assert.deepEqual(pending.command,cmd);assert.equal(pending.contractId,contract);assert.equal(pending.outcome.status,'not-observed');assert.equal(pending.priorInvoiceId,priorInvoiceId);
  assert.equal(await reserve(a),'existing-reservation');
  assert.equal(await reserve(a,{...cmd,requestId:id(123)}),'blocked');
@@ -516,6 +529,7 @@ async function successorInvoiceReview(cycle:string,priorQuoteId:string,priorInvo
  const rows=await observer.query('SELECT count(*)::int AS n FROM tw_billing_journal_fixture.successor_invoice_reservations');assert.equal(rows.rows[0].n,1);
  await assert.rejects(observer.query('DELETE FROM tw_billing_journal_fixture.successor_invoice_reservations'),(e:unknown)=>!!e&&typeof e==='object'&&'code' in e&&e.code==='23514');
  await drain();
+ await readDiscoveredSuccessor('committed-review-draft','committed-review-draft',false);
  console.log('PASS: successor invoice reservation and execution lock waits, exact replay, cancellation, stale eligibility, lost acknowledgment and distinct immutable nonpayable invoice history');
  if(successorClosure)await successorClosureReview(cycle,priorQuoteId,priorInvoiceId,quoteId,committed.outcome.draftId!,cmd);
 }
@@ -563,6 +577,15 @@ async function successorClosureReview(cycle:string,priorQuoteId:string,priorInvo
  await assert.rejects(reader.read(readRequest,async()=>({principalId:id(2),sessionId:actor.sessionId}),signal()),failKind('denied'));
  await drain();
  console.log('PASS: authorized single-transaction completed billing history and exact contract/payer denial');
+ await readDiscoveredSuccessor('committed-review-draft','committed-review-draft',true);
+ if(successorDiscovery){
+  const q={kind:'cycle-history',organizationId:org,accountId:account,contractId:contract} as const;
+  await assert.rejects(reader.read(q,async()=>({principalId:id(2),sessionId:actor.sessionId}),signal()),failKind('denied'));
+  await assert.rejects(reader.read({...q,contractId:id(99)},verify,signal()),failKind('denied'));
+  await assert.rejects(observer.query("SET ROLE tw_billing_review_fixture; SELECT * FROM tw_billing_journal_fixture.successor_cycles"),(e:unknown)=>!!e&&typeof e==='object'&&'code' in e&&e.code==='42501');
+  await observer.query('RESET ROLE');
+  console.log('PASS: authorized successor discovery and incomplete history through all stages without caller cycle ID');
+ }
  console.log('PASS: terminal successor closure contention, cancellation, lost acknowledgment, immutable read-only histories and denial of further writes');
 }
 async function invoiceJournalReview(){
@@ -664,6 +687,7 @@ async function invoiceJournalReview(){
  if(successorCycle)await assert.rejects(a.successorLoad(actor,org,account,id(119),signal()),failKind('denied'));
  if(successorInvoice)await assert.rejects(a.successorInvoiceLoad(actor,org,account,id(119),signal()),failKind('denied'));
  if(successorClosure)await assert.rejects(originalRead(),failKind('denied'));
+ if(successorDiscovery)await assert.rejects(createBillingReadService(a).read({kind:'cycle-history',organizationId:org,accountId:account,contractId:contract},async()=>actor,signal()),failKind('denied'));
  if(successorClosure){await assert.rejects(a.successorClosureLoad(actor,org,account,id(119),signal()),failKind('denied'));await assert.rejects(createBillingReadService(a).read({kind:'completed-history',organizationId:org,accountId:account,contractId:contract,cycleId:id(119)},async()=>actor,signal()),failKind('denied'));}
  const gates=await observer.query("SELECT (SELECT count(*) FROM tw_identity.data_intake_gate g CROSS JOIN LATERAL jsonb_each(to_jsonb(g)) j WHERE j.key~'enabled$' AND j.value='true'::jsonb)=0 AND NOT EXISTS(SELECT 1 FROM tw_attachment_http_private.registry) AND NOT EXISTS(SELECT 1 FROM tw_billing_private.invoice_drafts WHERE state<>'review-draft') AS closed");assert.equal(gates.rows[0].closed,true);
  await drain();

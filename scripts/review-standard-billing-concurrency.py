@@ -40,6 +40,8 @@ SUCCESSOR_INVOICE='tests/sql/fixtures/standard-billing-successor-invoice-setup.s
 SUCCESSOR_INVOICE_PIN='86a4b07397abe8603935e50e05c09ecde20daf4b'
 SUCCESSOR_CLOSURE='tests/sql/fixtures/standard-billing-successor-closure-setup.sql'
 SUCCESSOR_CLOSURE_PIN='c1b7db0cc87aafe50dddebc5b1a71cac9495a690'
+SUCCESSOR_DISCOVERY='tests/sql/fixtures/standard-billing-successor-discovery-setup.sql'
+SUCCESSOR_DISCOVERY_PIN='05ad862cf4a15118a9d241e254d7408a41e1db97'
 ORG='00000000-0000-4000-8000-000000000011'
 ACCOUNT='00000000-0000-4000-8000-000000000031'
 CONTRACT='00000000-0000-4000-8000-000000000041'
@@ -55,7 +57,9 @@ def load_billing():
     spec.loader.exec_module(module)
     return module
 
-def prepare(billing,managed,review,root=ROOT,*,revocation=False,boundary=False,driver=False,authorization=False,staff_recovery=False,eligibility=False,identity_eligibility=False,allocation_review=False,journal_review=False,journal_enforcement=False,invoice_journal=False,cycle_closure=False,successor_cycle=False,successor_invoice=False,successor_closure=False):
+def prepare(billing,managed,review,root=ROOT,*,revocation=False,boundary=False,driver=False,authorization=False,staff_recovery=False,eligibility=False,identity_eligibility=False,allocation_review=False,journal_review=False,journal_enforcement=False,invoice_journal=False,cycle_closure=False,successor_cycle=False,successor_invoice=False,successor_closure=False,successor_discovery=False):
+    if successor_discovery:
+        successor_closure=True
     if successor_closure:
         successor_invoice=True
     if successor_invoice:
@@ -161,6 +165,11 @@ def prepare(billing,managed,review,root=ROOT,*,revocation=False,boundary=False,d
         review.require(SUCCESSOR_CLOSURE not in {x[0] for x in staged} and review.blob_sha(body)==SUCCESSOR_CLOSURE_PIN,'Successor closure pin mismatch')
         review.require(sum(len(x[1]) for x in staged)+len(body)<=review.MAX_TOTAL,'Successor closure byte budget exceeded')
         staged=(*staged,(SUCCESSOR_CLOSURE,body,(),'supabase_admin'))
+    if successor_discovery:
+        body=review.read_sql(root,SUCCESSOR_DISCOVERY)
+        review.require(SUCCESSOR_DISCOVERY not in {x[0] for x in staged} and review.blob_sha(body)==SUCCESSOR_DISCOVERY_PIN,'Successor discovery pin mismatch')
+        review.require(sum(len(x[1]) for x in staged)+len(body)<=review.MAX_TOTAL,'Successor discovery byte budget exceeded')
+        staged=(*staged,(SUCCESSOR_DISCOVERY,body,(),'supabase_admin'))
     return staged
 
 def begin(name):
@@ -330,17 +339,18 @@ def main():
     parser.add_argument('--successor-cycle',action='store_true',help='Separate disposable successor quotation review')
     parser.add_argument('--successor-invoice',action='store_true',help='Separate disposable successor invoice review')
     parser.add_argument('--successor-closure',action='store_true',help='Separate disposable terminal successor closure review')
+    parser.add_argument('--successor-discovery',action='store_true',help='Separate disposable successor discovery review')
     args=parser.parse_args()
     billing=load_billing()
     managed=billing.load_managed()
     review=managed.load_runner()
-    staged=prepare(billing,managed,review,revocation=args.revocation,boundary=args.boundary,driver=args.driver,authorization=args.authorization,staff_recovery=args.staff_recovery,eligibility=args.eligibility,identity_eligibility=args.identity_eligibility,allocation_review=args.allocation_review,journal_review=args.journal_review,journal_enforcement=args.journal_enforcement,invoice_journal=args.invoice_journal,cycle_closure=args.cycle_closure,successor_cycle=args.successor_cycle,successor_invoice=args.successor_invoice,successor_closure=args.successor_closure)
+    staged=prepare(billing,managed,review,revocation=args.revocation,boundary=args.boundary,driver=args.driver,authorization=args.authorization,staff_recovery=args.staff_recovery,eligibility=args.eligibility,identity_eligibility=args.identity_eligibility,allocation_review=args.allocation_review,journal_review=args.journal_review,journal_enforcement=args.journal_enforcement,invoice_journal=args.invoice_journal,cycle_closure=args.cycle_closure,successor_cycle=args.successor_cycle,successor_invoice=args.successor_invoice,successor_closure=args.successor_closure,successor_discovery=args.successor_discovery)
     if args.check:
         print(f'PASS: {len(staged)} fixed parallel billing source pins; no database execution.')
         return
     review.require(args.pg_bin is not None,'Provide --pg-bin')
-    if args.driver or args.authorization or args.staff_recovery or args.eligibility or args.identity_eligibility or args.allocation_review or args.journal_review or args.journal_enforcement or args.invoice_journal or args.cycle_closure or args.successor_cycle or args.successor_invoice or args.successor_closure:
-        with review.disposable_cluster(args.pg_bin,managed_role_probe=True,billing_driver=True,billing_authorization=args.authorization,billing_staff_recovery=args.staff_recovery,billing_eligibility=args.eligibility,billing_identity_eligibility=args.identity_eligibility,billing_allocation_review=args.allocation_review,billing_journal_review=args.journal_review,billing_journal_enforcement=args.journal_enforcement,billing_invoice_journal=args.invoice_journal,billing_cycle_closure=args.cycle_closure,billing_successor_cycle=args.successor_cycle,billing_successor_invoice=args.successor_invoice,billing_successor_closure=args.successor_closure) as (execute,run_billing_driver):
+    if args.driver or args.authorization or args.staff_recovery or args.eligibility or args.identity_eligibility or args.allocation_review or args.journal_review or args.journal_enforcement or args.invoice_journal or args.cycle_closure or args.successor_cycle or args.successor_invoice or args.successor_closure or args.successor_discovery:
+        with review.disposable_cluster(args.pg_bin,managed_role_probe=True,billing_driver=True,billing_authorization=args.authorization,billing_staff_recovery=args.staff_recovery,billing_eligibility=args.eligibility,billing_identity_eligibility=args.identity_eligibility,billing_allocation_review=args.allocation_review,billing_journal_review=args.journal_review,billing_journal_enforcement=args.journal_enforcement,billing_invoice_journal=args.invoice_journal,billing_cycle_closure=args.cycle_closure,billing_successor_cycle=args.successor_cycle,billing_successor_invoice=args.successor_invoice,billing_successor_closure=args.successor_closure,billing_successor_discovery=args.successor_discovery) as (execute,run_billing_driver):
             managed.apply_staged_checkpoint(review,execute,staged)
             run_billing_driver()
         print('PASS: actual private pg driver integration; scratch cluster destroyed; no release authorization.')
