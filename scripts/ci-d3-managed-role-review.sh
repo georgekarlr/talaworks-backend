@@ -79,4 +79,8 @@ docker run --rm --network none --user postgres --read-only \
     python3 -B scripts/review-standard-billing-concurrency.py --check --staff-recovery
     echo "=== Actual PG17 staff grant concurrency, invoice session deletion and recovery ==="
     python3 -B scripts/review-standard-billing-concurrency.py --run --staff-recovery --pg-bin /usr/lib/postgresql/17/bin
+    echo "=== Fixed membership and group eligibility preflight ==="
+    python3 -B scripts/review-standard-billing-concurrency.py --check --eligibility
+    echo "=== Actual PG17 staff removal, replacement, membership and group races ==="
+    python3 -B scripts/review-standard-billing-concurrency.py --run --eligibility --pg-bin /usr/lib/postgresql/17/bin
   '

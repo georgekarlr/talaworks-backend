@@ -20,6 +20,8 @@ SESSION_FENCE='tests/sql/fixtures/standard-billing-session-fence-setup.sql'
 SESSION_FENCE_PIN='3a119e544bccc1a321161135d48d5ece25f090fa'
 STAFF_RECOVERY='tests/sql/fixtures/standard-billing-staff-recovery-setup.sql'
 STAFF_RECOVERY_PIN='90b521a4c0f50c3054ea9906286be48b98eacdea'
+ELIGIBILITY='tests/sql/fixtures/standard-billing-eligibility-fence-setup.sql'
+ELIGIBILITY_PIN='bf88b645c6b1755b5acd4303ca136a3a1f62b04f'
 ORG='00000000-0000-4000-8000-000000000011'
 ACCOUNT='00000000-0000-4000-8000-000000000031'
 CONTRACT='00000000-0000-4000-8000-000000000041'
@@ -35,7 +37,9 @@ def load_billing():
     spec.loader.exec_module(module)
     return module
 
-def prepare(billing,managed,review,root=ROOT,*,revocation=False,boundary=False,driver=False,authorization=False,staff_recovery=False):
+def prepare(billing,managed,review,root=ROOT,*,revocation=False,boundary=False,driver=False,authorization=False,staff_recovery=False,eligibility=False):
+    if eligibility:
+        staff_recovery=True
     if staff_recovery:
         authorization=True
     if authorization:
@@ -71,6 +75,11 @@ def prepare(billing,managed,review,root=ROOT,*,revocation=False,boundary=False,d
         review.require(STAFF_RECOVERY not in {x[0] for x in staged} and review.blob_sha(body)==STAFF_RECOVERY_PIN,'Staff recovery pin mismatch')
         review.require(sum(len(x[1]) for x in staged)+len(body)<=review.MAX_TOTAL,'Staff recovery byte budget exceeded')
         staged=(*staged,(STAFF_RECOVERY,body,(),'supabase_admin'))
+    if eligibility:
+        body=review.read_sql(root,ELIGIBILITY)
+        review.require(ELIGIBILITY not in {x[0] for x in staged} and review.blob_sha(body)==ELIGIBILITY_PIN,'Eligibility fence pin mismatch')
+        review.require(sum(len(x[1]) for x in staged)+len(body)<=review.MAX_TOTAL,'Eligibility fence byte budget exceeded')
+        staged=(*staged,(ELIGIBILITY,body,(),'supabase_admin'))
     return staged
 
 def begin(name):
@@ -230,17 +239,18 @@ def main():
     parser.add_argument('--driver',action='store_true',help='Run fixed native pg driver review in a separate scratch cluster')
     parser.add_argument('--authorization',action='store_true',help='Run separate fixed session-fence and reverse revocation driver review')
     parser.add_argument('--staff-recovery',action='store_true',help='Separate disposable staff grant concurrency and read-only recovery review')
+    parser.add_argument('--eligibility',action='store_true',help='Separate fixed membership/group eligibility concurrency review')
     args=parser.parse_args()
     billing=load_billing()
     managed=billing.load_managed()
     review=managed.load_runner()
-    staged=prepare(billing,managed,review,revocation=args.revocation,boundary=args.boundary,driver=args.driver,authorization=args.authorization,staff_recovery=args.staff_recovery)
+    staged=prepare(billing,managed,review,revocation=args.revocation,boundary=args.boundary,driver=args.driver,authorization=args.authorization,staff_recovery=args.staff_recovery,eligibility=args.eligibility)
     if args.check:
         print(f'PASS: {len(staged)} fixed parallel billing source pins; no database execution.')
         return
     review.require(args.pg_bin is not None,'Provide --pg-bin')
-    if args.driver or args.authorization or args.staff_recovery:
-        with review.disposable_cluster(args.pg_bin,managed_role_probe=True,billing_driver=True,billing_authorization=args.authorization,billing_staff_recovery=args.staff_recovery) as (execute,run_billing_driver):
+    if args.driver or args.authorization or args.staff_recovery or args.eligibility:
+        with review.disposable_cluster(args.pg_bin,managed_role_probe=True,billing_driver=True,billing_authorization=args.authorization,billing_staff_recovery=args.staff_recovery,billing_eligibility=args.eligibility) as (execute,run_billing_driver):
             managed.apply_staged_checkpoint(review,execute,staged)
             run_billing_driver()
         print('PASS: actual private pg driver integration; scratch cluster destroyed; no release authorization.')

@@ -8,7 +8,8 @@ import {createBillingFixtureAdapter,BillingFixtureError,type BillingFixtureConne
 import {createBillingReviewService} from '../src/http/billing-review-service.ts';
 
 const socket=process.argv[2];
-const staffRecovery=process.argv[3]==='--staff-recovery';
+const eligibility=process.argv[3]==='--eligibility';
+const staffRecovery=process.argv[3]==='--staff-recovery'||eligibility;
 const authorization=process.argv[3]==='--authorization'||staffRecovery;
 assert.equal(process.argv.length,authorization?4:3);
 assert.ok(typeof process.getuid==='function'&&process.getuid()!==0,'Unprivileged scratch process required');
@@ -142,6 +143,56 @@ async function staffChangeFirst(service:ReturnType<typeof createBillingReviewSer
   console.log('PASS: staff addition-first overlap; stale confirmation blocked, fresh quote counts added staff, synthetic grant removed');
  }finally{await writer.end();if(contender)await contender;}
 }
+// Each case starts from the same two-staff fixture and uses a distinct request.
+// Group-grant replacement changes the exact staff set without changing its count.
+async function eligibilityChanges(service:ReturnType<typeof createBillingReviewService>){
+ const group=id(21),staff=id(2),replacement=id(3);
+ const cases=[
+  {name:'staff removal',request:84,mutation:"DELETE FROM tw_identity.group_grants WHERE org_id=$1::uuid AND group_id=$2::uuid AND principal_id=$3::uuid",args:[org,group,staff],
+   restore:"INSERT INTO tw_identity.group_grants(org_id,group_id,principal_id,preset) VALUES($1::uuid,$2::uuid,$3::uuid,'Viewer')",restoreArgs:[org,group,staff],expected:1},
+  {name:'same-count staff replacement',request:87,mutation:"UPDATE tw_identity.group_grants SET principal_id=$4::uuid WHERE org_id=$1::uuid AND group_id=$2::uuid AND principal_id=$3::uuid",args:[org,group,staff,replacement],
+   restore:"UPDATE tw_identity.group_grants SET principal_id=$4::uuid WHERE org_id=$1::uuid AND group_id=$2::uuid AND principal_id=$3::uuid",restoreArgs:[org,group,replacement,staff],expected:2},
+  {name:'staff membership revocation',request:90,mutation:"UPDATE tw_identity.memberships SET status='revoked' WHERE org_id=$1::uuid AND principal_id=$2::uuid",args:[org,staff],
+   restore:"UPDATE tw_identity.memberships SET status='active' WHERE org_id=$1::uuid AND principal_id=$2::uuid",restoreArgs:[org,staff],expected:1},
+  {name:'sponsored group archival',request:93,mutation:"UPDATE tw_identity.groups SET status='archived' WHERE org_id=$1::uuid AND id=$2::uuid",args:[org,group],
+   restore:"UPDATE tw_identity.groups SET status='active' WHERE org_id=$1::uuid AND id=$2::uuid",restoreArgs:[org,group],expected:null},
+ ] as const;
+ for(const scenario of cases){
+  const q=await service.execute(quoteCommand(scenario.request),async()=>actor,signal());
+  assert.ok('billableMembers' in q);assert.equal(q.billableMembers,2);
+  const command={kind:'confirm-invoice',organizationId:org,accountId:account,quoteId:q.draftId,requestId:id(scenario.request+1),confirm:true};
+  const prior=await count('invoice_drafts');
+  const before=await observer.query('SELECT revision::text AS value FROM tw_billing_staff_fixture.revision WHERE org_id=$1::uuid',[org]);
+  const writer=newClient('tw-billing-eligibility-writer');
+  let contender:Promise<{ok:boolean;error?:unknown}>|undefined;
+  try{
+   await writer.connect();await writer.query('BEGIN');
+   await writer.query("SET LOCAL lock_timeout='5s'");
+   await writer.query('SELECT 1 FROM tw_identity.organizations WHERE id=$1::uuid FOR UPDATE',[org]);
+   const changed=await writer.query(scenario.mutation,[...scenario.args]);assert.equal(changed.rowCount,1);
+   contender=service.execute(command,async()=>actor,signal()).then(()=>({ok:true}),error=>({ok:false,error}));
+   await waitActivity(app,'fixture_api.invoice(',true);
+   await writer.query('COMMIT');
+   const result=await contender;assert.equal(result.ok,false);assert.ok(failKind('conflict')(result.error),scenario.name+' must serialize');
+   const after=await observer.query('SELECT revision::text AS value FROM tw_billing_staff_fixture.revision WHERE org_id=$1::uuid',[org]);
+   assert.equal(BigInt(after.rows[0].value),BigInt(before.rows[0].value)+1n);
+   await assert.rejects(service.execute(command,async()=>actor,signal()),failKind('unavailable'));
+   assert.equal(await count('invoice_drafts'),prior);
+   if(scenario.expected===null){
+    await assert.rejects(service.execute(quoteCommand(scenario.request+2),async()=>actor,signal()),failKind('unavailable'));
+   }else{
+    const fresh=await service.execute(quoteCommand(scenario.request+2),async()=>actor,signal());
+    assert.ok('billableMembers' in fresh);assert.equal(fresh.billableMembers,scenario.expected);
+    assert.equal(fresh.monthlyTotalCents,4400+100*(scenario.expected-1));
+   }
+   const restored=await observer.query(scenario.restore,[...scenario.restoreArgs]);assert.equal(restored.rowCount,1);
+   const restoredRevision=await observer.query('SELECT revision::text AS value FROM tw_billing_staff_fixture.revision WHERE org_id=$1::uuid',[org]);
+   assert.equal(BigInt(restoredRevision.rows[0].value),BigInt(after.rows[0].value)+1n);
+   console.log('PASS: '+scenario.name+' first overlap; observed lock, stale confirmation rejected, fresh eligibility checked, revision advanced');
+  }finally{await writer.end();if(contender)await contender;}
+  await drain();
+ }
+}
 async function reconcileCommitted(a:ReturnType<typeof adapter>,invoice:Parameters<typeof a.reconcile>[1]){
  const committed=await a.reconcile(actor,quoteCommand(74) as Parameters<typeof a.reconcile>[1],signal());
  assert.equal(committed.status,'committed-review-draft');assert.equal(committed.payable,false);
@@ -233,6 +284,7 @@ async function main(){
   await drain();
   if(staffRecovery){
    await staffChangeFirst(service);await drain();
+   if(eligibility)await eligibilityChanges(service);
    await invoiceDeletionFirst(service);
    await assert.rejects(a.reconcile(actor,invoice as Parameters<typeof a.reconcile>[1],signal()),failKind('denied'));
   }else await deletionFirst(service);
@@ -242,7 +294,7 @@ async function main(){
  }
  await assert.rejects(service.execute(quoteCommand(75),async()=>actor,signal()),failKind('denied'));
  await assert.rejects(a.discover(actor,org,signal()),failKind('denied'));
- assert.equal(await count('quote_drafts'),staffRecovery?6:authorization?3:2);assert.equal(await count('invoice_drafts'),authorization?2:1);
+ assert.equal(await count('quote_drafts'),eligibility?13:staffRecovery?6:authorization?3:2);assert.equal(await count('invoice_drafts'),authorization?2:1);
  const gates=await observer.query("SELECT (SELECT count(*) FROM tw_identity.data_intake_gate g CROSS JOIN LATERAL jsonb_each(to_jsonb(g)) j WHERE j.key~'enabled$' AND j.value='true'::jsonb)=0 AND NOT EXISTS(SELECT 1 FROM tw_attachment_http_private.registry) AND NOT EXISTS(SELECT 1 FROM tw_billing_private.invoice_drafts WHERE state<>'review-draft') AS closed");
  assert.equal(gates.rows[0].closed,true);
  await drain();

@@ -152,3 +152,22 @@ class BillingConcurrencyReviewTests(unittest.TestCase):
         with patch.object(self.review,'MAX_TOTAL',sum(len(x[1]) for x in prefix)):
             with self.assertRaisesRegex(ValueError,'Staff recovery byte budget exceeded'):
                 module.prepare(self.billing,self.managed,self.review,ROOT,staff_recovery=True)
+
+    def test_eligibility_preserves_85_source_prefix(self):
+        prefix=module.prepare(self.billing,self.managed,self.review,ROOT,staff_recovery=True)
+        staged=module.prepare(self.billing,self.managed,self.review,ROOT,eligibility=True)
+        self.assertEqual(staged[:85],prefix)
+        self.assertEqual(len(staged),86)
+        self.assertEqual(staged[-1][0],module.ELIGIBILITY)
+        self.assertEqual(self.review.blob_sha(staged[-1][1]),module.ELIGIBILITY_PIN)
+        self.assertEqual(staged[-1][2:],((),'supabase_admin'))
+
+    def test_eligibility_fence_pin_and_budget(self):
+        original=self.review.read_sql
+        with patch.object(self.review,'read_sql',side_effect=lambda root,name: original(root,name)+(b'\n-- changed' if name==module.ELIGIBILITY else b'')):
+            with self.assertRaisesRegex(ValueError,'Eligibility fence pin mismatch'):
+                module.prepare(self.billing,self.managed,self.review,ROOT,eligibility=True)
+        prefix=module.prepare(self.billing,self.managed,self.review,ROOT,staff_recovery=True)
+        with patch.object(self.review,'MAX_TOTAL',sum(len(x[1]) for x in prefix)):
+            with self.assertRaisesRegex(ValueError,'Eligibility fence byte budget exceeded'):
+                module.prepare(self.billing,self.managed,self.review,ROOT,eligibility=True)
