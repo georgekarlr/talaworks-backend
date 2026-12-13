@@ -417,7 +417,9 @@ CREATE OR REPLACE FUNCTION tw_identity.workflow_recovery_scope_v1(p_attempt uuid
 RETURNS tw_identity.workflow_attachment_reservations LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $scope$
 DECLARE a tw_identity.workflow_attachment_attempts_v1%rowtype;r tw_identity.workflow_attachment_reservations%rowtype;
 BEGIN
- IF tw_attachment_http_private.user_storage_context_ok() IS DISTINCT FROM true OR p_owner IS NULL OR p_operator IS NULL OR p_owner=p_operator
+ IF tw_attachment_http_private.user_storage_context_ok() IS DISTINCT FROM true OR auth.uid() IS NULL OR tw_identity.actor() IS DISTINCT FROM auth.uid()
+ OR p_owner IS NULL OR p_operator IS NULL OR p_owner=p_operator
+ OR (auth.uid() IS DISTINCT FROM p_owner AND auth.uid() IS DISTINCT FROM p_operator)
  OR NOT EXISTS(SELECT 1 FROM tw_identity.data_intake_gate WHERE singleton AND workflow_attachment_recovery_enabled)
  THEN RAISE EXCEPTION 'Recovery unavailable' USING errcode='42501';END IF;
  PERFORM tw_identity.storage_lock_budget_v2();
@@ -426,10 +428,19 @@ BEGIN
  PERFORM 1 FROM tw_identity.organizations o JOIN tw_identity.memberships m ON m.org_id=o.id AND m.principal_id=o.owner_id JOIN tw_identity.principals p ON p.id=o.owner_id
  WHERE o.id=r.org_id AND o.status='active' AND o.owner_id=p_owner AND m.status='active' AND p.state='active' FOR SHARE OF o,m,p;
  IF NOT FOUND THEN RAISE EXCEPTION 'Recovery approver unavailable' USING errcode='42501';END IF;
- PERFORM 1 FROM tw_identity.groups WHERE id=r.group_id AND org_id=r.org_id AND status<>'archived' FOR SHARE;
- IF NOT FOUND OR coalesce(tw_identity.data_staff_role(r.org_id,r.group_id,p_operator) IN ('Owner','Manager'),false) IS NOT TRUE
+ PERFORM 1 FROM tw_identity.groups WHERE id=r.group_id AND org_id=r.org_id AND status='active' FOR SHARE;
+ IF NOT FOUND THEN RAISE EXCEPTION 'Recovery group unavailable' USING errcode='42501';END IF;
+ -- Hold the operator's membership, principal and exact group grant through
+ -- the database decision. Assignment changes already take the organization
+ -- and group locks, which the scope holds in SHARE mode above.
+ PERFORM 1 FROM tw_identity.memberships m
+ JOIN tw_identity.principals p ON p.id=m.principal_id
+ JOIN tw_identity.group_grants gg ON gg.org_id=m.org_id AND gg.principal_id=m.principal_id AND gg.group_id=r.group_id
+ WHERE m.org_id=r.org_id AND m.principal_id=p_operator AND m.status='active' AND p.state='active'
+ AND gg.preset IN ('Owner','Manager') FOR SHARE OF m,p,gg;
+ IF NOT FOUND THEN RAISE EXCEPTION 'Recovery operator unavailable' USING errcode='42501';END IF;
+ IF coalesce(tw_identity.data_staff_role(r.org_id,r.group_id,p_operator) IN ('Owner','Manager'),false) IS NOT TRUE
  OR tw_identity.workflow_staff_step_allowed(r.org_id,r.group_id,r.version,r.step_id,p_operator) IS DISTINCT FROM true
- OR NOT EXISTS(SELECT 1 FROM tw_identity.memberships m JOIN tw_identity.principals p ON p.id=m.principal_id WHERE m.org_id=r.org_id AND m.principal_id=p_operator AND m.status='active' AND p.state='active')
  OR r.expires_at+interval '120 seconds'>clock_timestamp()
  OR EXISTS(SELECT 1 FROM tw_identity.workflow_attachment_publications_v1 p WHERE p.attempt_id=a.attempt_id AND NOT EXISTS(SELECT 1 FROM tw_identity.workflow_attachment_retirements_v1 x WHERE x.reservation_id=p.reservation_id AND x.attachment_id=p.attachment_id AND x.org_id=p.org_id AND x.kind='draft-detached'))
  OR EXISTS(SELECT 1 FROM tw_identity.workflow_attachment_cancellations_v1 WHERE reservation_id=r.id)
