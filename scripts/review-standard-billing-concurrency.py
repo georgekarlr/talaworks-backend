@@ -1,0 +1,167 @@
+"""Fixed parallel billing review, only on the verified private scratch PG17 socket."""
+import argparse
+import importlib.util
+from pathlib import Path
+import re
+import subprocess
+import sys
+import time
+
+ROOT=Path(__file__).resolve().parents[1]
+SETUP='tests/sql/fixtures/standard-billing-concurrency-setup.sql'
+SETUP_PIN='28778922b1d2fce5c478c4104df5529249b4105c'
+ORG='00000000-0000-4000-8000-000000000011'
+ACCOUNT='00000000-0000-4000-8000-000000000031'
+CONTRACT='00000000-0000-4000-8000-000000000041'
+QUOTE_REQ='00000000-0000-4000-8000-000000000051'
+INVOICE_REQ='00000000-0000-4000-8000-000000000052'
+STALE_REQ='00000000-0000-4000-8000-000000000053'
+CLAIMS='{"sub":"00000000-0000-4000-8000-000000000001","session_id":"00000000-0000-4000-8000-000000000101","role":"authenticated","is_anonymous":false}'
+UUID_LINE=re.compile(r'^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$')
+
+def load_billing():
+    spec=importlib.util.spec_from_file_location('billing_foundation',ROOT/'scripts/review-standard-billing-foundation.py')
+    module=importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+def prepare(billing,managed,review,root=ROOT):
+    staged=billing.prepare_billing_checkpoint(managed,review,root,payer=True)
+    body=review.read_sql(root,SETUP)
+    review.require(SETUP not in {x[0] for x in staged} and review.blob_sha(body)==SETUP_PIN,'Concurrency fixture pin mismatch')
+    review.require(sum(len(x[1]) for x in staged)+len(body)<=review.MAX_TOTAL,'Concurrency byte budget exceeded')
+    return (*staged,(SETUP,body,(),'supabase_admin'))
+
+def begin(name):
+    # Names are fixed internal labels, not command parameters from a caller.
+    if name not in ('billing-holder','billing-contender','billing-replay','billing-scope-change','billing-stale'):
+        raise ValueError('Unknown concurrency session label')
+    return ("\\set VERBOSITY verbose\n"
+            f"SET application_name='{name}';\n"
+            "BEGIN ISOLATION LEVEL SERIALIZABLE;\n"
+            "SET LOCAL lock_timeout='10s';\n"
+            "SET LOCAL statement_timeout='20s';\n"
+            "SET LOCAL idle_in_transaction_session_timeout='30s';\n"
+            f"SET LOCAL request.jwt.claims='{CLAIMS}';\n"
+            f"SET LOCAL request.jwt.claim='{CLAIMS}';\n")
+
+def quote_sql(req):
+    return f"SELECT tw_billing_private.create_review_quote('{ORG}','{ACCOUNT}','{CONTRACT}','{req}',5,1,'annual');\n"
+
+def invoice_sql(quote):
+    if not UUID_LINE.fullmatch(quote):
+        raise ValueError('Unexpected quote ID')
+    return f"SELECT tw_billing_private.confirm_review_invoice('{ORG}','{ACCOUNT}','{quote}','{INVOICE_REQ}',true);\n"
+
+def read_id(output):
+    ids=[s.strip() for s in output.splitlines() if UUID_LINE.fullmatch(s.strip())]
+    if len(ids)!=1:
+        raise ValueError('Expected exactly one draft ID: '+output[-1500:])
+    return ids[0]
+
+def conflict(output):
+    return re.search(r'ERROR:\s+(40001|23505):',output) is not None
+
+def require_result(code,output):
+    if code!=0:
+        raise ValueError('Unexpected billing session failure: '+output[-2000:])
+    return read_id(output)
+
+def send(process,sql):
+    process.stdin.write(sql)
+    process.stdin.flush()
+
+def finish(process,sql):
+    output,_=process.communicate(sql,timeout=25)
+    return process.returncode,output
+
+def wait_for(observe,process,sql,description):
+    deadline=time.monotonic()+8
+    while time.monotonic()<deadline:
+        if process.poll() is not None:
+            output,_=process.communicate(timeout=2)
+            raise ValueError(description+' exited early: '+output[-1800:])
+        if observe(sql)=='1':
+            return
+        time.sleep(.04)
+    raise ValueError('Did not observe '+description)
+
+def concurrent_same_request(start,observe,statement,operation):
+    if operation not in ('create_review_quote','confirm_review_invoice'):
+        raise ValueError('Unknown billing race')
+    holder=start()
+    send(holder,begin('billing-holder')+statement)
+    wait_for(observe,holder,
+        "SELECT count(*) FROM pg_stat_activity WHERE application_name='billing-holder' AND state='idle in transaction' AND query LIKE '%"+operation+"%'",
+        'holder after draft insert')
+    contender=start()
+    send(contender,begin('billing-contender')+statement+'COMMIT;\n')
+    wait_for(observe,contender,
+        "SELECT count(*) FROM pg_stat_activity WHERE application_name='billing-contender' AND wait_event_type='Lock' AND query LIKE '%"+operation+"%'",
+        'contender blocked on transaction lock')
+    winner=require_result(*finish(holder,'COMMIT;\n\\q\n'))
+    code,output=finish(contender,'\\q\n')
+    if code==0:
+        if read_id(output)!=winner:
+            raise ValueError('Concurrent request returned another draft ID')
+    elif not conflict(output):
+        raise ValueError('Unexpected concurrent failure: '+output[-2000:])
+    replay=start()
+    if require_result(*finish(replay,begin('billing-replay')+statement+'COMMIT;\n\\q\n'))!=winner:
+        raise ValueError('Fresh exact replay did not return committed ID')
+    print('PASS: overlapping '+operation+'; observed lock wait, single committed identity and fresh replay',flush=True)
+    return winner
+
+def run_races(start,observe):
+    quote=concurrent_same_request(start,observe,quote_sql(QUOTE_REQ),'create_review_quote')
+    if observe('SELECT count(*) FROM tw_billing_private.quote_drafts')!='1' or observe('SELECT count(*) FROM tw_billing_private.quote_scope_evidence')!='1':
+        raise ValueError('Concurrent quote persisted duplicate or missing scope')
+    invoice=concurrent_same_request(start,observe,invoice_sql(quote),'confirm_review_invoice')
+    if observe("SELECT count(*) FROM tw_billing_private.invoice_drafts WHERE state='review-draft' AND id='"+invoice+"'")!='1' or observe('SELECT count(*) FROM tw_billing_private.invoice_drafts')!='1':
+        raise ValueError('Concurrent invoice persisted duplicate or invalid state')
+    # Separate fresh-snapshot stale-scope regression, not a proof of concurrent revocation.
+    p=start()
+    stale=require_result(*finish(p,begin('billing-replay')+quote_sql(STALE_REQ)+'COMMIT;\n\\q\n'))
+    p=start()
+    code,output=finish(p,begin('billing-scope-change')+
+        f"SELECT 1 FROM tw_identity.organizations WHERE id='{ORG}' FOR UPDATE;\n"
+        "DELETE FROM tw_identity.group_grants WHERE principal_id='00000000-0000-4000-8000-000000000002';\n"
+        f"INSERT INTO tw_identity.group_grants(org_id,group_id,principal_id,preset) VALUES('{ORG}','00000000-0000-4000-8000-000000000021','00000000-0000-4000-8000-000000000003','Viewer');\nCOMMIT;\n\\q\n")
+    if code!=0:
+        raise ValueError('Synthetic scope change failed: '+output[-2000:])
+    p=start()
+    code,output=finish(p,begin('billing-stale')+invoice_sql(stale)+'COMMIT;\n\\q\n')
+    if code==0 or not re.search(r'ERROR:\s+23514:.*Quote stale or expired',output):
+        raise ValueError('Fresh transaction did not reject changed scope: '+output[-2000:])
+    if observe('SELECT count(*) FROM tw_billing_private.invoice_drafts')!='1':
+        raise ValueError('Stale draft created invoice')
+    if observe("SELECT count(*) FROM tw_identity.data_intake_gate g CROSS JOIN LATERAL jsonb_each(to_jsonb(g)) j WHERE j.key ~ 'enabled$' AND j.value='true'::jsonb")!='0' or observe('SELECT count(*) FROM tw_attachment_http_private.registry')!='0':
+        raise ValueError('Concurrency review activated workflow')
+    print('PASS: committed same-count scope change rejected in fresh transaction; non-payable state preserved',flush=True)
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    mode=parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--check',action='store_true')
+    mode.add_argument('--run',action='store_true')
+    parser.add_argument('--pg-bin',type=Path)
+    args=parser.parse_args()
+    billing=load_billing()
+    managed=billing.load_managed()
+    review=managed.load_runner()
+    staged=prepare(billing,managed,review)
+    if args.check:
+        print(f'PASS: {len(staged)} fixed parallel billing source pins; no database execution.')
+        return
+    review.require(args.pg_bin is not None,'Provide --pg-bin')
+    with review.disposable_cluster(args.pg_bin,managed_role_probe=True,parallel_review=True) as (execute,start,observe):
+        managed.apply_staged_checkpoint(review,execute,staged)
+        run_races(start,observe)
+    print('PASS: private concurrent billing draft review; synthetic cluster destroyed; no release authorization.')
+
+if __name__=='__main__':
+    try:
+        main()
+    except (ValueError,OSError,subprocess.SubprocessError) as exc:
+        print(f'Billing concurrency review failed: {exc}',file=sys.stderr)
+        sys.exit(1)

@@ -1,0 +1,51 @@
+import importlib.util
+from pathlib import Path
+import unittest
+from unittest.mock import patch
+
+ROOT=Path(__file__).resolve().parents[1]
+SPEC=importlib.util.spec_from_file_location('billing_concurrency',ROOT/'scripts/review-standard-billing-concurrency.py')
+module=importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(module)
+
+class BillingConcurrencyReviewTests(unittest.TestCase):
+    def setUp(self):
+        self.billing=module.load_billing()
+        self.managed=self.billing.load_managed()
+        self.review=self.managed.load_runner()
+
+    def test_fixed_80_step_prefix(self):
+        prefix=self.billing.prepare_billing_checkpoint(self.managed,self.review,ROOT,payer=True)
+        staged=module.prepare(self.billing,self.managed,self.review,ROOT)
+        self.assertEqual(staged[:79],prefix)
+        self.assertEqual(len(staged),80)
+        self.assertEqual(staged[-1][0],module.SETUP)
+        self.assertEqual(self.review.blob_sha(staged[-1][1]),module.SETUP_PIN)
+        self.assertEqual(staged[-1][2:],((),'supabase_admin'))
+
+    def test_setup_pin_and_combined_budget(self):
+        original=self.review.read_sql
+        with patch.object(self.review,'read_sql',side_effect=lambda root,name: original(root,name)+(b'\n-- changed' if name==module.SETUP else b'')):
+            with self.assertRaisesRegex(ValueError,'Concurrency fixture pin mismatch'):
+                module.prepare(self.billing,self.managed,self.review,ROOT)
+        prefix=self.billing.prepare_billing_checkpoint(self.managed,self.review,ROOT,payer=True)
+        with patch.object(self.review,'MAX_TOTAL',sum(len(s[1]) for s in prefix)):
+            with self.assertRaisesRegex(ValueError,'Concurrency byte budget exceeded'):
+                module.prepare(self.billing,self.managed,self.review,ROOT)
+
+    def test_conflict_classification_does_not_accept_timeout_or_other_error(self):
+        self.assertTrue(module.conflict('ERROR:  40001: could not serialize access'))
+        self.assertTrue(module.conflict('ERROR:  23505: duplicate key'))
+        for value in ('ERROR:  55P03: lock timeout','ERROR:  42501: denied','ERROR:  23514: stale','40001',''):
+            self.assertFalse(module.conflict(value))
+
+    def test_only_exact_single_id_and_known_session_labels(self):
+        q='00000000-0000-4000-8000-000000000041'
+        self.assertEqual(module.read_id(q+'\n'),q)
+        for value in ('',q+'\n'+q,'unexpected'):
+            with self.assertRaises(ValueError):
+                module.read_id(value)
+        with self.assertRaises(ValueError):
+            module.invoice_sql("not a uuid")
+        with self.assertRaises(ValueError):
+            module.begin("not a session")

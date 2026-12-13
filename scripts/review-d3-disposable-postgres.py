@@ -162,7 +162,7 @@ def verify_manifest(root, raw, required_tail=TAIL):
 
 
 @contextmanager
-def disposable_cluster(pg_bin, *, managed_role_probe=False):
+def disposable_cluster(pg_bin, *, managed_role_probe=False, parallel_review=False):
     require(sys.platform == 'linux' and os.geteuid() != 0, 'Run as an unprivileged Linux user')
     require({name for _, name in socket.if_nameindex()} == {'lo'}, 'Use an isolated network namespace with loopback only')
     require(pg_bin.is_absolute() and pg_bin.is_dir(), 'Provide an absolute PostgreSQL bin directory')
@@ -198,7 +198,31 @@ def disposable_cluster(pg_bin, *, managed_role_probe=False):
             sql.write_bytes(body)
             print(name, flush=True)
             command('psql', args + list(transaction) + ['-f', str(sql)])
-        yield execute
+        if not parallel_review:
+            yield execute
+        else:
+            require(managed_role_probe, 'Parallel review requires the managed scratch fixture')
+            # These closures are restricted to the already verified private socket.
+            # No external DSN, caller environment or arbitrary client options.
+            processes = []
+            def start_session():
+                args = client.copy()
+                args[args.index('-U')+1] = 'postgres'
+                process = subprocess.Popen([str(pg_bin / 'psql'), *args, '-Atq'],
+                    env=env,cwd=work,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,text=True)
+                processes.append(process)
+                return process
+            def observe(sql):
+                result = command('psql',client+['-Atqc',sql],timeout=8,capture_output=True,text=True)
+                return result.stdout.strip()
+            try:
+                yield execute, start_session, observe
+            finally:
+                for process in processes:
+                    if process.poll() is None:
+                        process.kill()
+                    process.communicate(timeout=5)
     finally:
         # Stop only the newly created cluster; retain scratch if shutdown fails.
         if attempted_start and (data / 'postmaster.pid').exists():

@@ -208,17 +208,21 @@ def run_checkpoint(review, pg_bin, root=ROOT, *, extended=False, ledger=False):
 
 def execute_staged_checkpoint(review, pg_bin, staged):
     with review.disposable_cluster(pg_bin, managed_role_probe=True) as execute:
-        execute('Create synthetic non-superuser installer', review.ROLE_BOOTSTRAP)
-        for i, (name, body, transaction, role) in enumerate(staged, 1):
-            bracket = permission_bracket(i, name)
+        apply_staged_checkpoint(review, execute, staged)
+
+
+def apply_staged_checkpoint(review, execute, staged):
+    execute('Create synthetic non-superuser installer', review.ROLE_BOOTSTRAP)
+    for i, (name, body, transaction, role) in enumerate(staged, 1):
+        bracket = permission_bracket(i, name)
+        if bracket is not None:
+            execute(f'[{i}/{len(staged)}] {bracket[0]}', bracket[1])
+        try:
+            execute(f'[{i}/{len(staged)}] {name}', body, transaction,
+                    role='postgres' if role == 'postgres' else None)
+        finally:
             if bracket is not None:
-                execute(f'[{i}/{len(staged)}] {bracket[0]}', bracket[1])
-            try:
-                execute(f'[{i}/{len(staged)}] {name}', body, transaction,
-                        role='postgres' if role == 'postgres' else None)
-            finally:
-                if bracket is not None:
-                    execute(f'[{i}/{len(staged)}] {bracket[2]}', bracket[3])
+                execute(f'[{i}/{len(staged)}] {bracket[2]}', bracket[3])
 
 
 def main():
