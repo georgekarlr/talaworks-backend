@@ -380,7 +380,10 @@ async function invoiceJournalReview(){
  await assert.rejects(execute(command),failKind('denied'));
  await assert.rejects(a.invoiceReserve(actor,{...command,quoteId:id(99)},signal()),failKind('denied'));
  // Missing explicit confirmation is rejected by the command parser.
- await assert.rejects(a.invoiceReserve(actor,{...command,confirm:false} as unknown as typeof command,signal()));
+ const connectionsBeforeInvalid=opened;
+ assert.throws(()=>a.invoiceReserve(actor,{...command,confirm:false} as unknown as typeof command,signal()),RangeError);
+ assert.equal(opened,connectionsBeforeInvalid,'Invalid confirmation must not connect');
+ assert.equal(await a.invoiceLoad(actor,org,account,signal()),null);
  const unbound=createBillingReviewService(a);
  await assert.rejects(unbound.execute(command,async()=>actor,signal()),failKind('denied'));
  assert.equal(await count('invoice_drafts'),0);

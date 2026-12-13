@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createBillingFixtureAdapter,BillingFixtureError,type BillingFixtureConnection,parseFixtureAccountDiscovery} from '../src/http/billing-review-fixture-adapter.ts';
+import {createBillingFixtureAdapter,BillingFixtureError,type BillingFixtureConnection,parseFixtureAccountDiscovery,parseFixtureInvoiceJournal} from '../src/http/billing-review-fixture-adapter.ts';
 import {createBillingReviewService} from '../src/http/billing-review-service.ts';
 import {parseBillingReviewCommand} from '../src/http/billing-review-contract.ts';
 const id=(n:number)=>'00000000-0000-4000-8000-'+String(n).padStart(12,'0');
@@ -19,7 +19,8 @@ function fixture(options:{guard?:boolean;value?:unknown;failAt?:string;failure?:
   if(options.failAt&&sql.includes(options.failAt))throw options.failure??Error('connection lost');
   if(sql.startsWith('SELECT (session_user='))return {rows:[{value:options.guard??true}]};
   if(sql.includes('fixture_api.quote('))return {rows:[{value:options.value??quote}]};
-  if(sql.includes('fixture_api.invoice('))return {rows:[{value:options.value??{draftId:id(11)}}]};
+  if(sql.includes('fixture_api.invoice(')||sql.includes('fixture_api.journal_invoice('))return {rows:[{value:options.value??{draftId:id(11)}}]};
+  if(sql.includes('fixture_api.invoice_reserve('))return {rows:[{value:options.value??{status:'reserved'}}]};
   if(sql.includes('fixture_api.accounts('))return {rows:[{value:options.value??[account]}]};
   return {rows:[]};
  },release(destroy){releases.push(destroy);}};
@@ -78,4 +79,29 @@ test('account discovery and nonpayable invoice use bounded exact projections',as
  for(const value of [[account,account],[{...account,payerPrincipalId:id(5)}],[{...account,pricingVersion:'unknown'}],Array.from({length:101},()=>account)])assert.throws(()=>parseFixtureAccountDiscovery(value));
  const r=await createBillingReviewService(f.adapter,()=>time).execute(invoice,async()=>actor,signal());
  assert.equal(r.draftId,id(11));assert.equal(r.payable,false);
+});
+
+test('invoice reservation and execution reject malformed confirmation synchronously before connecting',()=>{
+ const f=fixture();
+ const bad={...invoice,confirm:false} as unknown as typeof invoice;
+ assert.throws(()=>f.adapter.invoiceReserve(actor,bad,signal()),RangeError);
+ assert.throws(()=>f.adapter.journalInvoice(actor,bad,signal()),RangeError);
+ assert.equal(f.connects(),0);assert.deepEqual(f.calls,[]);
+});
+test('valid invoice reservation and bound execution use fixed distinct wrapper calls',async()=>{
+ const f=fixture();
+ assert.equal(await f.adapter.invoiceReserve(actor,invoice,signal()),'reserved');
+ assert.deepEqual(f.calls.find(x=>x.sql.includes('fixture_api.invoice_reserve('))?.params,[id(1),id(2),id(9),id(10),true]);
+ assert.deepEqual(await f.adapter.journalInvoice(actor,invoice,signal()),{draftId:id(11)});
+ assert.deepEqual(f.calls.find(x=>x.sql.includes('fixture_api.journal_invoice('))?.params,[id(1),id(2),id(9),id(10),true]);
+ assert.equal(f.calls.filter(x=>x.sql==='COMMIT').length,2);
+ assert.deepEqual(f.releases,[true,true]);
+});
+test('invoice journal projection requires exact scope, contract and nonpayable historical outcome',()=>{
+ const outcome={kind:'confirm-invoice',organizationId:id(1),accountId:id(2),requestId:id(10),status:'committed-review-draft',draftId:id(11),payable:false};
+ const raw={contractId:id(3),command:invoice,outcome};
+ assert.deepEqual(parseFixtureInvoiceJournal(raw,id(1),id(2)),raw);
+ assert.equal(parseFixtureInvoiceJournal(null,id(1),id(2)),null);
+ for(const value of [{...raw,contractId:'bad'},{...raw,outcome:{...outcome,payable:true}},{...raw,outcome:{...outcome,requestId:id(99)}},{...raw,command}, {...raw,extra:true}])assert.throws(()=>parseFixtureInvoiceJournal(value,id(1),id(2)));
+ assert.throws(()=>parseFixtureInvoiceJournal(raw,id(99),id(2)));
 });
