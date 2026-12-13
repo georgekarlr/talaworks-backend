@@ -233,3 +233,49 @@ test('complete candidate remains opt-in; closure uncertainty does not dispatch a
  assert.equal((await run(post({...successorCloseOp,confirm:false}))).status,400);assert.equal(calls,0);
  assert.equal((await run(post(successorCloseOp))).status,503);assert.equal(calls,1);
 });
+
+import {createCombinedBillingReviewCandidate} from '../src/workers/billing-combined-candidate.ts';
+function combinedFixture(){
+ const f=fixture(),unexpected=async()=>{throw Error('unexpected');};
+ const port={...f.port,async read(){return [{accountId:id(4),contractId:id(5),pricingVersion:'2026.12-standard-v1'}];},invoiceReserve:unexpected,journalInvoice:unexpected,closeCycle:unexpected,successorReserve:unexpected,successorQuote:unexpected,successorInvoiceReserve:unexpected,successorInvoice:unexpected,successorClose:unexpected};
+ const config={apiOrigin:'https://api.fixture.test',frontendOrigin:'https://app.fixture.test',verify:async()=>actor,limit:async()=>true,port,clock:()=>time};
+ const post=(path:string,body:unknown,signal?:AbortSignal)=>new Request(config.apiOrigin+path,{method:'POST',headers:{authorization:'Bearer a.b.c',origin:config.frontendOrigin,'content-type':'application/json'},body:JSON.stringify(body),signal});
+ return {f,config,post};
+}
+test('combined billing candidate shares explicit admission and exact read/command routing',async()=>{
+ const {f,config,post}=combinedFixture(),discovery={kind:'discover',organizationId:id(1)};
+ const disabled=createCombinedBillingReviewCandidate(config);
+ assert.equal((await disabled(post(BILLING_READ_PATH,discovery))).status,503);
+ assert.equal((await disabled(post(BILLING_COMMAND_PATH,raw))).status,503);
+ const run=createCombinedBillingReviewCandidate({...config,candidateReviewed:true});
+ assert.equal((await run(post('/api/v1/billing/review/other',raw))).status,503);
+ assert.equal((await run(post(BILLING_READ_PATH,raw))).status,400);
+ assert.equal((await run(post(BILLING_COMMAND_PATH,discovery))).status,400);
+ assert.equal((await run(post(BILLING_READ_PATH,discovery))).status,200);
+ assert.equal((await run(post(BILLING_COMMAND_PATH,raw))).status,200);
+ assert.deepEqual(f.calls,['reserve']);
+});
+test('combined admission pins immutable verified identity before body and rejects late identity changes',async()=>{
+ const {f,config,post}=combinedFixture();
+ let checks=0;const mutable={...actor};
+ const run=createCombinedBillingReviewCandidate({...config,candidateReviewed:true,verify:async()=>{if(++checks===2)mutable.sessionId=id(99);return mutable;}});
+ assert.equal((await run(post(BILLING_COMMAND_PATH,raw))).status,503);assert.deepEqual(f.calls,[]);
+ checks=0;
+ const malformed=createCombinedBillingReviewCandidate({...config,candidateReviewed:true,verify:async()=>({principalId:'invalid',sessionId:actor.sessionId})});
+ assert.equal((await malformed(post(BILLING_COMMAND_PATH,raw))).status,503);assert.deepEqual(f.calls,[]);
+});
+test('combined admission caps read and command together and retains capacity until cancelled work settles',async()=>{
+ const {config,post}=combinedFixture();
+ let started=0,release!:()=>void;
+ const held=new Promise<void>(r=>{release=r;});
+ let allStarted!:()=>void;const ready=new Promise<void>(r=>{allStarted=r;});
+ const run=createCombinedBillingReviewCandidate({...config,candidateReviewed:true,limit:async()=>{if(++started===8)allStarted();await held;return true;}});
+ const controllers=Array.from({length:8},()=>new AbortController());
+ const calls=controllers.map((c,i)=>run(post(i%2?BILLING_COMMAND_PATH:BILLING_READ_PATH,i%2?raw:{kind:'discover',organizationId:id(1)},c.signal)));
+ await ready;
+ assert.equal((await run(post(BILLING_COMMAND_PATH,raw))).status,429);
+ controllers[0].abort();assert.equal((await calls[0]).status,503);
+ assert.equal((await run(post(BILLING_READ_PATH,{kind:'discover',organizationId:id(1)}))).status,429);
+ release();await Promise.all(calls);
+ assert.equal((await run(post(BILLING_READ_PATH,{kind:'discover',organizationId:id(1)}))).status,200);
+});
