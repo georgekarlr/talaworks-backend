@@ -9,6 +9,8 @@ import {createBillingReviewService} from '../src/http/billing-review-service.ts'
 import {createBillingReadService} from '../src/http/billing-review-read-service.ts';
 import {BILLING_COMMAND_PATH,createBillingQuoteCommandService} from '../src/http/billing-review-command-service.ts';
 import {createBillingQuoteCommandCandidate} from '../src/workers/billing-command-candidate.ts';
+import {createBillingReadCandidate} from '../src/workers/billing-read-candidate.ts';
+import {BILLING_READ_PATH} from '../src/http/billing-review-read-service.ts';
 
 const socket=process.argv[2];
 const successorDiscovery=process.argv[3]==='--successor-discovery';
@@ -610,17 +612,26 @@ async function invoiceJournalReview(){
  const nativeCommand=(x:ReturnType<typeof adapter>)=>createBillingQuoteCommandService(x);
  const throughHttp=createBillingQuoteCommandCandidate({apiOrigin:'https://api.fixture.test',frontendOrigin:'https://app.fixture.test',candidateReviewed:true,port:a,verify:async()=>actor,limit:async()=>true});
  const post=(raw:unknown)=>throughHttp(new Request('https://api.fixture.test'+BILLING_COMMAND_PATH,{method:'POST',headers:{authorization:'Bearer a.b.c',origin:'https://app.fixture.test','content-type':'application/json'},body:JSON.stringify(raw)}));
+ const readHttp=createBillingReadCandidate({apiOrigin:'https://api.fixture.test',frontendOrigin:'https://app.fixture.test',candidateReviewed:true,port:a,verify:async()=>actor,limit:async()=>true});
+ const readCycle=async()=>{
+  const res=await readHttp(new Request('https://api.fixture.test'+BILLING_READ_PATH,{method:'POST',headers:{authorization:'Bearer a.b.c',origin:'https://app.fixture.test','content-type':'application/json'},body:JSON.stringify({kind:'cycle-history',organizationId:org,accountId:account,contractId:contract})}));
+  assert.equal(res.status,200);return (await res.json()).payload;
+ };
  if(successorDiscovery){
+  assert.equal((await readCycle()).quote,null);
   await assert.rejects(nativeCommand(a).run(operation('execute-quote'),async()=>actor,signal()),failKind('denied'));
   await assert.rejects(nativeCommand(adapter({afterCommit:true})).run(operation('reserve-quote'),async()=>actor,signal()),failKind('unknown-outcome'));
   await expectOriginal('not-observed',null,false);
+  const pending=await readCycle();assert.deepEqual(pending.quote.command,quote);assert.equal(pending.quote.outcome.status,'not-observed');
   const replay=await post(operation('reserve-quote'));assert.equal(replay.status,200);assert.equal((await replay.json()).payload.status,'existing-reservation');
   await assert.rejects(nativeCommand(a).run(operation('execute-quote',{...quote,requestId:id(999)}),async()=>actor,signal()),failKind('denied'));
   await assert.rejects(nativeCommand(adapter({afterCommit:true})).run(operation('execute-quote'),async()=>actor,signal()),failKind('unknown-outcome'));
   await expectOriginal('committed-review-draft',null,false);
   const exact=await post(operation('execute-quote'));assert.equal(exact.status,200);
   const recovered=await exact.json();assert.equal(recovered.payload.payable,false);assert.equal(recovered.payload.requestId,quote.requestId);
+  const observed=await readCycle();assert.equal(observed.quote.outcome.draftId,recovered.payload.draftId);assert.equal(observed.quote.outcome.status,'committed-review-draft');
   assert.equal(await count('quote_drafts'),1);
+  console.log('PASS: HTTP journal refresh and exact command handoff after lost acknowledgment');
   console.log('PASS: authorized quote command candidate, exact journal reservation, lost acknowledgments recovered without duplicate draft');
  }else{
   assert.equal(await a.journalReserve(actor,quote,signal()),'reserved');

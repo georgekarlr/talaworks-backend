@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {BILLING_COMMAND_PATH,BILLING_COMMAND_VERSION,createBillingQuoteCommandService,parseBillingQuoteOperation} from '../src/http/billing-review-command-service.ts';
 import {createBillingQuoteCommandCandidate} from '../src/workers/billing-command-candidate.ts';
+import {createBillingReadCandidate} from '../src/workers/billing-read-candidate.ts';
+import {BILLING_READ_PATH} from '../src/http/billing-review-read-service.ts';
 const id=(n:number)=>'00000000-0000-4000-8000-'+String(n).padStart(12,'0');
 const actor={principalId:id(2),sessionId:id(3)},scope={organizationId:id(1),...actor};
 const command={kind:'quote',organizationId:id(1),accountId:id(4),contractId:id(5),requestId:id(6),additionalDatabaseGb:5,managedStorageTb:1,interval:'annual'};
@@ -57,4 +59,22 @@ test('command HTTP candidate is opt-in, fixed-route, bounded and denies wrong or
  assert.equal((await createBillingQuoteCommandCandidate({...config,candidateReviewed:true,limit:async()=>false})(req())).status,429);
  assert.deepEqual(f.calls,[]);
  const out=await h(req());assert.equal(out.status,200);assert.equal(out.headers.get('cache-control'),'private, no-store');assert.deepEqual((await out.json()).payload,{status:'reserved'});
+});
+
+test('separate read and command candidates recover lost acknowledgment without implicit writes',async()=>{
+ let reserved=false,committed=false,reservations=0,executions=0,reads=0;
+ const config={apiOrigin:'https://api.fixture.test',frontendOrigin:'https://app.fixture.test',candidateReviewed:true,verify:async()=>actor,limit:async()=>true};
+ const mutations=createBillingQuoteCommandCandidate({...config,clock:()=>time,port:{
+  async journalReserve(){reservations++;if(reserved)return 'existing-reservation';reserved=true;throw Error('lost reservation acknowledgment');},
+  async journalQuote(){executions++;if(!reserved)throw Error('missing reservation');committed=true;throw Error('lost quote acknowledgment');}
+ }});
+ const read=createBillingReadCandidate({...config,port:{async read(){reads++;return {references:[{accountId:command.accountId,contractId:command.contractId,pricingVersion:'2026.12-standard-v1'}],quote:reserved?{command,outcome:{kind:'quote',organizationId:command.organizationId,accountId:command.accountId,requestId:command.requestId,status:committed?'committed-review-draft':'not-observed',draftId:committed?detail.draftId:null,payable:false}}:null,invoice:null,closure:null,successor:null};}}});
+ const post=(path:string,body:unknown)=>new Request(config.apiOrigin+path,{method:'POST',headers:{authorization:'Bearer a.b.c',origin:config.frontendOrigin,'content-type':'application/json'},body:JSON.stringify(body)});
+ const refresh=async()=>{const r=await read(post(BILLING_READ_PATH,{kind:'cycle-history',organizationId:command.organizationId,accountId:command.accountId,contractId:command.contractId}));assert.equal(r.status,200);return (await r.json()).payload;};
+ assert.equal((await refresh()).quote,null);
+ assert.equal((await mutations(post(BILLING_COMMAND_PATH,raw))).status,503);
+ const pending=await refresh();assert.deepEqual(pending.quote.command,command);assert.equal(pending.quote.outcome.status,'not-observed');assert.equal(executions,0);
+ assert.equal((await mutations(post(BILLING_COMMAND_PATH,execute))).status,503);
+ const history=await refresh();assert.equal(history.quote.outcome.draftId,detail.draftId);assert.equal(history.quote.outcome.payable,false);
+ assert.equal(reservations,1);assert.equal(executions,1);assert.equal(reads,3);
 });
