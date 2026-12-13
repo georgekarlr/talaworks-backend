@@ -323,3 +323,22 @@ class BillingConcurrencyReviewTests(unittest.TestCase):
         with patch.object(self.review,'MAX_TOTAL',sum(len(x[1]) for x in prefix)):
             with self.assertRaisesRegex(ValueError,'Successor invoice byte budget exceeded'):
                 module.prepare(self.billing,self.managed,self.review,ROOT,successor_invoice=True)
+
+    def test_successor_closure_preserves_94_source_prefix(self):
+        prefix=module.prepare(self.billing,self.managed,self.review,ROOT,successor_invoice=True)
+        staged=module.prepare(self.billing,self.managed,self.review,ROOT,successor_closure=True)
+        self.assertEqual(staged[:94],prefix)
+        self.assertEqual(len(staged),95)
+        self.assertEqual(staged[-1][0],module.SUCCESSOR_CLOSURE)
+        self.assertEqual(self.review.blob_sha(staged[-1][1]),module.SUCCESSOR_CLOSURE_PIN)
+        self.assertEqual(staged[-1][2:],((),'supabase_admin'))
+
+    def test_successor_closure_pin_and_budget(self):
+        original=self.review.read_sql
+        with patch.object(self.review,'read_sql',side_effect=lambda root,name: original(root,name)+(b'\n-- changed' if name==module.SUCCESSOR_CLOSURE else b'')):
+            with self.assertRaisesRegex(ValueError,'Successor closure pin mismatch'):
+                module.prepare(self.billing,self.managed,self.review,ROOT,successor_closure=True)
+        prefix=module.prepare(self.billing,self.managed,self.review,ROOT,successor_invoice=True)
+        with patch.object(self.review,'MAX_TOTAL',sum(len(x[1]) for x in prefix)):
+            with self.assertRaisesRegex(ValueError,'Successor closure byte budget exceeded'):
+                module.prepare(self.billing,self.managed,self.review,ROOT,successor_closure=True)

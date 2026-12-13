@@ -41,6 +41,8 @@ const SUCCESSOR_LOAD="SELECT tw_billing_review_fixture_api.successor_load($1::uu
 const SUCCESSOR_INVOICE_RESERVE="SELECT tw_billing_review_fixture_api.successor_invoice_reserve($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::uuid,$6::boolean) AS value";
 const SUCCESSOR_INVOICE_LOAD="SELECT tw_billing_review_fixture_api.successor_invoice_load($1::uuid,$2::uuid,$3::uuid) AS value";
 const SUCCESSOR_INVOICE="SELECT tw_billing_review_fixture_api.successor_invoice($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::uuid,$6::boolean) AS value";
+const SUCCESSOR_CLOSE="SELECT tw_billing_review_fixture_api.successor_close($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::uuid,$6::boolean) AS value";
+const SUCCESSOR_CLOSURE_LOAD="SELECT tw_billing_review_fixture_api.successor_closure_load($1::uuid,$2::uuid,$3::uuid) AS value";
 const CLOSE_CYCLE="SELECT tw_billing_review_fixture_api.close_cycle($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::boolean) AS value";
 const CYCLE_LOAD="SELECT tw_billing_review_fixture_api.cycle_load($1::uuid,$2::uuid) AS value";
 const INVOICE_RESERVE="SELECT tw_billing_review_fixture_api.invoice_reserve($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::boolean) AS value";
@@ -143,6 +145,15 @@ export function parseFixtureSuccessorInvoice(raw:unknown,org:string,account:stri
  if(!invoice||invoice.command.kind!=='confirm-invoice'||invoice.contractId!==parent.command.contractId||invoice.command.quoteId!==parent.outcome.draftId||invoice.command.requestId===parent.command.requestId||[parent.priorQuoteId,parent.priorInvoiceId,parent.outcome.draftId].includes(invoice.outcome.draftId??''))return unavailable();
  return Object.freeze({...invoice,cycleId,priorQuoteId:parent.priorQuoteId,priorInvoiceId:parent.priorInvoiceId});
 }
+export type FixtureSuccessorClosure=Readonly<FixtureClosedCycle&{cycleId:string;priorQuoteId:string;priorInvoiceId:string}>;
+export function parseFixtureSuccessorClosure(raw:unknown,org:string,account:string,cycleId:string,parent:FixtureSuccessor,invoice:FixtureSuccessorInvoice|null):FixtureSuccessorClosure|null{
+ if(!id(cycleId)||parent.cycleId!==cycleId||parent.command.organizationId!==org||parent.command.accountId!==account)return unavailable();
+ if(raw===null)return null;
+ if(!invoice||parent.outcome.status!=='committed-review-draft'||invoice.outcome.status!=='committed-review-draft'||invoice.cycleId!==cycleId||invoice.command.kind!=='confirm-invoice'||invoice.command.quoteId!==parent.outcome.draftId||!obj(raw)||!exact(raw,['status','organizationId','accountId','cycleId','priorQuoteId','priorInvoiceId','quoteId','invoiceId','payable'])||raw.cycleId!==cycleId||raw.priorQuoteId!==parent.priorQuoteId||raw.priorInvoiceId!==parent.priorInvoiceId||raw.quoteId!==parent.outcome.draftId||raw.invoiceId!==invoice.outcome.draftId)return unavailable();
+ const closed=parseFixtureClosedCycle({status:raw.status,organizationId:raw.organizationId,accountId:raw.accountId,quoteId:raw.quoteId,invoiceId:raw.invoiceId,payable:raw.payable},org,account);
+ if(!closed)return unavailable();
+ return Object.freeze({...closed,cycleId,priorQuoteId:parent.priorQuoteId,priorInvoiceId:parent.priorInvoiceId});
+}
 function commandArgs(command:BillingReviewCommand):readonly unknown[]{
  return command.kind==='quote'?[command.organizationId,command.accountId,command.requestId,command.kind,command.contractId,command.additionalDatabaseGb,command.managedStorageTb,command.interval,null]:[command.organizationId,command.accountId,command.requestId,command.kind,null,null,null,null,command.quoteId];
 }
@@ -158,7 +169,7 @@ export function parseFixtureJournalEntry(raw:unknown,organizationId:string,accou
  if(command.organizationId!==organizationId||command.accountId!==accountId)return unavailable();
  return Object.freeze({command:Object.freeze(command),outcome:parseFixtureOutcome(raw.outcome,command)});
 }
-export function createBillingFixtureAdapter(connections:BillingFixtureConnections,clock:()=>number=Date.now):BillingReviewTransactionPort&{discover(actor:BillingReviewActor,organizationId:string,signal:AbortSignal):Promise<readonly BillingFixtureAccount[]>;reconcile(actor:BillingReviewActor,command:BillingReviewCommand,signal:AbortSignal):Promise<BillingFixtureOutcome>;journalReserve(actor:BillingReviewActor,command:BillingReviewCommand,signal:AbortSignal):Promise<BillingFixtureReservation>;journalLoad(actor:BillingReviewActor,organizationId:string,accountId:string,signal:AbortSignal):Promise<BillingFixtureJournalEntry|null>;journalQuote(actor:BillingReviewActor,command:BillingReviewCommand,signal:AbortSignal):Promise<unknown>;invoiceReserve(actor:BillingReviewActor,command:BillingReviewCommand,signal:AbortSignal):Promise<BillingFixtureReservation>;invoiceLoad(actor:BillingReviewActor,organizationId:string,accountId:string,signal:AbortSignal):Promise<BillingFixtureInvoiceJournal|null>;journalInvoice(actor:BillingReviewActor,command:BillingReviewCommand,signal:AbortSignal):Promise<unknown>;closeCycle(actor:BillingReviewActor,organizationId:string,accountId:string,quoteId:string,invoiceId:string,confirm:true,signal:AbortSignal):Promise<FixtureClosureStatus>;cycleLoad(actor:BillingReviewActor,organizationId:string,accountId:string,signal:AbortSignal):Promise<FixtureClosedCycle|null>;successorReserve(actor:BillingReviewActor,cycleId:string,priorQuoteId:string,priorInvoiceId:string,command:BillingReviewCommand,confirm:true,signal:AbortSignal):Promise<BillingFixtureReservation>;successorQuote(actor:BillingReviewActor,cycleId:string,command:BillingReviewCommand,signal:AbortSignal):Promise<unknown>;successorLoad(actor:BillingReviewActor,organizationId:string,accountId:string,cycleId:string,signal:AbortSignal):Promise<FixtureSuccessor>;successorInvoiceReserve(actor:BillingReviewActor,cycleId:string,command:BillingReviewCommand,signal:AbortSignal):Promise<BillingFixtureReservation>;successorInvoice(actor:BillingReviewActor,cycleId:string,command:BillingReviewCommand,signal:AbortSignal):Promise<unknown>;successorInvoiceLoad(actor:BillingReviewActor,organizationId:string,accountId:string,cycleId:string,signal:AbortSignal):Promise<FixtureSuccessorInvoice|null>}{
+export function createBillingFixtureAdapter(connections:BillingFixtureConnections,clock:()=>number=Date.now):BillingReviewTransactionPort&{discover(actor:BillingReviewActor,organizationId:string,signal:AbortSignal):Promise<readonly BillingFixtureAccount[]>;reconcile(actor:BillingReviewActor,command:BillingReviewCommand,signal:AbortSignal):Promise<BillingFixtureOutcome>;journalReserve(actor:BillingReviewActor,command:BillingReviewCommand,signal:AbortSignal):Promise<BillingFixtureReservation>;journalLoad(actor:BillingReviewActor,organizationId:string,accountId:string,signal:AbortSignal):Promise<BillingFixtureJournalEntry|null>;journalQuote(actor:BillingReviewActor,command:BillingReviewCommand,signal:AbortSignal):Promise<unknown>;invoiceReserve(actor:BillingReviewActor,command:BillingReviewCommand,signal:AbortSignal):Promise<BillingFixtureReservation>;invoiceLoad(actor:BillingReviewActor,organizationId:string,accountId:string,signal:AbortSignal):Promise<BillingFixtureInvoiceJournal|null>;journalInvoice(actor:BillingReviewActor,command:BillingReviewCommand,signal:AbortSignal):Promise<unknown>;closeCycle(actor:BillingReviewActor,organizationId:string,accountId:string,quoteId:string,invoiceId:string,confirm:true,signal:AbortSignal):Promise<FixtureClosureStatus>;cycleLoad(actor:BillingReviewActor,organizationId:string,accountId:string,signal:AbortSignal):Promise<FixtureClosedCycle|null>;successorReserve(actor:BillingReviewActor,cycleId:string,priorQuoteId:string,priorInvoiceId:string,command:BillingReviewCommand,confirm:true,signal:AbortSignal):Promise<BillingFixtureReservation>;successorQuote(actor:BillingReviewActor,cycleId:string,command:BillingReviewCommand,signal:AbortSignal):Promise<unknown>;successorLoad(actor:BillingReviewActor,organizationId:string,accountId:string,cycleId:string,signal:AbortSignal):Promise<FixtureSuccessor>;successorInvoiceReserve(actor:BillingReviewActor,cycleId:string,command:BillingReviewCommand,signal:AbortSignal):Promise<BillingFixtureReservation>;successorInvoice(actor:BillingReviewActor,cycleId:string,command:BillingReviewCommand,signal:AbortSignal):Promise<unknown>;successorInvoiceLoad(actor:BillingReviewActor,organizationId:string,accountId:string,cycleId:string,signal:AbortSignal):Promise<FixtureSuccessorInvoice|null>;successorClose(actor:BillingReviewActor,organizationId:string,accountId:string,cycleId:string,quoteId:string,invoiceId:string,confirm:true,signal:AbortSignal):Promise<FixtureClosureStatus>;successorClosureLoad(actor:BillingReviewActor,organizationId:string,accountId:string,cycleId:string,signal:AbortSignal):Promise<FixtureSuccessorClosure|null>}{
  return Object.freeze({
   discover(actor,organizationId,signal){
    if(!id(organizationId))return Promise.reject(new BillingFixtureError('unavailable'));
@@ -201,6 +212,21 @@ export function createBillingFixtureAdapter(connections:BillingFixtureConnection
    return fixtureTransaction(connections,actor,signal,async c=>{
     const parent=parseFixtureSuccessor(oneValue(await c.query(SUCCESSOR_LOAD,[organizationId,accountId,cycleId])),organizationId,accountId,cycleId);
     return parseFixtureSuccessorInvoice(oneValue(await c.query(SUCCESSOR_INVOICE_LOAD,[organizationId,accountId,cycleId])),organizationId,accountId,cycleId,parent);
+   });
+  },
+  successorClose(actor,organizationId,accountId,cycleId,quoteId,invoiceId,confirm,signal){
+   if(!id(organizationId)||!id(accountId)||!id(cycleId)||!id(quoteId)||!id(invoiceId)||confirm!==true)return Promise.reject(new BillingFixtureError('unavailable'));
+   return fixtureTransaction(connections,actor,signal,async c=>parseClosureStatus(oneValue(await c.query(SUCCESSOR_CLOSE,[organizationId,accountId,cycleId,quoteId,invoiceId,true]))));
+  },
+  successorClosureLoad(actor,organizationId,accountId,cycleId,signal){
+   if(!id(organizationId)||!id(accountId)||!id(cycleId))return Promise.reject(new BillingFixtureError('unavailable'));
+   return fixtureTransaction(connections,actor,signal,async c=>{
+    const args=[organizationId,accountId,cycleId];
+    const parent=parseFixtureSuccessor(oneValue(await c.query(SUCCESSOR_LOAD,args)),organizationId,accountId,cycleId);
+    const raw=oneValue(await c.query(SUCCESSOR_CLOSURE_LOAD,args));
+    if(raw===null)return null;
+    const invoice=parseFixtureSuccessorInvoice(oneValue(await c.query(SUCCESSOR_INVOICE_LOAD,args)),organizationId,accountId,cycleId,parent);
+    return parseFixtureSuccessorClosure(raw,organizationId,accountId,cycleId,parent,invoice);
    });
   },
   closeCycle(actor,organizationId,accountId,quoteId,invoiceId,confirm,signal){

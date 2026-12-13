@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createBillingFixtureAdapter,BillingFixtureError,type BillingFixtureConnection,parseFixtureAccountDiscovery,parseFixtureInvoiceJournal,parseFixtureClosedCycle,parseFixtureSuccessor,parseFixtureSuccessorInvoice} from '../src/http/billing-review-fixture-adapter.ts';
+import {createBillingFixtureAdapter,BillingFixtureError,type BillingFixtureConnection,parseFixtureAccountDiscovery,parseFixtureInvoiceJournal,parseFixtureClosedCycle,parseFixtureSuccessor,parseFixtureSuccessorInvoice,parseFixtureSuccessorClosure} from '../src/http/billing-review-fixture-adapter.ts';
 import {createBillingReviewService} from '../src/http/billing-review-service.ts';
 import {parseBillingReviewCommand} from '../src/http/billing-review-contract.ts';
 const id=(n:number)=>'00000000-0000-4000-8000-'+String(n).padStart(12,'0');
@@ -11,7 +11,7 @@ const invoice=parseBillingReviewCommand({kind:'confirm-invoice',organizationId:i
 const account={accountId:id(2),contractId:id(3),pricingVersion:'2026.12-standard-v1'};
 const quote={draftId:id(9),pricingVersion:'2026.12-standard-v1',currency:'USD',billableMembers:2,additionalDatabaseGb:5,managedStorageTb:1,interval:'annual',baseMonthlyCents:2900,additionalMembersMonthlyCents:100,databaseMonthlyCents:500,managedStorageMonthlyCents:1000,monthlyTotalCents:4500,intervalTotalCents:54000,includedDatabaseGb:1,totalDatabaseGb:6,expiresAt:'2026-12-13T00:15:00.000Z'};
 const signal=()=>new AbortController().signal;
-function fixture(options:{guard?:boolean;value?:unknown;successorParent?:unknown;failAt?:string;failure?:unknown;onQuery?:(sql:string)=>void}={}){
+function fixture(options:{guard?:boolean;value?:unknown;successorParent?:unknown;successorClosure?:unknown;failAt?:string;failure?:unknown;onQuery?:(sql:string)=>void}={}){
  const calls:{sql:string;params?:readonly unknown[]}[]=[],releases:boolean[]=[];
  let connects=0;
  const c:BillingFixtureConnection={async query(sql,params){
@@ -19,6 +19,8 @@ function fixture(options:{guard?:boolean;value?:unknown;successorParent?:unknown
   if(options.failAt&&sql.includes(options.failAt))throw options.failure??Error('connection lost');
   if(sql.startsWith('SELECT (session_user='))return {rows:[{value:options.guard??true}]};
   if(sql.includes('fixture_api.quote(')||sql.includes('fixture_api.successor_quote('))return {rows:[{value:options.value??quote}]};
+  if(sql.includes('fixture_api.successor_close('))return {rows:[{value:options.value??{status:'closed'}}]};
+  if(sql.includes('fixture_api.successor_closure_load('))return {rows:[{value:options.successorClosure??null}]};
   if(sql.includes('fixture_api.successor_load('))return {rows:[{value:options.successorParent}]};
   if(sql.includes('fixture_api.successor_invoice_load('))return {rows:[{value:options.value??null}]};
   if(sql.includes('fixture_api.successor_invoice_reserve('))return {rows:[{value:options.value??{status:'reserved'}}]};
@@ -188,5 +190,30 @@ test('successor invoice conflict and lost acknowledgment do not auto-retry',asyn
  assert.equal(f.connects(),1);assert.equal(f.calls.at(-1)?.sql,'ROLLBACK');
  const lost=fixture({failAt:'COMMIT'});
  await assert.rejects(lost.adapter.successorInvoice(actor,id(12),invoice,signal()),isFailure('unknown-outcome'));
+ assert.equal(lost.connects(),1);
+});
+
+const successorClosureRaw={status:'closed',organizationId:id(1),accountId:id(2),cycleId:id(12),priorQuoteId:id(13),priorInvoiceId:id(14),quoteId:id(9),invoiceId:id(11),payable:false};
+test('successor closure exact confirmation uses fixed parameterized wrapper',async()=>{
+ const f=fixture();
+ await assert.rejects(f.adapter.successorClose(actor,id(1),id(2),id(12),id(9),id(11),false as true,signal()),isFailure('unavailable'));
+ assert.equal(f.connects(),0);
+ assert.equal(await f.adapter.successorClose(actor,id(1),id(2),id(12),id(9),id(11),true,signal()),'closed');
+ assert.deepEqual(f.calls.find(x=>x.sql.includes('fixture_api.successor_close('))?.params,[id(1),id(2),id(12),id(9),id(11),true]);
+});
+test('successor closure projection revalidates both exact journals in one transaction',async()=>{
+ const f=fixture({successorParent:parentRaw,successorClosure:successorClosureRaw,value:successorInvoiceRaw});
+ assert.deepEqual(await f.adapter.successorClosureLoad(actor,id(1),id(2),id(12),signal()),successorClosureRaw);
+ const i=parseFixtureSuccessorInvoice(successorInvoiceRaw,id(1),id(2),id(12),parent);
+ for(const key of ['organizationId','accountId','cycleId','priorQuoteId','priorInvoiceId','quoteId','invoiceId'])assert.throws(()=>parseFixtureSuccessorClosure({...successorClosureRaw,[key]:id(99)},id(1),id(2),id(12),parent,i));
+ assert.throws(()=>parseFixtureSuccessorClosure({...successorClosureRaw,payable:true},id(1),id(2),id(12),parent,i));
+ assert.throws(()=>parseFixtureSuccessorClosure(successorClosureRaw,id(1),id(2),id(12),parent,null));
+});
+test('successor closure serialization and unknown commit fail without automatic replay',async()=>{
+ const f=fixture({failAt:'fixture_api.successor_close(',failure:{code:'40001'}});
+ await assert.rejects(f.adapter.successorClose(actor,id(1),id(2),id(12),id(9),id(11),true,signal()),isFailure('conflict'));
+ assert.equal(f.connects(),1);
+ const lost=fixture({failAt:'COMMIT'});
+ await assert.rejects(lost.adapter.successorClose(actor,id(1),id(2),id(12),id(9),id(11),true,signal()),isFailure('unknown-outcome'));
  assert.equal(lost.connects(),1);
 });
