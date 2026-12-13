@@ -8,7 +8,8 @@ import {createBillingFixtureAdapter,BillingFixtureError,type BillingFixtureConne
 import {createBillingReviewService} from '../src/http/billing-review-service.ts';
 
 const socket=process.argv[2];
-const journalReview=process.argv[3]==='--journal-review';
+const journalEnforcement=process.argv[3]==='--journal-enforcement';
+const journalReview=process.argv[3]==='--journal-review'||journalEnforcement;
 const allocationReview=process.argv[3]==='--allocation-review'||journalReview;
 const identityEligibility=process.argv[3]==='--identity-eligibility'||allocationReview;
 const eligibility=process.argv[3]==='--eligibility'||identityEligibility;
@@ -48,7 +49,7 @@ function adapter(fault:Fault={}){
    async query(statement,parameters){
     assert.equal(ended,false);
     const r=await client.query(statement,parameters===undefined?undefined:[...parameters]);
-    if(statement.includes('fixture_api.quote('))fault.afterQuote?.();
+    if(statement.includes('fixture_api.quote(')||statement.includes('fixture_api.journal_quote('))fault.afterQuote?.();
     if(statement.includes('fixture_api.invoice(')&&fault.afterInvoice)await fault.afterInvoice();
     if(statement==='COMMIT'&&fault.afterCommit)throw Error('synthetic lost commit acknowledgment');
     return {rows:r.rows};
@@ -317,6 +318,112 @@ async function deletionFirst(service:ReturnType<typeof createBillingReviewServic
   await writer.end();
   if(contender)await contender;
  }
+}
+// Independent 90-source mode. Baseline 89 mode still runs every earlier race.
+async function journalEnforcementReview(){
+ const a=adapter();
+ const command=quoteCommand(113) as Parameters<typeof a.journalReserve>[1];
+ const bound=createBillingReviewService({runCommitted:(who,cmd,abort)=>a.journalQuote(who,cmd,abort)});
+ const unbound=createBillingReviewService(a);
+ const execute=(raw:unknown)=>bound.execute(raw,async()=>actor,signal());
+ assert.equal(await a.journalLoad(actor,org,account,signal()),null);
+ await assert.rejects(execute(command),failKind('denied'));
+ await assert.rejects(unbound.execute(command,async()=>actor,signal()),failKind('denied'));
+ assert.equal(await count('quote_drafts'),0);
+ assert.equal(await a.journalReserve(actor,command,signal()),'reserved');
+ await assert.rejects(execute({...command,requestId:id(114)}),failKind('denied'));
+ await assert.rejects(execute({...command,additionalDatabaseGb:6}),failKind('denied'));
+ await assert.rejects(execute({...command,interval:'monthly'}),failKind('denied'));
+ await assert.rejects(execute({...command,contractId:id(99)}),failKind('denied'));
+ await assert.rejects(bound.execute(command,async()=>({principalId:id(2),sessionId:id(101)}),signal()),failKind('denied'));
+ assert.equal(await count('quote_drafts'),0);
+ // Real cancellation after insert rolls back both draft and scope evidence.
+ const cancel=new AbortController();
+ const cancelled=adapter({afterQuote:()=>cancel.abort()});
+ const cancelService=createBillingReviewService({runCommitted:(who,cmd,abort)=>cancelled.journalQuote(who,cmd,abort)});
+ await assert.rejects(cancelService.execute(command,async()=>actor,cancel.signal));
+ assert.equal(await count('quote_drafts'),0);assert.equal(await count('quote_scope_evidence'),0);
+ assert.equal((await a.journalLoad(actor,org,account,signal()))?.outcome.status,'not-observed');
+ // Lose the actual successful COMMIT acknowledgment, then reconcile without writes.
+ const uncertain=adapter({afterCommit:true});
+ const unknownService=createBillingReviewService({runCommitted:(who,cmd,abort)=>uncertain.journalQuote(who,cmd,abort)});
+ await assert.rejects(unknownService.execute(command,async()=>actor,signal()),failKind('unknown-outcome'));
+ const entry=await a.journalLoad(actor,org,account,signal());assert.ok(entry);
+ assert.equal(entry.outcome.status,'committed-review-draft');assert.equal(entry.outcome.payable,false);
+ const replay=await execute(command);assert.equal(replay.draftId,entry.outcome.draftId);
+ assert.equal(await count('quote_drafts'),1);assert.equal(await count('quote_scope_evidence'),1);
+ const rows=await observer.query('SELECT count(*)::int AS n FROM tw_billing_journal_fixture.reservations');assert.equal(rows.rows[0].n,1);
+ const invoice={kind:'confirm-invoice',organizationId:org,accountId:account,quoteId:replay.draftId,requestId:id(115),confirm:true};
+ await assert.rejects(unbound.execute(invoice,async()=>actor,signal()),failKind('denied'));
+ await assert.rejects(execute(invoice),failKind('unavailable'));
+ assert.equal(await count('invoice_drafts'),0);
+ await observer.query('DELETE FROM auth.sessions WHERE id=$1::uuid',[actor.sessionId]);
+ await assert.rejects(execute(command),failKind('denied'));
+ await assert.rejects(a.journalLoad(actor,org,account,signal()),failKind('denied'));
+ const gates=await observer.query("SELECT (SELECT count(*) FROM tw_identity.data_intake_gate g CROSS JOIN LATERAL jsonb_each(to_jsonb(g)) j WHERE j.key~'enabled
+ await observer.connect();
+ const endpoint=await observer.query("SELECT current_setting('data_directory') AS data,current_setting('tw_review.disposable',true) AS marker,current_setting('listen_addresses') AS listen,current_setting('server_version_num')::int AS version,inet_server_addr() IS NULL AS unix,session_user AS role");
+ const ep=endpoint.rows[0];assert.equal(ep.data,socket.slice(0,-7)+'/data');assert.equal(ep.marker,'d3-fixture-v1');assert.equal(ep.listen,'');assert.ok(ep.version>=170000&&ep.version<=179999);assert.equal(ep.unix,true);assert.equal(ep.role,'supabase_admin');
+ assert.equal(await count('quote_drafts'),0);assert.equal(await count('invoice_drafts'),0);
+ if(journalEnforcement){await journalEnforcementReview();return;}
+ const a=adapter(),service=createBillingReviewService(a);
+ assert.deepEqual(await a.discover(actor,org,signal()),[{accountId:account,contractId:contract,pricingVersion:'2026.12-standard-v1'}]);
+ await assert.rejects(a.discover(actor,id(99),signal()),failKind('denied'));
+ await assert.rejects(a.discover({principalId:id(2),sessionId:id(101)},org,signal()),failKind('denied'));
+ const q=await service.execute(quoteCommand(71),async()=>actor,signal());
+ assert.equal(q.kind,'quote');assert.equal(q.payable,false);assert.ok('monthlyTotalCents' in q);
+ assert.equal(q.monthlyTotalCents,4500);assert.equal(q.intervalTotalCents,54000);assert.equal(q.billableMembers,2);
+ assert.deepEqual(await service.execute(quoteCommand(71),async()=>actor,signal()),q);
+ await assert.rejects(service.execute({...quoteCommand(71),additionalDatabaseGb:6},async()=>actor,signal()),failKind('unavailable'));
+ const invoice={kind:'confirm-invoice',organizationId:org,accountId:account,quoteId:q.draftId,requestId:id(72),confirm:true};
+ const i=await service.execute(invoice,async()=>actor,signal());
+ assert.equal(i.payable,false);assert.deepEqual(await service.execute(invoice,async()=>actor,signal()),i);
+ assert.equal(await count('quote_drafts'),1);assert.equal(await count('quote_scope_evidence'),1);assert.equal(await count('invoice_drafts'),1);
+ await drain();
+ console.log('PASS: actual pg driver discovery, scoped quote projection, exact replay and invoice draft');
+ // The transaction has genuinely inserted a draft when cancellation occurs.
+ const controller=new AbortController();
+ const cancelService=createBillingReviewService(adapter({afterQuote:()=>controller.abort()}));
+ await assert.rejects(cancelService.execute(quoteCommand(73),async()=>actor,controller.signal));
+ assert.equal(await count('quote_drafts'),1);assert.equal(await count('quote_scope_evidence'),1);
+ // Inject acknowledgment loss only AFTER the real PostgreSQL COMMIT returns.
+ const unknownService=createBillingReviewService(adapter({afterCommit:true}));
+ await assert.rejects(unknownService.execute(quoteCommand(74),async()=>actor,signal()),failKind('unknown-outcome'));
+ assert.equal(await count('quote_drafts'),2);assert.equal(await count('quote_scope_evidence'),2);
+ const recovered=await service.execute(quoteCommand(74),async()=>actor,signal());
+ const persisted=await observer.query('SELECT id::text AS id FROM tw_billing_private.quote_drafts WHERE request_id=$1::uuid',[id(74)]);
+ assert.equal(persisted.rows.length,1);assert.equal(recovered.draftId,persisted.rows[0].id);assert.equal(await count('quote_drafts'),2);
+ await drain();
+ console.log('PASS: actual rollback on cancellation; injected lost acknowledgment after commit; exact replay recovers single draft');
+ if(authorization){
+  if(staffRecovery)await reconcileCommitted(a,invoice as Parameters<typeof a.reconcile>[1]);
+  await reverseRevocation(service);
+  await drain();
+  if(staffRecovery){
+   await staffChangeFirst(service);await drain();
+   if(eligibility)await eligibilityChanges(service);
+   if(allocationReview)await allocationChangeFirst(service);
+   if(journalReview)await durableJournalReview(service);
+   await invoiceDeletionFirst(service);
+   if(journalReview)await assert.rejects(a.journalLoad(actor,org,account,signal()),failKind('denied'));
+   await assert.rejects(a.reconcile(actor,invoice as Parameters<typeof a.reconcile>[1],signal()),failKind('denied'));
+  }else await deletionFirst(service);
+ }else{
+  // Original independent baseline: fresh deletion, not an overlapping race.
+  await observer.query('DELETE FROM auth.sessions WHERE id=$1::uuid',[actor.sessionId]);
+ }
+ await assert.rejects(service.execute(quoteCommand(75),async()=>actor,signal()),failKind('denied'));
+ await assert.rejects(a.discover(actor,org,signal()),failKind('denied'));
+ assert.equal(await count('quote_drafts'),journalReview?22:allocationReview?21:identityEligibility?19:eligibility?13:staffRecovery?6:authorization?3:2);assert.equal(await count('invoice_drafts'),authorization?2:1);
+ const gates=await observer.query("SELECT (SELECT count(*) FROM tw_identity.data_intake_gate g CROSS JOIN LATERAL jsonb_each(to_jsonb(g)) j WHERE j.key~'enabled$' AND j.value='true'::jsonb)=0 AND NOT EXISTS(SELECT 1 FROM tw_attachment_http_private.registry) AND NOT EXISTS(SELECT 1 FROM tw_billing_private.invoice_drafts WHERE state<>'review-draft') AS closed");
+ assert.equal(gates.rows[0].closed,true);
+ await drain();
+ console.log('PASS: fresh deleted-session denial and connection disposal; no payment or workflow activation');
+}
+try{await main();}finally{await Promise.all(closings);await observer.end();}
+ AND j.value='true'::jsonb)=0 AND NOT EXISTS(SELECT 1 FROM tw_attachment_http_private.registry) AS closed");assert.equal(gates.rows[0].closed,true);
+ await drain();
+ console.log('PASS: exact reserved quote enforcement; unbound and changed commands denied; cancellation rollback; lost commit recovered; invoice closed; deleted-session denial');
 }
 async function main(){
  await observer.connect();

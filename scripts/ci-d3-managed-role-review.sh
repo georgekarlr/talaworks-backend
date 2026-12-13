@@ -95,4 +95,8 @@ docker run --rm --network none --user postgres --read-only \
     python3 -B scripts/review-standard-billing-concurrency.py --check --journal-review
     echo "=== Actual PG17 durable reservation and historical recovery ==="
     python3 -B scripts/review-standard-billing-concurrency.py --run --journal-review --pg-bin /usr/lib/postgresql/17/bin
+    echo "=== Fixed reservation enforcement source preflight ==="
+    python3 -B scripts/review-standard-billing-concurrency.py --check --journal-enforcement
+    echo "=== Actual PG17 exact reservation enforcement and denial of unbound writes ==="
+    python3 -B scripts/review-standard-billing-concurrency.py --run --journal-enforcement --pg-bin /usr/lib/postgresql/17/bin
   '

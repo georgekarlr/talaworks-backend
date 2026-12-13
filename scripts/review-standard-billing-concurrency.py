@@ -28,6 +28,8 @@ ALLOCATION_REVIEW='tests/sql/fixtures/standard-billing-allocation-fence-setup.sq
 ALLOCATION_REVIEW_PIN='58d7a485b8ab1008cb068cf55daed7225a3d9e31'
 JOURNAL_REVIEW='tests/sql/fixtures/standard-billing-journal-review-setup.sql'
 JOURNAL_REVIEW_PIN='dfabca81166a7b7e4334261ec674525b42a2cc4a'
+JOURNAL_ENFORCEMENT='tests/sql/fixtures/standard-billing-journal-enforcement-setup.sql'
+JOURNAL_ENFORCEMENT_PIN='b7c48c2435e1e97a57e6949bf8f445e5e62dec1d'
 ORG='00000000-0000-4000-8000-000000000011'
 ACCOUNT='00000000-0000-4000-8000-000000000031'
 CONTRACT='00000000-0000-4000-8000-000000000041'
@@ -43,7 +45,9 @@ def load_billing():
     spec.loader.exec_module(module)
     return module
 
-def prepare(billing,managed,review,root=ROOT,*,revocation=False,boundary=False,driver=False,authorization=False,staff_recovery=False,eligibility=False,identity_eligibility=False,allocation_review=False,journal_review=False):
+def prepare(billing,managed,review,root=ROOT,*,revocation=False,boundary=False,driver=False,authorization=False,staff_recovery=False,eligibility=False,identity_eligibility=False,allocation_review=False,journal_review=False,journal_enforcement=False):
+    if journal_enforcement:
+        journal_review=True
     if journal_review:
         allocation_review=True
     if allocation_review:
@@ -107,6 +111,11 @@ def prepare(billing,managed,review,root=ROOT,*,revocation=False,boundary=False,d
         review.require(JOURNAL_REVIEW not in {x[0] for x in staged} and review.blob_sha(body)==JOURNAL_REVIEW_PIN,'Journal review pin mismatch')
         review.require(sum(len(x[1]) for x in staged)+len(body)<=review.MAX_TOTAL,'Journal review byte budget exceeded')
         staged=(*staged,(JOURNAL_REVIEW,body,(),'supabase_admin'))
+    if journal_enforcement:
+        body=review.read_sql(root,JOURNAL_ENFORCEMENT)
+        review.require(JOURNAL_ENFORCEMENT not in {x[0] for x in staged} and review.blob_sha(body)==JOURNAL_ENFORCEMENT_PIN,'Journal enforcement pin mismatch')
+        review.require(sum(len(x[1]) for x in staged)+len(body)<=review.MAX_TOTAL,'Journal enforcement byte budget exceeded')
+        staged=(*staged,(JOURNAL_ENFORCEMENT,body,(),'supabase_admin'))
     return staged
 
 def begin(name):
@@ -270,17 +279,18 @@ def main():
     parser.add_argument('--identity-eligibility',action='store_true',help='Separate disposable principal and Auth eligibility review')
     parser.add_argument('--allocation-review',action='store_true',help='Separate disposable allocation insertion consistency review')
     parser.add_argument('--journal-review',action='store_true',help='Separate disposable durable reservation journal review')
+    parser.add_argument('--journal-enforcement',action='store_true',help='Separate disposable exact reservation enforcement review')
     args=parser.parse_args()
     billing=load_billing()
     managed=billing.load_managed()
     review=managed.load_runner()
-    staged=prepare(billing,managed,review,revocation=args.revocation,boundary=args.boundary,driver=args.driver,authorization=args.authorization,staff_recovery=args.staff_recovery,eligibility=args.eligibility,identity_eligibility=args.identity_eligibility,allocation_review=args.allocation_review,journal_review=args.journal_review)
+    staged=prepare(billing,managed,review,revocation=args.revocation,boundary=args.boundary,driver=args.driver,authorization=args.authorization,staff_recovery=args.staff_recovery,eligibility=args.eligibility,identity_eligibility=args.identity_eligibility,allocation_review=args.allocation_review,journal_review=args.journal_review,journal_enforcement=args.journal_enforcement)
     if args.check:
         print(f'PASS: {len(staged)} fixed parallel billing source pins; no database execution.')
         return
     review.require(args.pg_bin is not None,'Provide --pg-bin')
-    if args.driver or args.authorization or args.staff_recovery or args.eligibility or args.identity_eligibility or args.allocation_review or args.journal_review:
-        with review.disposable_cluster(args.pg_bin,managed_role_probe=True,billing_driver=True,billing_authorization=args.authorization,billing_staff_recovery=args.staff_recovery,billing_eligibility=args.eligibility,billing_identity_eligibility=args.identity_eligibility,billing_allocation_review=args.allocation_review,billing_journal_review=args.journal_review) as (execute,run_billing_driver):
+    if args.driver or args.authorization or args.staff_recovery or args.eligibility or args.identity_eligibility or args.allocation_review or args.journal_review or args.journal_enforcement:
+        with review.disposable_cluster(args.pg_bin,managed_role_probe=True,billing_driver=True,billing_authorization=args.authorization,billing_staff_recovery=args.staff_recovery,billing_eligibility=args.eligibility,billing_identity_eligibility=args.identity_eligibility,billing_allocation_review=args.allocation_review,billing_journal_review=args.journal_review,billing_journal_enforcement=args.journal_enforcement) as (execute,run_billing_driver):
             managed.apply_staged_checkpoint(review,execute,staged)
             run_billing_driver()
         print('PASS: actual private pg driver integration; scratch cluster destroyed; no release authorization.')
