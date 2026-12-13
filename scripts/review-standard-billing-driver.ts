@@ -889,14 +889,47 @@ BEGIN
  THEN RAISE EXCEPTION 'Billing result unavailable' USING ERRCODE='42501'; END IF;
  RETURN jsonb_build_object('version',p_version,'actor',jsonb_build_object('principalId',a,'sessionId',s),'operation',p_operation,'result',result);
 END $body$;`);
-  await observer.query('REVOKE ALL ON FUNCTION tw_billing_review_fixture_api.hosted_dispatch(text,jsonb) FROM PUBLIC,anon,authenticated,service_role,authenticator,supabase_auth_admin; GRANT EXECUTE ON FUNCTION tw_billing_review_fixture_api.hosted_dispatch(text,jsonb) TO tw_billing_review_fixture');
-  const acl=await observer.query("SELECT NOT EXISTS(SELECT 1 FROM pg_roles r WHERE NOT r.rolsuper AND r.rolname NOT IN ('postgres','tw_billing_review_fixture') AND has_function_privilege(r.oid,'tw_billing_review_fixture_api.hosted_dispatch(text,jsonb)','EXECUTE')) AS closed");
+  // Scratch RPC facade: caller role may reach only the gated boundary.
+  // Neither a real authenticated grant nor a persistent gate is installed.
+  await observer.query(`
+REVOKE ALL ON FUNCTION tw_billing_review_fixture_api.hosted_dispatch(text,jsonb) FROM PUBLIC,anon,authenticated,service_role,authenticator,supabase_auth_admin,tw_billing_review_fixture;
+CREATE TABLE tw_billing_journal_fixture.hosted_rpc_gate(singleton boolean PRIMARY KEY DEFAULT true CHECK(singleton),enabled boolean NOT NULL DEFAULT false);
+INSERT INTO tw_billing_journal_fixture.hosted_rpc_gate(singleton) VALUES(true);
+ALTER TABLE tw_billing_journal_fixture.hosted_rpc_gate ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE tw_billing_journal_fixture.hosted_rpc_gate FROM PUBLIC,anon,authenticated,service_role,authenticator,supabase_auth_admin,tw_billing_review_fixture;
+CREATE FUNCTION tw_billing_review_fixture_api.hosted_gated(p_version text,p_operation jsonb) RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $gate$
+DECLARE allowed boolean;
+BEGIN
+ PERFORM tw_billing_review_fixture_api.guard();
+ PERFORM tw_identity.actor();
+ SELECT enabled INTO allowed FROM tw_billing_journal_fixture.hosted_rpc_gate WHERE singleton FOR SHARE;
+ IF allowed IS DISTINCT FROM true THEN RAISE EXCEPTION 'Billing RPC disabled' USING ERRCODE='42501'; END IF;
+ RETURN tw_billing_review_fixture_api.hosted_dispatch(p_version,p_operation);
+END $gate$;
+CREATE FUNCTION public.tw_billing_review_transaction_v1(p_version text,p_operation jsonb) RETURNS jsonb
+LANGUAGE sql SECURITY INVOKER SET search_path='' AS $rpc$
+ SELECT tw_billing_review_fixture_api.hosted_gated(p_version,p_operation)
+$rpc$;
+REVOKE ALL ON FUNCTION tw_billing_review_fixture_api.hosted_gated(text,jsonb),public.tw_billing_review_transaction_v1(text,jsonb) FROM PUBLIC,anon,authenticated,service_role,authenticator,supabase_auth_admin;
+GRANT USAGE ON SCHEMA public TO tw_billing_review_fixture;
+GRANT EXECUTE ON FUNCTION tw_billing_review_fixture_api.hosted_gated(text,jsonb),public.tw_billing_review_transaction_v1(text,jsonb) TO tw_billing_review_fixture;
+`);
+  const acl=await observer.query(`SELECT
+ NOT EXISTS(SELECT 1 FROM pg_roles r WHERE NOT r.rolsuper AND r.rolname<>'postgres' AND has_function_privilege(r.oid,'tw_billing_review_fixture_api.hosted_dispatch(text,jsonb)','EXECUTE'))
+ AND NOT EXISTS(SELECT 1 FROM pg_roles r WHERE NOT r.rolsuper AND r.rolname NOT IN ('postgres','tw_billing_review_fixture') AND (has_function_privilege(r.oid,'tw_billing_review_fixture_api.hosted_gated(text,jsonb)','EXECUTE') OR has_function_privilege(r.oid,'public.tw_billing_review_transaction_v1(text,jsonb)','EXECUTE')))
+ AND NOT EXISTS(SELECT 1 FROM pg_roles r WHERE NOT r.rolsuper AND r.rolname NOT IN ('postgres','pg_read_all_data','pg_write_all_data') AND (has_table_privilege(r.oid,'tw_billing_journal_fixture.hosted_rpc_gate','SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') OR has_any_column_privilege(r.oid,'tw_billing_journal_fixture.hosted_rpc_gate','SELECT,INSERT,UPDATE,REFERENCES')))
+ AND (SELECT relrowsecurity FROM pg_class WHERE oid='tw_billing_journal_fixture.hosted_rpc_gate'::regclass)
+ AND (SELECT NOT prosecdef FROM pg_proc WHERE oid='public.tw_billing_review_transaction_v1(text,jsonb)'::regprocedure)
+ AND (SELECT prosecdef FROM pg_proc WHERE oid='tw_billing_review_fixture_api.hosted_gated(text,jsonb)'::regprocedure)
+ AND (SELECT NOT enabled FROM tw_billing_journal_fixture.hosted_rpc_gate WHERE singleton)
+ AS closed`);
   assert.equal(acl.rows[0].closed,true);
   await observer.query('RESET ROLE; SET LOCAL ROLE tw_billing_review_fixture');
   const bind=async(who=actor)=>observer.query("SELECT set_config('request.jwt.claims',$1,true),set_config('request.jwt.claim',$1,true),set_config('request.jwt.claim.sub',$2,true)",[claims(who),who.principalId]);
   await bind();
   const invoke=async(operation:unknown,v=version)=>{
-   const response=await observer.query('SELECT tw_billing_review_fixture_api.hosted_dispatch($1::text,$2::jsonb) AS value',[v,JSON.stringify(operation)]);
+   const response=await observer.query('SELECT public.tw_billing_review_transaction_v1($1::text,$2::jsonb) AS value',[v,JSON.stringify(operation)]);
    const value=response.rows[0].value;assert.equal(value.version,version);assert.deepEqual(value.actor,actor);assert.deepEqual(value.operation,operation);return value.result;
   };
   const read=(kind:string,extra:Record<string,unknown>={})=>invoke({kind:'read',request:{kind,organizationId:org,...(kind==='discover'?{}:{accountId:account,contractId:contract}),...extra}});
@@ -905,6 +938,25 @@ END $body$;`);
    await observer.query('SAVEPOINT dispatcher_negative');
    try{await assert.rejects(work);}finally{await observer.query('ROLLBACK TO SAVEPOINT dispatcher_negative; RELEASE SAVEPOINT dispatcher_negative');}
   };
+  const denied=(e:unknown)=>!!e&&typeof e==='object'&&'code' in e&&e.code==='42501';
+  const assertDenied=async(work:()=>Promise<unknown>)=>{
+   await observer.query('SAVEPOINT permission_negative');
+   try{await assert.rejects(work,denied);}finally{await observer.query('ROLLBACK TO SAVEPOINT permission_negative; RELEASE SAVEPOINT permission_negative');}
+  };
+  const discovery={kind:'read',request:{kind:'discover',organizationId:org}};
+  const direct=(name:'hosted_dispatch'|'hosted_gated')=>observer.query(name==='hosted_dispatch'?'SELECT tw_billing_review_fixture_api.hosted_dispatch($1::text,$2::jsonb)':'SELECT tw_billing_review_fixture_api.hosted_gated($1::text,$2::jsonb)',[version,JSON.stringify(discovery)]);
+  await assertDenied(()=>read('discover'));
+  await assertDenied(()=>direct('hosted_gated'));
+  await assertDenied(()=>direct('hosted_dispatch'));
+  await assertDenied(()=>observer.query('UPDATE tw_billing_journal_fixture.hosted_rpc_gate SET enabled=true'));
+  for(const role of ['anon','authenticated','service_role','authenticator','supabase_auth_admin'] as const){
+   await assertDenied(async()=>{await observer.query('RESET ROLE; SET LOCAL ROLE '+role);await read('discover');});
+  }
+  // Explicitly enable only inside the enclosing scratch transaction; no
+  // authenticated role acquires execution rights even during this positive test.
+  await observer.query('RESET ROLE; SET LOCAL ROLE postgres; UPDATE tw_billing_journal_fixture.hosted_rpc_gate SET enabled=true WHERE singleton; RESET ROLE; SET LOCAL ROLE tw_billing_review_fixture');
+  await assertDenied(()=>direct('hosted_dispatch'));
+  await assertDenied(async()=>{await observer.query('RESET ROLE; SET LOCAL ROLE authenticated');await read('discover');});
   const q=quoteCommand(180),cy=id(181),sq=quoteCommand(182);
   assert.deepEqual(await read('discover'),[{accountId:account,contractId:contract,pricingVersion:'2026.12-standard-v1'}]);
   assert.equal((await read('cycle-history')).quote,null);
@@ -938,9 +990,13 @@ END $body$;`);
   assert.deepEqual((await read('completed-history',{cycleId:cy})).successor.closure,history.successor.closure);
   await deny(()=>command('execute-successor-invoice',si,{cycleId:cy}));
   await deny(()=>command('execute-quote',q));
+  await observer.query('RESET ROLE; SET LOCAL ROLE postgres; UPDATE tw_billing_journal_fixture.hosted_rpc_gate SET enabled=false WHERE singleton; RESET ROLE; SET LOCAL ROLE tw_billing_review_fixture');
+  await assertDenied(()=>read('cycle-history'));
+  await assertDenied(()=>command('close-successor-cycle',sp,{cycleId:cy}));
+  console.log('PASS: scratch RPC default-disabled gate, exact ACL, direct bypass denial, enabled fixture lifecycle and reclosure');
  }finally{await observer.query('ROLLBACK');}
  assert.equal(await count('quote_drafts'),0);assert.equal(await count('invoice_drafts'),0);
- const absent=await observer.query("SELECT to_regprocedure('tw_billing_review_fixture_api.hosted_dispatch(text,jsonb)') IS NULL AS absent");
+ const absent=await observer.query("SELECT to_regprocedure('tw_billing_review_fixture_api.hosted_dispatch(text,jsonb)') IS NULL AND to_regprocedure('tw_billing_review_fixture_api.hosted_gated(text,jsonb)') IS NULL AND to_regprocedure('public.tw_billing_review_transaction_v1(text,jsonb)') IS NULL AND to_regclass('tw_billing_journal_fixture.hosted_rpc_gate') IS NULL AS absent");
  assert.equal(absent.rows[0].absent,true);
  console.log('PASS: rollback-only database dispatcher all read and command variants, canonical session, exact confirmation, ACL and terminal denial');
 }
