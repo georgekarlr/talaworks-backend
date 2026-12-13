@@ -211,3 +211,25 @@ test('successor invoice candidate rejects disabled or unconfirmed commands and d
  assert.equal((await run(post(successorInvoiceReserveOp))).status,503);assert.equal(reservations,1);assert.equal(executions,0);
  assert.equal((await run(post({...successorInvoiceExecuteOp,confirm:false}))).status,400);assert.equal(executions,0);
 });
+
+import {createSuccessorClosureCommandService,parseSuccessorClosureOperation} from '../src/http/billing-review-command-service.ts';
+import {createCompleteBillingLifecycleCommandCandidate} from '../src/workers/billing-command-candidate.ts';
+const successorCloseOp={kind:'close-successor-cycle',confirm:true,cycleId:successorCycleId,command:closeCommand};
+test('successor closure requires exact distinct cycle and drafts, returns nonpayable acknowledgment only',async()=>{
+ let calls=0;
+ const service=createSuccessorClosureCommandService({async successorClose(a,org,account,cycle,q,i,confirm){calls++;assert.deepEqual(a,actor);assert.equal(cycle,successorCycleId);assert.deepEqual({organizationId:org,accountId:account,quoteId:q,invoiceId:i},closeCommand);assert.equal(confirm,true);return calls===1?'closed':'already-closed';}});
+ const signal=new AbortController().signal;
+ for(const bad of [{...successorCloseOp,confirm:false},{...successorCloseOp,cycleId:closeCommand.quoteId},{...successorCloseOp,command:{...closeCommand,invoiceId:closeCommand.quoteId}},{...successorCloseOp,priorQuoteId:closeCommand.quoteId}]){assert.throws(()=>parseSuccessorClosureOperation(bad));await assert.rejects(service.run(bad,async()=>actor,signal));}
+ assert.equal(calls,0);
+ const ack=await service.run(successorCloseOp,async()=>actor,signal);assert.equal(ack.cycleId,successorCycleId);assert.deepEqual(ack.payload,{status:'closed',payable:false});assert.deepEqual((await service.run(successorCloseOp,async()=>actor,signal)).payload,{status:'already-closed',payable:false});
+});
+test('complete candidate remains opt-in; closure uncertainty does not dispatch any other command',async()=>{
+ let calls=0;const unexpected=async()=>{throw Error('unexpected');};
+ const port={journalReserve:unexpected,journalQuote:unexpected,invoiceReserve:unexpected,journalInvoice:unexpected,closeCycle:unexpected,successorReserve:unexpected,successorQuote:unexpected,successorInvoiceReserve:unexpected,successorInvoice:unexpected,async successorClose(){calls++;throw Error('lost acknowledgment');}};
+ const config={apiOrigin:'https://api.fixture.test',frontendOrigin:'https://app.fixture.test',verify:async()=>actor,limit:async()=>true,port};
+ const post=(body:unknown)=>new Request(config.apiOrigin+BILLING_COMMAND_PATH,{method:'POST',headers:{authorization:'Bearer a.b.c',origin:config.frontendOrigin,'content-type':'application/json'},body:JSON.stringify(body)});
+ assert.equal((await createCompleteBillingLifecycleCommandCandidate(config)(post(successorCloseOp))).status,503);assert.equal(calls,0);
+ const run=createCompleteBillingLifecycleCommandCandidate({...config,candidateReviewed:true});
+ assert.equal((await run(post({...successorCloseOp,confirm:false}))).status,400);assert.equal(calls,0);
+ assert.equal((await run(post(successorCloseOp))).status,503);assert.equal(calls,1);
+});

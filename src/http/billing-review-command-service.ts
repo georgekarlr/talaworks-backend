@@ -211,3 +211,38 @@ export function createBillingInvoiceLifecycleCommandService(port:BillingQuoteCom
   return op.kind==='reserve-successor-invoice'||op.kind==='execute-successor-invoice'?invoice.run(raw,verify,signal):lifecycle.run(raw,verify,signal);
  }});
 }
+
+export type SuccessorClosureOperation=Readonly<{kind:'close-successor-cycle';confirm:true;cycleId:string;command:BillingClosureCommand}>;
+export function parseSuccessorClosureOperation(raw:unknown):SuccessorClosureOperation{
+ if(!raw||typeof raw!=='object'||Array.isArray(raw)||Object.getPrototypeOf(raw)!==Object.prototype)throw new RangeError('Invalid successor closure');
+ const v=raw as Record<string,unknown>;
+ if(Reflect.ownKeys(v).length!==4||!['kind','confirm','cycleId','command'].every(k=>Object.hasOwn(v,k))||v.kind!=='close-successor-cycle'||v.confirm!==true||!id(v.cycleId))throw new RangeError('Invalid successor closure');
+ const {command}=parseBillingClosureOperation({kind:'close-original-cycle',confirm:true,command:v.command});
+ if(new Set([v.cycleId,command.quoteId,command.invoiceId]).size!==3)throw new RangeError('Invalid successor closure identity');
+ return Object.freeze({kind:v.kind,confirm:true,cycleId:v.cycleId,command});
+}
+export type BillingSuccessorClosurePort=Readonly<{
+ successorClose(actor:BillingReviewActor,organizationId:string,accountId:string,cycleId:string,quoteId:string,invoiceId:string,confirm:true,signal:AbortSignal):Promise<unknown>;
+}>;
+export function createSuccessorClosureCommandService(port:BillingSuccessorClosurePort){
+ return Object.freeze({async run(raw:unknown,verify:()=>Promise<BillingReviewActor>,signal:AbortSignal){
+  const op=parseSuccessorClosureOperation(raw),c=op.command;
+  signal.throwIfAborted();const actor=verified(await verify());signal.throwIfAborted();
+  const status=await port.successorClose(actor,c.organizationId,c.accountId,op.cycleId,c.quoteId,c.invoiceId,true,signal);
+  if(status!=='closed'&&status!=='already-closed'&&status!=='blocked')return fail();
+  signal.throwIfAborted();const after=verified(await verify());signal.throwIfAborted();
+  if(after.principalId!==actor.principalId||after.sessionId!==actor.sessionId)return fail();
+  return Object.freeze({version:BILLING_COMMAND_VERSION,kind:op.kind,scope:Object.freeze({organizationId:c.organizationId,...actor}),cycleId:op.cycleId,command:c,payload:Object.freeze({status,payable:false as const})});
+ }});
+}
+export function parseCompleteBillingLifecycleCommand(raw:unknown){
+ if(raw&&typeof raw==='object'&&'kind' in raw&&raw.kind==='close-successor-cycle')return parseSuccessorClosureOperation(raw);
+ return parseBillingInvoiceLifecycleCommand(raw);
+}
+export function createCompleteBillingLifecycleCommandService(port:BillingQuoteCommandPort&BillingInvoiceCommandPort&BillingClosureCommandPort&BillingSuccessorQuotePort&BillingSuccessorInvoicePort&BillingSuccessorClosurePort,clock:()=>number=Date.now){
+ const lifecycle=createBillingInvoiceLifecycleCommandService(port,clock),closure=createSuccessorClosureCommandService(port);
+ return Object.freeze({async run(raw:unknown,verify:()=>Promise<BillingReviewActor>,signal:AbortSignal){
+  const op=parseCompleteBillingLifecycleCommand(raw);
+  return op.kind==='close-successor-cycle'?closure.run(raw,verify,signal):lifecycle.run(raw,verify,signal);
+ }});
+}

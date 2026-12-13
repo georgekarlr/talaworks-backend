@@ -7,8 +7,8 @@ import pg from 'pg';
 import {createBillingFixtureAdapter,BillingFixtureError,type BillingFixtureConnection} from '../src/http/billing-review-fixture-adapter.ts';
 import {createBillingReviewService} from '../src/http/billing-review-service.ts';
 import {createBillingReadService} from '../src/http/billing-review-read-service.ts';
-import {BILLING_COMMAND_PATH,createBillingQuoteCommandService,createBillingInvoiceCommandService,createBillingClosureCommandService,createSuccessorQuoteCommandService,createSuccessorInvoiceCommandService} from '../src/http/billing-review-command-service.ts';
-import {createOriginalLifecycleCommandCandidate,createBillingLifecycleCommandCandidate,createBillingInvoiceLifecycleCommandCandidate} from '../src/workers/billing-command-candidate.ts';
+import {BILLING_COMMAND_PATH,createBillingQuoteCommandService,createBillingInvoiceCommandService,createBillingClosureCommandService,createSuccessorQuoteCommandService,createSuccessorInvoiceCommandService,createSuccessorClosureCommandService} from '../src/http/billing-review-command-service.ts';
+import {createOriginalLifecycleCommandCandidate,createBillingLifecycleCommandCandidate,createBillingInvoiceLifecycleCommandCandidate,createCompleteBillingLifecycleCommandCandidate} from '../src/workers/billing-command-candidate.ts';
 import {createBillingReadCandidate} from '../src/workers/billing-read-candidate.ts';
 import {BILLING_READ_PATH} from '../src/http/billing-review-read-service.ts';
 
@@ -554,12 +554,16 @@ async function successorInvoiceReview(cycle:string,priorQuoteId:string,priorInvo
 }
 async function successorClosureReview(cycle:string,priorQuoteId:string,priorInvoiceId:string,quoteId:string,invoiceId:string,cmd:Parameters<ReturnType<typeof adapter>['successorInvoice']>[2]){
  const a=adapter();
- const close=(x:ReturnType<typeof adapter>,abort=signal())=>x.successorClose(actor,org,account,cycle,quoteId,invoiceId,true,abort);
+ const closeOp=(q=quoteId,i=invoiceId,c=cycle)=>({kind:'close-successor-cycle',confirm:true,cycleId:c,command:{organizationId:org,accountId:account,quoteId:q,invoiceId:i}});
+ const candidate=createCompleteBillingLifecycleCommandCandidate({apiOrigin:'https://api.fixture.test',frontendOrigin:'https://app.fixture.test',candidateReviewed:true,port:a,verify:async()=>actor,limit:async()=>true});
+ const post=(raw:unknown)=>candidate(new Request('https://api.fixture.test'+BILLING_COMMAND_PATH,{method:'POST',headers:{authorization:'Bearer a.b.c',origin:'https://app.fixture.test','content-type':'application/json'},body:JSON.stringify(raw)}));
+ const close=(x:ReturnType<typeof adapter>,abort=signal())=>successorDiscovery?createSuccessorClosureCommandService(x).run(closeOp(),async()=>actor,abort).then(v=>v.payload.status):x.successorClose(actor,org,account,cycle,quoteId,invoiceId,true,abort);
  const load=()=>adapter().successorClosureLoad(actor,org,account,cycle,signal());
  assert.equal(await load(),null);
  await assert.rejects(a.successorClose(actor,org,account,cycle,quoteId,invoiceId,false as true,signal()),failKind('unavailable'));
  assert.equal(await a.successorClose(actor,org,account,cycle,quoteId,priorInvoiceId,true,signal()),'blocked');
  await assert.rejects(a.successorClose(actor,org,account,id(99),quoteId,invoiceId,true,signal()),failKind('denied'));
+ if(successorDiscovery){assert.equal((await post({...closeOp(),confirm:false})).status,400);const wrong=await post(closeOp(quoteId,priorInvoiceId));assert.equal(wrong.status,200);assert.equal((await wrong.json()).payload.status,'blocked');assert.equal((await post(closeOp(quoteId,invoiceId,id(99)))).status,503);}
  const before=await observer.query('SELECT revision::text AS revision FROM tw_billing_staff_fixture.revision WHERE org_id=$1::uuid',[org]);
  const cancel=new AbortController();
  await assert.rejects(close(adapter({afterClose:async()=>{cancel.abort();}}),cancel.signal));
@@ -570,6 +574,7 @@ async function successorClosureReview(cycle:string,priorQuoteId:string,priorInvo
  const closed=await load();
  assert.deepEqual(closed,{status:'closed',organizationId:org,accountId:account,cycleId:cycle,priorQuoteId,priorInvoiceId,quoteId,invoiceId,payable:false});
  assert.equal(await close(a),'already-closed');
+ if(successorDiscovery){await readDiscoveredSuccessor('committed-review-draft','committed-review-draft',true);const ack=await post(closeOp());assert.equal(ack.status,200);const v=await ack.json();assert.equal(v.cycleId,cycle);assert.deepEqual(v.payload,{status:'already-closed',payable:false});}
  const after=await observer.query('SELECT revision::text AS revision FROM tw_billing_staff_fixture.revision WHERE org_id=$1::uuid',[org]);
  assert.equal(BigInt(after.rows[0].revision),BigInt(before.rows[0].revision)+1n);
  assert.equal(await a.successorClose(actor,org,account,cycle,quoteId,priorInvoiceId,true,signal()),'blocked');
@@ -578,6 +583,7 @@ async function successorClosureReview(cycle:string,priorQuoteId:string,priorInvo
  await assert.rejects(a.successorQuote(actor,cycle,q,signal()),failKind('denied'));
  await assert.rejects(a.successorInvoiceReserve(actor,cycle,cmd,signal()),failKind('denied'));
  await assert.rejects(a.successorInvoice(actor,cycle,cmd,signal()),failKind('denied'));
+ if(successorDiscovery){for(const op of [{kind:'reserve-successor-quote',confirm:true,cycleId:cycle,priorQuoteId,priorInvoiceId,command:q},{kind:'execute-successor-quote',confirm:true,cycleId:cycle,command:q},{kind:'reserve-successor-invoice',confirm:true,cycleId:cycle,command:cmd},{kind:'execute-successor-invoice',confirm:true,cycleId:cycle,command:cmd}])assert.equal((await post(op)).status,503);console.log('PASS: terminal successor closure HTTP exact recovery and all later mutation denial');}
  assert.equal((await a.cycleLoad(actor,org,account,signal()))?.invoiceId,priorInvoiceId);
  assert.equal((await a.successorLoad(actor,org,account,cycle,signal())).outcome.draftId,quoteId);
  assert.equal((await a.successorInvoiceLoad(actor,org,account,cycle,signal()))?.outcome.draftId,invoiceId);
