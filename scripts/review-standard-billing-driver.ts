@@ -40,7 +40,7 @@ const signal=()=>new AbortController().signal;
 const failKind=(kind:string)=>(e:unknown)=>e instanceof BillingFixtureError&&e.kind===kind;
 const closings:Promise<void>[]=[],closeErrors:unknown[]=[];
 let opened=0,released=0;
-type Fault={afterCommit?:boolean;afterQuote?:()=>void;afterInvoice?:()=>Promise<void>};
+type Fault={afterCommit?:boolean;afterQuote?:()=>void;afterInvoice?:()=>Promise<void>;afterClose?:()=>Promise<void>};
 function adapter(fault:Fault={}){
  return createBillingFixtureAdapter({async connect(){
   const client=newClient();
@@ -53,6 +53,7 @@ function adapter(fault:Fault={}){
     const r=await client.query(statement,parameters===undefined?undefined:[...parameters]);
     if(statement.includes('fixture_api.quote(')||statement.includes('fixture_api.journal_quote('))fault.afterQuote?.();
     if((statement.includes('fixture_api.invoice(')||statement.includes('fixture_api.journal_invoice('))&&fault.afterInvoice)await fault.afterInvoice();
+    if(statement.includes('fixture_api.close_cycle(')&&fault.afterClose)await fault.afterClose();
     if(statement==='COMMIT'&&fault.afterCommit)throw Error('synthetic lost commit acknowledgment');
     return {rows:r.rows};
    },
@@ -368,6 +369,48 @@ async function journalEnforcementReview(){
 }
 
 // Independent 91-source invoice handoff. The 90-source mode remains closed.
+// Both orderings use real lock waits in the existing isolated 92-source mode.
+// The first closure is deliberately cancelled, so the second can commit without
+// deleting or resetting any immutable history. No new database grants or pins.
+async function closureOverlap(command:Parameters<ReturnType<typeof adapter>['journalInvoice']>[1],quoteId:string,invoiceId:string){
+ const a=adapter();
+ const before=await observer.query('SELECT revision::text AS revision FROM tw_billing_staff_fixture.revision WHERE org_id=$1::uuid',[org]);
+ let resumeInvoice!:()=>void;
+ const holdInvoice=new Promise<void>(resolve=>{resumeInvoice=resolve;});
+ const replay=adapter({afterInvoice:()=>holdInvoice}).journalInvoice(actor,command,signal()).then(value=>({value}),error=>({error}));
+ const cancel=new AbortController();
+ let closure:Promise<{value:unknown}|{error:unknown}>|undefined;
+ try{
+  await waitActivity(app,'fixture_api.journal_invoice(',false);
+  closure=adapter({afterClose:async()=>{cancel.abort();}}).closeCycle(actor,org,account,quoteId,invoiceId,true,cancel.signal).then(value=>({value}),error=>({error}));
+  await waitActivity(app,'fixture_api.close_cycle(',true);
+  resumeInvoice();
+  const executed=await replay;if('error' in executed)throw executed.error;
+  assert.deepEqual(executed.value,{draftId:invoiceId});
+  const result=await closure;assert.ok('error' in result,'Cancelled closure cannot succeed');
+ }finally{resumeInvoice();await replay;if(closure)await closure;}
+ await drain();
+ assert.equal(await a.cycleLoad(actor,org,account,signal()),null);
+ const rolledBack=await observer.query('SELECT revision::text AS revision FROM tw_billing_staff_fixture.revision WHERE org_id=$1::uuid',[org]);
+ assert.equal(rolledBack.rows[0].revision,before.rows[0].revision);
+ console.log('PASS: execution-first closure overlap; observed lock wait, replay preserved, cancelled closure and revision rolled back');
+ let resumeClose!:()=>void;
+ const holdClose=new Promise<void>(resolve=>{resumeClose=resolve;});
+ const closing=adapter({afterClose:()=>holdClose,afterCommit:true}).closeCycle(actor,org,account,quoteId,invoiceId,true,signal()).then(value=>({value}),error=>({error}));
+ let contender:Promise<{value:unknown}|{error:unknown}>|undefined;
+ try{
+  await waitActivity(app,'fixture_api.close_cycle(',false);
+  contender=a.journalInvoice(actor,command,signal()).then(value=>({value}),error=>({error}));
+  await waitActivity(app,'fixture_api.journal_invoice(',true);
+  resumeClose();
+  const lost=await closing;assert.ok('error' in lost&&failKind('unknown-outcome')(lost.error));
+  const result=await contender;assert.ok('error' in result&&failKind('conflict')(result.error),'Stale execution must serialize after closure');
+ }finally{resumeClose();await closing;if(contender)await contender;}
+ await drain();
+ assert.equal(await count('quote_drafts'),1);assert.equal(await count('invoice_drafts'),1);
+ console.log('PASS: closure-first execution overlap; observed lock wait, stale execution conflicted, lost closure acknowledgment recovered by following checks');
+}
+
 async function invoiceJournalReview(){
  const a=adapter();
  const quote=quoteCommand(116) as Parameters<typeof a.journalReserve>[1];
@@ -425,7 +468,7 @@ async function invoiceJournalReview(){
   await assert.rejects(a.closeCycle(actor,org,account,q.draftId,replay.draftId,false as true,signal()),failKind('unavailable'));
   assert.equal(await a.closeCycle(actor,org,account,q.draftId,id(99),true,signal()),'blocked');
   const before=await observer.query('SELECT revision::text AS revision FROM tw_billing_staff_fixture.revision WHERE org_id=$1::uuid',[org]);
-  await assert.rejects(adapter({afterCommit:true}).closeCycle(actor,org,account,q.draftId,replay.draftId,true,signal()),failKind('unknown-outcome'));
+  await closureOverlap(command,q.draftId,replay.draftId);
   const closed=await adapter().cycleLoad(actor,org,account,signal());
   assert.deepEqual(closed,{status:'closed',organizationId:org,accountId:account,quoteId:q.draftId,invoiceId:replay.draftId,payable:false});
   assert.equal(await a.closeCycle(actor,org,account,q.draftId,replay.draftId,true,signal()),'already-closed');

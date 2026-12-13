@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createBillingFixtureAdapter,BillingFixtureError,type BillingFixtureConnection,parseFixtureAccountDiscovery,parseFixtureInvoiceJournal} from '../src/http/billing-review-fixture-adapter.ts';
+import {createBillingFixtureAdapter,BillingFixtureError,type BillingFixtureConnection,parseFixtureAccountDiscovery,parseFixtureInvoiceJournal,parseFixtureClosedCycle} from '../src/http/billing-review-fixture-adapter.ts';
 import {createBillingReviewService} from '../src/http/billing-review-service.ts';
 import {parseBillingReviewCommand} from '../src/http/billing-review-contract.ts';
 const id=(n:number)=>'00000000-0000-4000-8000-'+String(n).padStart(12,'0');
@@ -21,6 +21,7 @@ function fixture(options:{guard?:boolean;value?:unknown;failAt?:string;failure?:
   if(sql.includes('fixture_api.quote('))return {rows:[{value:options.value??quote}]};
   if(sql.includes('fixture_api.invoice(')||sql.includes('fixture_api.journal_invoice('))return {rows:[{value:options.value??{draftId:id(11)}}]};
   if(sql.includes('fixture_api.invoice_reserve('))return {rows:[{value:options.value??{status:'reserved'}}]};
+  if(sql.includes('fixture_api.close_cycle('))return {rows:[{value:options.value??{status:'closed'}}]};
   if(sql.includes('fixture_api.accounts('))return {rows:[{value:options.value??[account]}]};
   return {rows:[]};
  },release(destroy){releases.push(destroy);}};
@@ -104,4 +105,29 @@ test('invoice journal projection requires exact scope, contract and nonpayable h
  assert.equal(parseFixtureInvoiceJournal(null,id(1),id(2)),null);
  for(const value of [{...raw,contractId:'bad'},{...raw,outcome:{...outcome,payable:true}},{...raw,outcome:{...outcome,requestId:id(99)}},{...raw,command}, {...raw,extra:true}])assert.throws(()=>parseFixtureInvoiceJournal(value,id(1),id(2)));
  assert.throws(()=>parseFixtureInvoiceJournal(raw,id(99),id(2)));
+});
+
+test('closure requires explicit confirmation and exact identifiers before connecting',async()=>{
+ const f=fixture();
+ await assert.rejects(f.adapter.closeCycle(actor,id(1),id(2),id(9),id(11),false as true,signal()),isFailure('unavailable'));
+ await assert.rejects(f.adapter.closeCycle(actor,id(1),id(2),'bad',id(11),true,signal()),isFailure('unavailable'));
+ assert.equal(f.connects(),0);assert.deepEqual(f.calls,[]);
+ assert.equal(await f.adapter.closeCycle(actor,id(1),id(2),id(9),id(11),true,signal()),'closed');
+ assert.deepEqual(f.calls.find(x=>x.sql.includes('fixture_api.close_cycle('))?.params,[id(1),id(2),id(9),id(11),true]);
+ assert.equal(f.calls.at(-1)?.sql,'COMMIT');
+});
+test('closure status is validated before commit and conflict is not retried',async()=>{
+ const malformed=fixture({value:{status:'closed',payable:true}});
+ await assert.rejects(malformed.adapter.closeCycle(actor,id(1),id(2),id(9),id(11),true,signal()),isFailure('unavailable'));
+ assert.equal(malformed.calls.at(-1)?.sql,'ROLLBACK');
+ const conflict=fixture({failAt:'fixture_api.close_cycle(',failure:{code:'40001'}});
+ await assert.rejects(conflict.adapter.closeCycle(actor,id(1),id(2),id(9),id(11),true,signal()),isFailure('conflict'));
+ assert.equal(conflict.connects(),1);assert.equal(conflict.calls.at(-1)?.sql,'ROLLBACK');
+});
+test('closed cycle projection preserves only exact nonpayable scoped draft references',()=>{
+ const marker={status:'closed',organizationId:id(1),accountId:id(2),quoteId:id(9),invoiceId:id(11),payable:false};
+ assert.deepEqual(parseFixtureClosedCycle(marker,id(1),id(2)),marker);
+ assert.equal(parseFixtureClosedCycle(null,id(1),id(2)),null);
+ for(const raw of [{...marker,quoteId:'bad'},{...marker,invoiceId:null},{...marker,payable:true},{...marker,canRotate:true}])assert.throws(()=>parseFixtureClosedCycle(raw,id(1),id(2)));
+ assert.throws(()=>parseFixtureClosedCycle(marker,id(99),id(2)));
 });
