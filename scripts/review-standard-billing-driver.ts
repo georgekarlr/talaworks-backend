@@ -7,6 +7,8 @@ import pg from 'pg';
 import {createBillingFixtureAdapter,BillingFixtureError,type BillingFixtureConnection} from '../src/http/billing-review-fixture-adapter.ts';
 import {createBillingReviewService} from '../src/http/billing-review-service.ts';
 import {createBillingReadService} from '../src/http/billing-review-read-service.ts';
+import {BILLING_COMMAND_PATH,createBillingQuoteCommandService} from '../src/http/billing-review-command-service.ts';
+import {createBillingQuoteCommandCandidate} from '../src/workers/billing-command-candidate.ts';
 
 const socket=process.argv[2];
 const successorDiscovery=process.argv[3]==='--successor-discovery';
@@ -604,8 +606,26 @@ async function invoiceJournalReview(){
  const execute=(raw:unknown)=>bound.execute(raw,async()=>actor,signal());
  assert.equal(await a.invoiceLoad(actor,org,account,signal()),null);
  await expectOriginal(null,null,false);
- assert.equal(await a.journalReserve(actor,quote,signal()),'reserved');
- await expectOriginal('not-observed',null,false);
+ const operation=(kind:'reserve-quote'|'execute-quote',command=quote)=>({kind,confirm:true,command});
+ const nativeCommand=(x:ReturnType<typeof adapter>)=>createBillingQuoteCommandService(x);
+ const throughHttp=createBillingQuoteCommandCandidate({apiOrigin:'https://api.fixture.test',frontendOrigin:'https://app.fixture.test',candidateReviewed:true,port:a,verify:async()=>actor,limit:async()=>true});
+ const post=(raw:unknown)=>throughHttp(new Request('https://api.fixture.test'+BILLING_COMMAND_PATH,{method:'POST',headers:{authorization:'Bearer a.b.c',origin:'https://app.fixture.test','content-type':'application/json'},body:JSON.stringify(raw)}));
+ if(successorDiscovery){
+  await assert.rejects(nativeCommand(a).run(operation('execute-quote'),async()=>actor,signal()),failKind('denied'));
+  await assert.rejects(nativeCommand(adapter({afterCommit:true})).run(operation('reserve-quote'),async()=>actor,signal()),failKind('unknown-outcome'));
+  await expectOriginal('not-observed',null,false);
+  const replay=await post(operation('reserve-quote'));assert.equal(replay.status,200);assert.equal((await replay.json()).payload.status,'existing-reservation');
+  await assert.rejects(nativeCommand(a).run(operation('execute-quote',{...quote,requestId:id(999)}),async()=>actor,signal()),failKind('denied'));
+  await assert.rejects(nativeCommand(adapter({afterCommit:true})).run(operation('execute-quote'),async()=>actor,signal()),failKind('unknown-outcome'));
+  await expectOriginal('committed-review-draft',null,false);
+  const exact=await post(operation('execute-quote'));assert.equal(exact.status,200);
+  const recovered=await exact.json();assert.equal(recovered.payload.payable,false);assert.equal(recovered.payload.requestId,quote.requestId);
+  assert.equal(await count('quote_drafts'),1);
+  console.log('PASS: authorized quote command candidate, exact journal reservation, lost acknowledgments recovered without duplicate draft');
+ }else{
+  assert.equal(await a.journalReserve(actor,quote,signal()),'reserved');
+ }
+ if(!successorDiscovery)await expectOriginal('not-observed',null,false);
  const q=await execute(quote);
  await expectOriginal('committed-review-draft',null,false);
  if(cycleClosure){
