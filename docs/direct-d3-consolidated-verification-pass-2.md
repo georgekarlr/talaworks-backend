@@ -38,5 +38,8 @@ flowchart LR
 3. Require explicit settlement postcondition; add static regression tests over final definitions and table counts. Run isolated source checks where possible.
 4. Next: final frontend/backend request/response and payload validation audit; full database authorization, quota/concurrency, Worker runtime and build validation on a disposable environment with pinned dependencies.
 
+## Actual source-check results
+Read 15 late candidate SQL files at commit 4c6686a9c26087a8daf5a78f83f72adb808cb714 through GitHub and executed equivalent static assertions in the available JavaScript environment. All declared table-count checks matched (69 to 81), no expected recheck fields were missing from the effective last page definition, the original-session predicate was present, all three final recovery functions retained the exact detached-publication exception, and the evidence-settlement gate/session/postcondition markers were present. These were source inspections, not PostgreSQL or the committed Node test suite. No runtime pass is claimed.
+
 ## Limits
 No PostgreSQL execution, RLS/ACL enforcement test, live migration, CI, provider access, cleanup, deletion, capacity release or deployment. All activation guards remain disabled. The source table-count sequence is limited to late D3 and assumes the 69-table prerequisite. Real schema compatibility, exact earlier migration order, original-session availability, candidate query performance, full compiler/build and distributed fencing remain open. User manual and UI unchanged because existing intended behavior and disabled availability are unchanged.

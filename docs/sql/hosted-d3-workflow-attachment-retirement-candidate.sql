@@ -431,7 +431,7 @@ BEGIN
  OR tw_identity.workflow_staff_step_allowed(r.org_id,r.group_id,r.version,r.step_id,p_operator) IS DISTINCT FROM true
  OR NOT EXISTS(SELECT 1 FROM tw_identity.memberships m JOIN tw_identity.principals p ON p.id=m.principal_id WHERE m.org_id=r.org_id AND m.principal_id=p_operator AND m.status='active' AND p.state='active')
  OR r.expires_at+interval '120 seconds'>clock_timestamp()
- OR NOT NOT EXISTS(SELECT 1 FROM tw_identity.workflow_attachment_publications_v1 p WHERE p.attempt_id=a.attempt_id AND NOT EXISTS(SELECT 1 FROM tw_identity.workflow_attachment_retirements_v1 x WHERE x.reservation_id=p.reservation_id AND x.attachment_id=p.attachment_id AND x.org_id=p.org_id AND x.kind='draft-detached'))
+ OR EXISTS(SELECT 1 FROM tw_identity.workflow_attachment_publications_v1 p WHERE p.attempt_id=a.attempt_id AND NOT EXISTS(SELECT 1 FROM tw_identity.workflow_attachment_retirements_v1 x WHERE x.reservation_id=p.reservation_id AND x.attachment_id=p.attachment_id AND x.org_id=p.org_id AND x.kind='draft-detached'))
  OR EXISTS(SELECT 1 FROM tw_identity.workflow_attachment_cancellations_v1 WHERE reservation_id=r.id)
  OR NOT EXISTS(SELECT 1 FROM tw_identity.storage_object_identity_v2 i WHERE (i.object_id,i.reservation_kind,i.reservation_id,i.destination_id,i.slot_id)=(r.object_id,'workflow',r.id,r.destination_id,r.field_id))
  OR NOT EXISTS(SELECT 1 FROM tw_identity.database_workflow_transfer_completion_v1 h WHERE h.attempt_id=a.attempt_id AND h.org_id=a.org_id)
