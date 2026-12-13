@@ -35,6 +35,11 @@ function operation(raw:unknown):Operation{
  return fail();
 }
 function equal(a:unknown,b:unknown){return JSON.stringify(a)===JSON.stringify(b);}
+export function parseHostedBillingTransactionRequest(raw:unknown):HostedBillingTransactionRequest{
+ const v=exact(raw,['version','actor','operation']);
+ if(v.version!==HOSTED_BILLING_TRANSACTION_VERSION)return fail();
+ return Object.freeze({version:HOSTED_BILLING_TRANSACTION_VERSION,actor:actor(v.actor),operation:operation(v.operation)});
+}
 export function createHostedBillingTransactionPort(config:Readonly<{executor:HostedBillingTransactionExecutor;transactionReviewed?:boolean;clock?:()=>number}>):Port{
  if(typeof config.executor?.invoke!=='function')return fail();
  const enabled=config.transactionReviewed===true,clock=config.clock??Date.now;
@@ -42,7 +47,7 @@ export function createHostedBillingTransactionPort(config:Readonly<{executor:Hos
   if(!enabled)return fail();
   signal.throwIfAborted();
   const pinned=actor(who),op=operation(raw);
-  const request=Object.freeze({version:HOSTED_BILLING_TRANSACTION_VERSION,actor:pinned,operation:op});
+  const request=parseHostedBillingTransactionRequest({version:HOSTED_BILLING_TRANSACTION_VERSION,actor:pinned,operation:op});
   // No fallback, retry or client-controlled transport selection.
   const reply=await config.executor.invoke(request,signal);
   signal.throwIfAborted();

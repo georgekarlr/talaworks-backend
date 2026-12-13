@@ -325,3 +325,44 @@ test('hosted transaction port never retries uncertain commit and ignores late ca
  await assert.rejects(cancelled.journalReserve(actor,q,c.signal));assert.equal(calls,2);
  await assert.rejects(cancelled.journalReserve(actor,q,c.signal));assert.equal(calls,2);
 });
+
+import {createBillingHostedRpcExecutor,BILLING_HOSTED_RPC} from '../src/http/billing-hosted-rpc-executor.ts';
+function hostedRpcFixture(){
+ const calls:{url:unknown;init?:RequestInit}[]=[];
+ const q={...command,kind:'quote',interval:'annual'} as const;
+ const op={kind:'command',operation:{kind:'reserve-quote',confirm:true,command:q}} as const;
+ const reply={version:HOSTED_BILLING_TRANSACTION_VERSION,actor,operation:op,result:'reserved'};
+ const config={project:'https://fixture.supabase.co',publishableKey:'sb_publishable_fixture',authorization:'Bearer a.b.c',actor,signal:sig(),verify:async(token:string)=>{assert.equal(token,'a.b.c');return actor;},http:async(url:RequestInfo|URL,init?:RequestInit)=>{calls.push({url,init});return Response.json(reply);}};
+ return {config,calls,q,reply};
+}
+test('request-owned hosted RPC uses only fixed endpoint, caller token and canonical operation without actor authority',async()=>{
+ const {config,calls,q,reply}=hostedRpcFixture();
+ const disabled=createHostedBillingTransactionPort({transactionReviewed:true,executor:createBillingHostedRpcExecutor(config)});
+ await assert.rejects(disabled.journalReserve(actor,q,sig()));assert.equal(calls.length,0);
+ const port=createHostedBillingTransactionPort({transactionReviewed:true,executor:createBillingHostedRpcExecutor({...config,rpcReviewed:true})});
+ assert.equal(await port.journalReserve(actor,q,sig()),'reserved');
+ await assert.rejects(port.journalReserve(actor,q,sig()));assert.equal(calls.length,1);
+ const {url,init}=calls[0];
+ assert.equal(url,config.project+'/rest/v1/rpc/'+BILLING_HOSTED_RPC);
+ assert.equal(init?.method,'POST');assert.equal(init?.redirect,'error');assert.equal(init?.credentials,'omit');assert.equal(init?.cache,'no-store');
+ assert.equal(new Headers(init?.headers).get('authorization'),config.authorization);assert.equal(new Headers(init?.headers).get('apikey'),config.publishableKey);
+ assert.deepEqual(JSON.parse(String(init?.body)),{p_version:reply.version,p_operation:reply.operation});
+});
+test('hosted RPC rejects invalid origins, elevated keys and actor substitution before outbound call',async()=>{
+ const {config,calls,q}=hostedRpcFixture();
+ for(const patch of [{project:'http://fixture.supabase.co'},{project:'https://fixture.supabase.co/other'},{publishableKey:'sb_secret_fixture'},{authorization:'Bearer invalid'}])assert.throws(()=>createBillingHostedRpcExecutor({...config,...patch,rpcReviewed:true}));
+ const port=createHostedBillingTransactionPort({transactionReviewed:true,executor:createBillingHostedRpcExecutor({...config,rpcReviewed:true})});
+ await assert.rejects(port.journalReserve({...actor,sessionId:id(99)},q,sig()));assert.equal(calls.length,0);
+ const changed=createHostedBillingTransactionPort({transactionReviewed:true,executor:createBillingHostedRpcExecutor({...config,rpcReviewed:true,verify:async()=>({...actor,sessionId:id(99)})})});
+ await assert.rejects(changed.journalReserve(actor,q,sig()));assert.equal(calls.length,0);
+});
+test('hosted RPC rejects late revocation, redirect, oversized result and uncertain response without repeat',async()=>{
+ const {config,q,reply}=hostedRpcFixture();
+ let verifies=0,calls=0;
+ const changed=createHostedBillingTransactionPort({transactionReviewed:true,executor:createBillingHostedRpcExecutor({...config,rpcReviewed:true,verify:async()=>++verifies===1?actor:{...actor,sessionId:id(99)},http:async()=>{calls++;return Response.json(reply);}})});
+ await assert.rejects(changed.journalReserve(actor,q,sig()));await assert.rejects(changed.journalReserve(actor,q,sig()));assert.equal(calls,1);
+ for(const respond of [()=>new Response(null,{status:307,headers:{location:'https://other.invalid'}}),()=>new Response('x'.repeat(65537),{headers:{'content-type':'application/json'}}),()=>new Response('{}',{headers:{'content-type':'application/json','content-encoding':'gzip'}}),()=>{throw Error('unknown acknowledgment');}]){
+  let sent=0;const port=createHostedBillingTransactionPort({transactionReviewed:true,executor:createBillingHostedRpcExecutor({...config,rpcReviewed:true,http:async()=>{sent++;return respond();}})});
+  await assert.rejects(port.journalReserve(actor,q,sig()));await assert.rejects(port.journalReserve(actor,q,sig()));assert.equal(sent,1);
+ }
+});
