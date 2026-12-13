@@ -421,7 +421,7 @@ async function successorReview(priorQuoteId:string,priorInvoiceId:string){
  assert.equal(await a.successorReserve(actor,cycle,priorQuoteId,id(99),command,true,signal()),'blocked');
  assert.equal(await reserve(a,cycle,{...command,requestId:id(116)}),'blocked');
  await assert.rejects(reserve(adapter({afterCommit:true})),failKind('unknown-outcome'));
- const stored=await a.successorLoad(actor,org,account,cycle);
+ const stored=await a.successorLoad(actor,org,account,cycle,signal());
  assert.deepEqual(stored.command,command);assert.equal(stored.priorQuoteId,priorQuoteId);assert.equal(stored.priorInvoiceId,priorInvoiceId);assert.equal(stored.outcome.status,'not-observed');
  assert.equal(await reserve(a),'existing-reservation');
  assert.equal(await reserve(a,id(121)),'blocked');
@@ -431,9 +431,9 @@ async function successorReview(priorQuoteId:string,priorInvoiceId:string){
  const cancel=new AbortController();
  await assert.rejects(execute(adapter({afterQuote:()=>cancel.abort()}),command,cancel.signal));
  assert.equal(await count('quote_drafts'),1);
- assert.equal((await a.successorLoad(actor,org,account,cycle)).outcome.status,'not-observed');
+ assert.equal((await a.successorLoad(actor,org,account,cycle,signal())).outcome.status,'not-observed');
  await assert.rejects(execute(adapter({afterCommit:true})),failKind('unknown-outcome'));
- const recovered=await adapter().successorLoad(actor,org,account,cycle);
+ const recovered=await adapter().successorLoad(actor,org,account,cycle,signal());
  assert.equal(recovered.outcome.status,'committed-review-draft');assert.equal(recovered.outcome.payable,false);assert.notEqual(recovered.outcome.draftId,priorQuoteId);
  assert.equal((await execute(a)).draftId,recovered.outcome.draftId);
  assert.equal(await count('quote_drafts'),2);assert.equal(await count('quote_scope_evidence'),2);assert.equal(await count('invoice_drafts'),1);
