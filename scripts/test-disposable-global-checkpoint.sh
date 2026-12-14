@@ -284,6 +284,7 @@ receipt="$(signed_lookup "$pd" "$rd")"
 [[ "$receipt" =~ ^[a-f0-9]{64}$ && "$(signed_lookup "$pd" "$(printf '%064d' 0)")" == unknown ]]
 [[ "$(node --experimental-strip-types scripts/disposable-signed-checkpoint-publication.ts recover "$work/signed-input.json" "$stored_proposal" "$stored_record" "$receipt")" == committed-reference ]]
 assert_true "SELECT revision=1 AND record_digest='$rd' FROM tw_signed_fixture.head"
+query "SELECT tw_signed_fixture.read_inventory()" >"$work/inventory-first.json"
 echo 'PASS signed full mixed-lane manifest, independent genesis pin and post-restart signature verification'
 # Phase 37: advance with a second fully reviewed signed revision.
 first_record="$stored_record"; first_pd="$pd"; first_rd="$rd"; first_sid="$sid"
@@ -371,29 +372,33 @@ psql_local -d postgres -c 'CREATE DATABASE tw_pin_fixture' >/dev/null
 # Remaining calls operate on the independent database. No publication tables.
 client() { psql_local -d tw_pin_fixture "$@"; }
 client -f tests/sql/workflow-checkpoint-trust-pin-fixture.sql >/dev/null
-run "BEGIN; INSERT INTO tw_pin_fixture.anchor VALUES(true,'$stream','$issuer','$key','$genesis'); INSERT INTO tw_pin_fixture.history(revision,digest) VALUES(0,'$genesis'); INSERT INTO tw_pin_fixture.head VALUES(true,0,'$genesis'); COMMIT;"
-pin() { query "SELECT a.stream_id,a.issuer_id,a.public_key,h.revision,h.digest FROM tw_pin_fixture.anchor a CROSS JOIN tw_pin_fixture.head h"; }
+inventory_genesis="$(node --experimental-strip-types scripts/disposable-signed-checkpoint-publication.ts inventory-genesis "$stream")"
+[[ "$inventory_genesis" =~ ^[a-f0-9]{64}$ ]]
+run "BEGIN; INSERT INTO tw_pin_fixture.anchor VALUES(true,'$stream','$issuer','$key','$genesis'); INSERT INTO tw_pin_fixture.history(revision,digest,inventory_count,inventory_head) VALUES(0,'$genesis',0,'$inventory_genesis'); INSERT INTO tw_pin_fixture.head VALUES(true,0,'$genesis'); COMMIT;"
+pin() { query "SELECT a.stream_id,a.issuer_id,a.public_key,h.revision,h.digest,i.inventory_count,i.inventory_head FROM tw_pin_fixture.anchor a CROSS JOIN tw_pin_fixture.head h JOIN tw_pin_fixture.history i ON i.revision=h.revision"; }
 review_pin() {
  local proposal="$1" record="$2" evidence="$3" attempt="$4" generation="$5" trusted="$6"
  if [[ "$generation" == 1 ]]; then
-  node --experimental-strip-types scripts/disposable-signed-checkpoint-publication.ts advance-materialized-pin "$trusted" "$attempt" 1 "$clock" "$proposal" "$record" "$evidence" "$material1" "$digest1" - - -
+  node --experimental-strip-types scripts/disposable-signed-checkpoint-publication.ts advance-anchored-pin "$trusted" "$attempt" 1 "$clock" "$proposal" "$record" "$evidence" "$material1" "$digest1" - - - "$work/expected-inventory.json" "$work/inventory-first.json"
  else
-  node --experimental-strip-types scripts/disposable-signed-checkpoint-publication.ts advance-materialized-pin "$trusted" "$attempt" 2 "$clock2" "$proposal" "$record" "$evidence" "$material2" "$digest2" "$material1" "$digest1" "$first_actual"
+  node --experimental-strip-types scripts/disposable-signed-checkpoint-publication.ts advance-anchored-pin "$trusted" "$attempt" 2 "$clock2" "$proposal" "$record" "$evidence" "$material2" "$digest2" "$material1" "$digest1" "$first_actual" "$work/expected-inventory.json" "$work/inventory.json"
  fi
 }
 pin_statement() {
- local er ed nr nd proposal
- IFS='|' read -r er ed nr nd proposal <<<"$1"
- [[ "$er" =~ ^[01]$ && "$nr" =~ ^[12]$ && "$ed" =~ ^[a-f0-9]{64}$ && "$nd" =~ ^[a-f0-9]{64}$ && "$proposal" =~ ^[a-f0-9]{64}$ ]] || return 1
- printf "SELECT tw_pin_fixture.advance(%s,'%s',%s,'%s','%s',%s)" "$er" "$ed" "$nr" "$nd" "$proposal" "$2"
+ local er ed nr nd proposal ec eh nc nh
+ IFS='|' read -r er ed nr nd proposal ec eh nc nh <<<"$1"
+ [[ "$er" =~ ^[01]$ && "$nr" =~ ^[12]$ && "$ed" =~ ^[a-f0-9]{64}$ && "$nd" =~ ^[a-f0-9]{64}$ && "$proposal" =~ ^[a-f0-9]{64}$ && "$ec" =~ ^[0-9]+$ && "$nc" =~ ^[0-9]+$ && "$eh" =~ ^[a-f0-9]{64}$ && "$nh" =~ ^[a-f0-9]{64}$ ]] || return 1
+ printf "SELECT tw_pin_fixture.advance(%s,'%s',%s,'%s','%s',%s,'%s',%s,'%s',%s)" "$er" "$ed" "$nr" "$nd" "$proposal" "$ec" "$eh" "$nc" "$nh" "$2"
 }
 pin0="$(pin)"
-[[ "$pin0" == "$stream|$issuer|$key|0|$genesis" ]]
+[[ "$pin0" == "$stream|$issuer|$key|0|$genesis|0|$inventory_genesis" ]]
 assert_true "SELECT to_regnamespace('tw_signed_fixture') IS NULL"
 # Skipping the independently stored genesis pin is not allowed.
 if review_pin "$winner_pp" "$winner_rr" "$winner_evidence" "$sid2" 2 "$pin0" >"$work/pin-skip.log" 2>&1; then echo 'Skipped pin accepted' >&2; exit 1; fi
 step1="$(review_pin "$stored_proposal" "$stored_record" "$receipt" "$first_sid" 1 "$pin0")"
-[[ "$step1" == "0|$genesis|1|$first_rd|$first_pd" ]]
+[[ "$step1" == "0|$genesis|1|$first_rd|$first_pd|0|$inventory_genesis|2|"* ]]
+inventory_one="${step1##*|}"
+[[ "$inventory_one" =~ ^[a-f0-9]{64}$ ]]
 expect_failure P0001 "$(pin_statement "$step1" true)"
 [[ "$(pin)" == "$pin0" ]]
 assert_true "SELECT count(*)=1 FROM tw_pin_fixture.history"
@@ -401,19 +406,24 @@ client -At -c "BEGIN; $(pin_statement "$step1" false); ROLLBACK;" >/dev/null
 [[ "$(pin)" == "$pin0" ]]
 run "$(pin_statement "$step1" false)"
 pin1="$(pin)"
-[[ "$pin1" == "$stream|$issuer|$key|1|$first_rd" ]]
+[[ "$pin1" == "$stream|$issuer|$key|1|$first_rd|2|$inventory_one" ]]
 expect_failure 40001 "$(pin_statement "$step1" false)"
 if review_pin "$loser_pp" "$loser_rr" "$loser_evidence" "$sid3" 2 "$pin1" >"$work/pin-unknown.log" 2>&1; then echo 'Unknown publication accepted' >&2; exit 1; fi
 step2="$(review_pin "$winner_pp" "$winner_rr" "$winner_evidence" "$sid2" 2 "$pin1")"
-[[ "$step2" == "1|$first_rd|2|$rd2|$pd2" ]]
+[[ "$step2" == "1|$first_rd|2|$rd2|$pd2|2|$inventory_one|5|"* ]]
+inventory_two="${step2##*|}"
+[[ "$inventory_two" =~ ^[a-f0-9]{64}$ ]]
+expect_failure 40001 "SELECT tw_pin_fixture.advance(1,'$first_rd',2,'$rd2','$pd2',2,repeat('0',64),5,'$inventory_two')"
+expect_failure 22023 "SELECT tw_pin_fixture.advance(1,'$first_rd',2,'$rd2','$pd2',2,'$inventory_one',2,'$inventory_two')"
+[[ "$(pin)" == "$pin1" ]]
 # Both contenders use the same verified predecessor; only one CAS commits.
 race pin-advance "$(pin_statement "$step2" false)" "$(pin_statement "$step2" false)" 40001 tw_pin_fixture
 pin2="$(pin)"
-[[ "$pin2" == "$stream|$issuer|$key|2|$rd2" ]]
+[[ "$pin2" == "$stream|$issuer|$key|2|$rd2|5|$inventory_two" ]]
 expect_failure 23514 "UPDATE tw_pin_fixture.head SET revision=1,digest='$first_rd'"
 expect_failure 42501 "UPDATE tw_pin_fixture.anchor SET genesis=repeat('f',64)"
 expect_failure 42501 "DELETE FROM tw_pin_fixture.history WHERE revision=0"
-expect_failure 23514 "INSERT INTO tw_pin_fixture.history(revision,digest,previous_digest,proposal_digest) VALUES(3,repeat('f',64),'$rd2',repeat('e',64))"
+expect_failure 23514 "INSERT INTO tw_pin_fixture.history(revision,digest,previous_digest,proposal_digest,inventory_count,inventory_head) VALUES(3,repeat('f',64),'$rd2',repeat('e',64),7,repeat('a',64))"
 env -i PATH="$PATH" LANG=C pg_ctl -D "$data" -m fast -w -t 10 stop >/dev/null
 env -i PATH="$PATH" LANG=C pg_ctl -D "$data" -l "$work/server.log" -w -t 10 start -o "-c fsync=on -c synchronous_commit=on -c listen_addresses='' -k $socket -p $port" >/dev/null
 [[ "$(pin)" == "$pin2" ]]
@@ -421,5 +431,7 @@ expect_failure 40001 "$(pin_statement "$step2" false)"
 assert_true "SELECT count(*)=3 AND count(*) FILTER(WHERE revision=1 AND digest='$first_rd' AND previous_digest='$genesis' AND proposal_digest='$first_pd')=1 AND count(*) FILTER(WHERE revision=2 AND digest='$rd2' AND previous_digest='$first_rd' AND proposal_digest='$pd2')=1 FROM tw_pin_fixture.history"
 echo 'PASS independent synthetic pin database, exact signed readback, atomic CAS and controlled restart'
 echo 'PASS persisted canonical snapshot bytes, predecessor replay and pin advancement without candidate files'
+assert_true "SELECT count(*)=3 AND count(*) FILTER(WHERE revision=0 AND inventory_count=0 AND inventory_head='$inventory_genesis')=1 AND count(*) FILTER(WHERE revision=1 AND inventory_count=2 AND inventory_head='$inventory_one')=1 AND count(*) FILTER(WHERE revision=2 AND inventory_count=5 AND inventory_head='$inventory_two')=1 FROM tw_pin_fixture.history"
+echo 'PASS atomic inventory and checkpoint pin advancement, stale inventory rejection and restart'
 
 echo 'Synthetic references only; no signature authority, provider I/O or deployment.'

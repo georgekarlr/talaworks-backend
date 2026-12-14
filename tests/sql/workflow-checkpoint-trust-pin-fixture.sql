@@ -21,6 +21,9 @@ CREATE TABLE tw_pin_fixture.history(
  digest text NOT NULL UNIQUE CHECK(digest~'^[a-f0-9]{64}$'),
  previous_digest text,
  proposal_digest text UNIQUE,
+ inventory_count bigint NOT NULL CHECK(inventory_count BETWEEN 0 AND 512),
+ inventory_head text NOT NULL CHECK(inventory_head~'^[a-f0-9]{64}$'),
+ CHECK((revision=0 AND inventory_count=0) OR (revision>0 AND inventory_count>=revision*2)),
  previous_revision bigint GENERATED ALWAYS AS (CASE WHEN revision>0 THEN revision-1 ELSE NULL END) STORED,
  UNIQUE(revision,digest),
  CHECK((revision=0 AND previous_digest IS NULL AND proposal_digest IS NULL)
@@ -48,7 +51,9 @@ BEGIN
   IF NEW.revision<>0 OR NOT EXISTS(SELECT 1 FROM tw_pin_fixture.anchor WHERE singleton AND genesis=NEW.digest)
   THEN RAISE EXCEPTION 'Invalid pin genesis' USING errcode='23514'; END IF;
  ELSIF NEW.singleton IS DISTINCT FROM OLD.singleton OR NEW.revision IS DISTINCT FROM OLD.revision+1
- OR NOT EXISTS(SELECT 1 FROM tw_pin_fixture.history WHERE revision=NEW.revision AND digest=NEW.digest AND previous_digest=OLD.digest)
+ OR NOT EXISTS(SELECT 1 FROM tw_pin_fixture.history WHERE revision=NEW.revision AND digest=NEW.digest AND previous_digest=OLD.digest
+ AND inventory_count>(SELECT inventory_count FROM tw_pin_fixture.history WHERE revision=OLD.revision)
+ AND inventory_head<>(SELECT inventory_head FROM tw_pin_fixture.history WHERE revision=OLD.revision))
  THEN RAISE EXCEPTION 'Invalid pin advance' USING errcode='23514'; END IF;
  RETURN NEW;
 END $validate$;
@@ -57,25 +62,31 @@ CREATE FUNCTION tw_pin_fixture.require_head() RETURNS trigger LANGUAGE plpgsql
  SECURITY INVOKER SET search_path='' AS $required$
 BEGIN
  IF NOT EXISTS(SELECT 1 FROM tw_pin_fixture.head WHERE singleton AND revision>=NEW.revision)
- OR (NEW.revision=0 AND NOT EXISTS(SELECT 1 FROM tw_pin_fixture.anchor WHERE singleton AND genesis=NEW.digest))
+ OR (NEW.revision=0 AND NOT EXISTS(SELECT 1 FROM tw_pin_fixture.anchor WHERE singleton AND genesis=NEW.digest AND NEW.inventory_head=encode(sha256(convert_to(format('["checkpoint-publication-inventory-genesis-v1","%s"]',stream_id),'UTF8')),'hex')))
  THEN RAISE EXCEPTION 'Orphan pin history' USING errcode='23514'; END IF;
  RETURN NULL;
 END $required$;
 CREATE CONSTRAINT TRIGGER complete AFTER INSERT ON tw_pin_fixture.history DEFERRABLE INITIALLY DEFERRED
  FOR EACH ROW EXECUTE FUNCTION tw_pin_fixture.require_head();
 -- Only reference CAS, not a proof that a caller actually performed TypeScript review.
-CREATE FUNCTION tw_pin_fixture.advance(p_revision bigint,p_digest text,p_next_revision bigint,p_next_digest text,p_proposal text,p_fault boolean DEFAULT false)
+CREATE FUNCTION tw_pin_fixture.advance(p_revision bigint,p_digest text,p_next_revision bigint,p_next_digest text,p_proposal text,p_count bigint,p_inventory text,p_next_count bigint,p_next_inventory text,p_fault boolean DEFAULT false)
  RETURNS bigint LANGUAGE plpgsql SECURITY INVOKER SET search_path='' AS $advance$
-DECLARE h tw_pin_fixture.head%rowtype;
+DECLARE h tw_pin_fixture.head%rowtype;old tw_pin_fixture.history%rowtype;
 BEGIN
  SELECT * INTO h FROM tw_pin_fixture.head WHERE singleton FOR UPDATE;
  IF NOT FOUND OR h.revision IS DISTINCT FROM p_revision OR h.digest IS DISTINCT FROM p_digest
  THEN RAISE EXCEPTION 'Stale pin' USING errcode='40001'; END IF;
+ SELECT * INTO STRICT old FROM tw_pin_fixture.history WHERE revision=h.revision;
+ IF old.inventory_count IS DISTINCT FROM p_count OR old.inventory_head IS DISTINCT FROM p_inventory
+ THEN RAISE EXCEPTION 'Stale inventory pin' USING errcode='40001'; END IF;
+ IF p_next_count IS NULL OR p_next_count<old.inventory_count+2 OR p_next_count>512
+ OR p_next_inventory IS NULL OR p_next_inventory!~'^[a-f0-9]{64}$' OR p_next_inventory=old.inventory_head
+ THEN RAISE EXCEPTION 'Invalid inventory advance' USING errcode='22023'; END IF;
  IF p_next_revision IS DISTINCT FROM h.revision+1 OR p_next_revision>128
  OR p_next_digest IS NULL OR p_next_digest!~'^[a-f0-9]{64}$' OR p_next_digest=h.digest
  OR p_proposal IS NULL OR p_proposal!~'^[a-f0-9]{64}$'
  THEN RAISE EXCEPTION 'Invalid next pin' USING errcode='22023'; END IF;
- INSERT INTO tw_pin_fixture.history(revision,digest,previous_digest,proposal_digest) VALUES(p_next_revision,p_next_digest,h.digest,p_proposal);
+ INSERT INTO tw_pin_fixture.history(revision,digest,previous_digest,proposal_digest,inventory_count,inventory_head) VALUES(p_next_revision,p_next_digest,h.digest,p_proposal,p_next_count,p_next_inventory);
  IF p_fault THEN RAISE EXCEPTION 'Synthetic pin fault'; END IF;
  UPDATE tw_pin_fixture.head SET revision=p_next_revision,digest=p_next_digest WHERE singleton AND revision=h.revision AND digest=h.digest;
  IF NOT FOUND THEN RAISE EXCEPTION 'Stale pin' USING errcode='40001'; END IF;

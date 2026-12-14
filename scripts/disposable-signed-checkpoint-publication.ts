@@ -4,6 +4,8 @@ import {readFileSync,writeFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 import {publicationFixture,successorPublicationFixture} from '../tests/fixtures/joined-checkpoint-publication-fixture.ts';
 import {prepareJoinedCheckpointPublicationAttempt,joinedPublicationSnapshotBytes} from '../src/storage/workflow-joined-checkpoint-publication-attempt-review.ts';
+import {reviewAnchoredCheckpointTrustPinAdvance} from '../src/storage/workflow-anchored-checkpoint-review.ts';
+import {derivePublicationInventory} from '../src/storage/workflow-publication-inventory-review.ts';
 import {reviewMaterializedCheckpointTrustPinAdvance} from '../src/storage/workflow-materialized-checkpoint-review.ts';
 import {reviewCheckpointPublicationRecovery} from '../src/storage/workflow-checkpoint-publication-attempt-review.ts';
 import {checkpointRecordDigest,checkpointSigningMessage} from '../src/storage/workflow-checkpoint-lifecycle-review.ts';
@@ -104,19 +106,30 @@ function recordFromHex(value:string){
  assert.equal(checkpointRecordDigest(record),sha(raw));
  return record;
 }
-function advanceMaterializedPin(pinText:string,attemptId:string,generation:string,clock:string,proposalHex:string,recordHex:string,evidence:string,currentHex:string,currentDigest:string,priorHex:string,priorDigest:string,priorRecordHex:string){
+function advanceMaterializedPin(pinText:string,attemptId:string,generation:string,clock:string,proposalHex:string,recordHex:string,evidence:string,currentHex:string,currentDigest:string,priorHex:string,priorDigest:string,priorRecordHex:string,expectedPath?:string,inventoryPath?:string){
  assert.ok(validAttempt(attemptId));assert.match(generation,/^[12]$/);assert.match(clock,/^[0-9]+$/);
  const [streamId,issuerId,publicKeySpkiHex,revision,expectedCheckpointDigest,...extra]=pinText.split('|');
- assert.equal(extra.length,0);assert.match(revision,/^(0|1|2)$/);
+ assert.equal(extra.length,expectedPath?2:0);assert.match(revision,/^(0|1|2)$/);
  assert.equal(Number(generation),Number(revision)+1);
  const current={bytes:decodeHex(currentHex),digest:currentDigest},record=recordFromHex(recordHex);
  const hasPrior=generation==='2';
  if(!hasPrior)assert.deepEqual([priorHex,priorDigest,priorRecordHex],['-','-','-']);
  const prior=hasPrior?{bytes:decodeHex(priorHex),digest:priorDigest}:null;
  const history=hasPrior?[recordFromHex(priorRecordHex),record]:[record];
- const p=reviewMaterializedCheckpointTrustPinAdvance({streamId,issuerId,publicKeySpkiHex,expectedRevision:Number(revision),expectedCheckpointDigest},
-  history,Number(clock),{attemptId,snapshotGeneration:Number(generation)},current,prior,
-  {proposal:decodeHex(proposalHex),canonicalRecord:decodeHex(recordHex),evidenceDigest:evidence});
+ const checkpoint={streamId,issuerId,publicKeySpkiHex,expectedRevision:Number(revision),expectedCheckpointDigest};
+ const attempt={attemptId,snapshotGeneration:Number(generation)},receipt={proposal:decodeHex(proposalHex),canonicalRecord:decodeHex(recordHex),evidenceDigest:evidence};
+ if(expectedPath&&inventoryPath){
+  assert.match(extra[0],/^[0-9]+$/);
+  const plan=JSON.parse(readFileSync(expectedPath,'utf8'));
+  const expected=derivePublicationInventory(streamId,generation==='1'?plan.slice(0,2):plan);
+  const p=reviewAnchoredCheckpointTrustPinAdvance({checkpoint,inventory:{count:Number(extra[0]),headDigest:extra[1]}},
+   {count:expected.count,headDigest:expected.headDigest},JSON.parse(readFileSync(inventoryPath,'utf8')),
+   history,Number(clock),attempt,current,prior,receipt);
+  const a=p.expectedPin,b=p.nextPin;
+  console.log([a.checkpoint.expectedRevision,a.checkpoint.expectedCheckpointDigest,b.checkpoint.expectedRevision,b.checkpoint.expectedCheckpointDigest,p.proposalDigest,a.inventory.count,a.inventory.headDigest,b.inventory.count,b.inventory.headDigest].join('|'));
+  return;
+ }
+ const p=reviewMaterializedCheckpointTrustPinAdvance(checkpoint,history,Number(clock),attempt,current,prior,receipt);
  assert.equal(p.execution,'disabled');
  console.log([p.expectedPin.expectedRevision,p.expectedPin.expectedCheckpointDigest,p.nextPin.expectedRevision,p.nextPin.expectedCheckpointDigest,p.proposalDigest].join('|'));
 }
@@ -128,6 +141,8 @@ function main(args:readonly string[]){
  else if(args[0]==='advance-pin'&&args.length===8)advancePin(args[1],args[2],args[3],args[4],args[5],args[6],args[7]);
  else if(args[0]==='materialize'&&args.length===2)materialize(args[1]);
  else if(args[0]==='advance-materialized-pin'&&args.length===13)advanceMaterializedPin(args[1],args[2],args[3],args[4],args[5],args[6],args[7],args[8],args[9],args[10],args[11],args[12]);
+ else if(args[0]==='advance-anchored-pin'&&args.length===15)advanceMaterializedPin(args[1],args[2],args[3],args[4],args[5],args[6],args[7],args[8],args[9],args[10],args[11],args[12],args[13],args[14]);
+ else if(args[0]==='inventory-genesis'&&args.length===2)console.log(derivePublicationInventory(args[1],[]).headDigest);
  else throw Error('INVALID_SIGNED_FIXTURE_ARGUMENTS');
 }
 main(process.argv.slice(2));
