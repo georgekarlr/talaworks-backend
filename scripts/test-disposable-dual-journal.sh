@@ -84,7 +84,11 @@ race same-namespace-head "$(pair a 0 1 "$obj1" "$org1" c 0 admit "$op1" 1)" "$(p
 assert_true "SELECT (SELECT count(*) FROM tw_dual_fixture.commits)=1 AND (SELECT count(*) FROM tw_dual_fixture.namespace_events)=1 AND (SELECT count(*) FROM tw_dual_fixture.object_events)=1 AND NOT EXISTS(SELECT 1 FROM tw_dual_fixture.operations WHERE operation_id='$op2')"
 # Missing either projection must fail at the deferred constraint check on commit.
 for fault in missing-namespace missing-object; do
-  expect_failure 23503 "BEGIN; $(pair a 1 1 "$obj2" "$org2" d 0 admit "$op2" 3 "$fault"); COMMIT;"
+  # Feed separate commands so the append result is observed before COMMIT.
+  if printf 'BEGIN;\n%s;\nCOMMIT;\n' "$(pair a 1 1 "$obj2" "$org2" d 0 admit "$op2" 3 "$fault")" | client -At >"$work/failure.log" 2>&1; then
+    echo 'Incomplete pair unexpectedly committed' >&2; exit 1
+  fi
+  grep -Eq 'ERROR:[[:space:]]+23503:' "$work/failure.log"
   grep -Fx "$(cid 3)" "$work/failure.log" >/dev/null
   if [[ "$fault" == missing-namespace ]]; then constraint=namespace_event_required; else constraint=object_event_required; fi
   grep -F "constraint \"$constraint\"" "$work/failure.log" >/dev/null
