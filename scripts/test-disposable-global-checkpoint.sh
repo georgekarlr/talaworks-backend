@@ -5,6 +5,9 @@ cd "$(dirname "$0")/.."
 [[ $# == 0 ]] || { echo 'This runner accepts no connection arguments.' >&2; exit 64; }
 source scripts/disposable-postgres-prerequisites.sh
 check_disposable_postgres_prerequisites
+# The canonical vector/recovery helper uses built-in Node type stripping only.
+command -v node >/dev/null || { echo 'Missing supported Node runtime' >&2; exit 2; }
+node -e 'const [a,b,c]=process.versions.node.split(".").map(Number);if(a<22||(a===22&&b<18))process.exit(2)' || { echo 'Node >=22.18.0 required for canonical vector rehearsal' >&2; exit 2; }
 for cmd in timeout mkfifo mktemp; do command -v "$cmd" >/dev/null || { echo "Missing $cmd" >&2; exit 2; }; done
 umask 077
 work="$(mktemp -d /tmp/tw-checkpoint.XXXXXXXX)"
@@ -144,11 +147,20 @@ echo 'PASS synthetic allocation, checkpoint CAS, atomic rotation and controlled 
 client -f tests/sql/workflow-checkpoint-publication-transaction-fixture.sql >/dev/null
 # Build fixed synthetic record/proposal bytes in Phase 28 field order.
 # SQL only supplies exact strings; signatures are placeholders.
-publication_vector() {
+sql_publication_vector() {
  local attempt="$1" rev="$2" predecessor="$3" tag="$4" snap="$5" g n digest
  IFS='|' read -r g n digest <<<"$snap"
  [[ "$g" =~ ^[0-9]+$ && "$n" =~ ^[0-9]+$ && "$digest" =~ ^[a-f0-9]{64}$ && "$predecessor" =~ ^[a-f0-9]{64}$ ]]
  query "WITH m AS (SELECT format('[\"checkpoint-signing-v1\",{\"streamId\":\"$(uid 900)\",\"issuerId\":\"$(uid 901)\",\"revision\":%s,\"previousDigest\":\"%s\",\"registryCount\":%s,\"registryHead\":\"%s\",\"namespaces\":[],\"issuedAt\":100000,\"expiresAt\":120000}]',$rev,'$predecessor',$n,'$digest') AS msg), r AS (SELECT '[\"checkpoint-record-v1\",'||to_json(msg)::text||',\"'||repeat('$tag',128)||'\"]' AS bytes FROM m), d AS (SELECT bytes,encode(sha256(convert_to(bytes,'UTF8')),'hex') AS digest FROM r), p AS (SELECT bytes,digest,format('[\"checkpoint-publication-attempt-v1\",{\"attemptId\":\"$(uid "$attempt")\",\"streamId\":\"$(uid 900)\",\"issuerId\":\"$(uid 901)\",\"expectedRevision\":%s,\"expectedCheckpointDigest\":\"%s\",\"candidateRevision\":%s,\"candidateDigest\":\"%s\",\"registryCount\":%s,\"registryHead\":\"%s\",\"snapshotGeneration\":%s,\"snapshotDigest\":\"%s\",\"issuedAt\":100000,\"expiresAt\":120000}]',$((rev-1)),'$predecessor',$rev,digest,$n,'$digest',$g,'$digest') AS proposal FROM d) SELECT encode(convert_to(proposal,'UTF8'),'hex'),encode(convert_to(bytes,'UTF8'),'hex'),encode(sha256(convert_to(proposal,'UTF8')),'hex'),digest FROM p"
+}
+# Compare independently generated SQL and actual TypeScript contract bytes.
+# The bytes submitted below come from TypeScript, not SQL reserialization.
+publication_vector() {
+ local sql_vector ts_vector
+ sql_vector="$(sql_publication_vector "$@")"
+ ts_vector="$(node --experimental-strip-types scripts/disposable-checkpoint-publication-vector.ts vector "$@")"
+ [[ "$sql_vector" == "$ts_vector" ]] || { echo 'Canonical TypeScript/SQL vector mismatch' >&2; return 1; }
+ printf '%s\n' "$ts_vector"
 }
 submission() {
  local attempt="$1" rev="$2" predecessor="$3" snap="$4" vector="$5" g n digest p r pd rd
@@ -211,4 +223,31 @@ env -i PATH="$PATH" LANG=C pg_ctl -D "$data" -l "$work/server.log" -w -t 10 star
 [[ "$(recover_attempt 101 "$pd1" "$rd1")" == "$(evidence "$pd1" "$rd1")" && "$(recover_attempt 106 "$pd6" "$rd6")" == "$(evidence "$pd6" "$rd6")" && "$(recover_attempt 103 "$pd3" "$rd3")" == unknown && "$(recover_attempt 105 "$pd5" "$rd5")" == unknown ]]
 assert_true "SELECT (SELECT count(*) FROM tw_checkpoint_fixture.publication_attempts)=6 AND (SELECT count(*) FROM tw_checkpoint_fixture.checkpoints)=5 AND (SELECT revision FROM tw_checkpoint_fixture.high_water)=4 AND (SELECT encode(canonical_record,'hex') FROM tw_checkpoint_fixture.publication_attempts WHERE attempt_id='$(uid 101)')='$r1'"
 echo 'PASS synthetic canonical publication bytes, attempt CAS, historical recovery and controlled restart'
+# Read exact persisted proposal/record bytes, not JSON reconstructions.
+assert_persisted_vector() {
+ local attempt="$1" expected="$2" actual
+ actual="$(query "SELECT encode(proposal_bytes,'hex'),encode(canonical_record,'hex'),proposal_digest,record_digest FROM tw_checkpoint_fixture.publication_attempts WHERE attempt_id='$(uid "$attempt")'")"
+ [[ "$actual" == "$expected" ]] || { echo 'Persisted TypeScript vector mismatch' >&2; return 1; }
+}
+assert_ts_recovery() {
+ local attempt="$1" rev="$2" predecessor="$3" tag="$4" snap="$5" pd="$6" rd="$7" expected="$8" lookup_result reviewed
+ lookup_result="$(recover_attempt "$attempt" "$pd" "$rd")"
+ reviewed="$(node --experimental-strip-types scripts/disposable-checkpoint-publication-vector.ts recover "$attempt" "$rev" "$predecessor" "$tag" "$snap" "$lookup_result")"
+ [[ "$reviewed" == "$expected" ]] || { echo 'TypeScript recovery reference mismatch' >&2; return 1; }
+}
+assert_persisted_vector 101 "$v1"
+assert_persisted_vector 102 "$v2"
+assert_persisted_vector 103 "$v3"
+assert_persisted_vector 104 "$v4"
+assert_persisted_vector 105 "$v5"
+assert_persisted_vector 106 "$v6"
+assert_ts_recovery 101 3 "$prev" a "$current" "$pd1" "$rd1" committed-reference
+assert_ts_recovery 102 3 "$prev" b "$current" "$pd2" "$rd2" unknown
+assert_ts_recovery 103 3 "$prev" c "$current" "$pd3" "$rd3" unknown
+assert_ts_recovery 104 4 "$rd1" d "$current" "$pd4" "$rd4" unknown
+assert_ts_recovery 105 4 "$rd1" e "$current2" "$pd5" "$rd5" unknown
+assert_ts_recovery 106 4 "$rd1" f "$current2" "$pd6" "$rd6" committed-reference
+# A structurally valid but wrong digest cannot establish a committed reference.
+[[ "$(node --experimental-strip-types scripts/disposable-checkpoint-publication-vector.ts recover 101 3 "$prev" a "$current" "$(printf '%064d' 0)")" == unknown ]]
+echo 'PASS TypeScript canonical bytes, persisted vectors and post-restart recovery replay'
 echo 'Synthetic references only; no signature authority, provider I/O or deployment.'
