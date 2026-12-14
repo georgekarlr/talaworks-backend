@@ -46,3 +46,6 @@ Run supported Node project tests separately with locked dependencies and isolati
 
 ## UI / manual / release
 Existing UI and user manual unchanged. No application route, capability guard, live migration, deployment or credential change. Release NO-GO.
+
+## Final exact-source verification
+Seven source checks passed: paired-only reverse FK, barrier collision regression, monotonic high-water predecessor, deferred publication, checkpoint negative regressions, fixed-list aggregate runner and unchanged gates. Eighteen locally rerun module/test blobs matched candidate tree. Aggregate runner and modified checkpoint runner Bash syntax passed against exact blobs 2760e4749a2e2db4fd9ea62ac3c0ca00d833daac and 145395c823fd0186074382a6571fcf3f690ecfbc; prerequisite blob db027381aecf769e3a1032d0b6ae338984d3a3fc. Modified admission runner and both SQL files source-reviewed only; no PostgreSQL execution. Existing manual CI workflow blobs unchanged. All eleven backend flags remain false. No full project, database or joined integration result is claimed.
