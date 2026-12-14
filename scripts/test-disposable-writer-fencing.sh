@@ -25,7 +25,7 @@ env -i PATH="$PATH" LANG=C initdb -D "$data" -U fixture --auth-local=trust --aut
 started=1
 env -i PATH="$PATH" LANG=C pg_ctl -D "$data" -l "$work/server.log" -w -t 10 start -o "-F -c listen_addresses='' -k $socket -p $port" >/dev/null
 psql_local() {
-  env -i PATH="$PATH" LANG=C timeout 30s psql -X -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -h "$socket" -p "$port" -U fixture "$@"
+  env -i PATH="$PATH" LANG=C timeout --kill-after=5s 30s psql -X -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -h "$socket" -p "$port" -U fixture "$@"
 }
 psql_local -d postgres -c 'CREATE DATABASE tw_fencing_fixture' >/dev/null
 client() { psql_local -d tw_fencing_fixture "$@"; }
@@ -49,6 +49,7 @@ op2=30000000-0000-4000-8000-000000000002
 op3=30000000-0000-4000-8000-000000000003
 op4=30000000-0000-4000-8000-000000000004
 fence=40000000-0000-4000-8000-000000000001
+fence2=40000000-0000-4000-8000-000000000002
 append() {
   printf "SELECT tw_fencing_fixture.append_event('%s','%s',repeat('%s',64),%s,%s,'%s','%s',%s)" "$1" "$2" "$3" "$4" "$5" "$6" "$7" "$8"
 }
@@ -95,10 +96,11 @@ assert_true "SELECT NOT EXISTS(SELECT 1 FROM tw_fencing_fixture.scopes WHERE obj
 client -At -c "BEGIN; $(append "$obj3" "$org2" c 0 1 admit "$op3" "$digest"); ROLLBACK;" >/dev/null
 assert_true "SELECT NOT EXISTS(SELECT 1 FROM tw_fencing_fixture.scopes WHERE object_id='$obj3') AND NOT EXISTS(SELECT 1 FROM tw_fencing_fixture.operations WHERE operation_id='$op3') AND (SELECT units FROM tw_fencing_fixture.meter WHERE org_id='$org2')=0"
 query "$(append "$obj5" "$org2" d 0 1 admit "$op4" "$digest")" >/dev/null
-query "$(append "$obj5" "$org2" d 1 1 dispatch "$op4" "$digest")" >/dev/null
-query "$(append "$obj5" "$org2" d 2 1 uncertain "$op4" "$digest")" >/dev/null
-expect_failure 42501 "$(append "$obj5" "$org2" d 3 1 dispatch "$op4" "$digest")"
-expect_failure 22023 "$(append "$obj5" "$org2" d 3 1 confirm-fenced "$op4" "$digest")"
-assert_true "SELECT (SELECT count(*) FROM tw_fencing_fixture.events WHERE object_id='$obj5')=3 AND (SELECT units FROM tw_fencing_fixture.meter WHERE org_id='$org2')=5 AND (SELECT units FROM tw_fencing_fixture.meter WHERE org_id='$org1')=8"
+race dispatch-vs-fence "$(append "$obj5" "$org2" d 1 1 dispatch "$op4" "$digest")" "$(append "$obj5" "$org2" d 1 1 begin-fence "$fence2" NULL)"
+query "$(append "$obj5" "$org2" d 2 1 begin-fence "$fence2" NULL)" >/dev/null
+query "$(append "$obj5" "$org2" d 3 2 uncertain "$op4" "$digest")" >/dev/null
+expect_failure 42501 "$(append "$obj5" "$org2" d 4 2 dispatch "$op4" "$digest")"
+expect_failure 22023 "$(append "$obj5" "$org2" d 4 2 confirm-fenced "$op4" "$digest")"
+assert_true "SELECT (SELECT count(*) FROM tw_fencing_fixture.events WHERE object_id='$obj5')=4 AND EXISTS(SELECT 1 FROM tw_fencing_fixture.events WHERE operation_id='$op4' AND kind='uncertain' AND epoch=2) AND (SELECT units FROM tw_fencing_fixture.meter WHERE org_id='$org2')=7 AND (SELECT units FROM tw_fencing_fixture.meter WHERE org_id='$org1')=8"
 echo 'PASS synthetic uniqueness, cross-tenant rejection, rollback, uncertainty and meter invariants'
 echo 'Synthetic journal rehearsal only; no real authority or deployment approval.'
