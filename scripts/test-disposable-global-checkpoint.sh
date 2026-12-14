@@ -103,12 +103,18 @@ race rotation-vs-old-dispatch "$(rotate 1 30 20 22 1 none)" "$(dispatch 1 40 20 
 [[ "$(lookup_rotation 30 1 20 22)" == committed-reference && "$(lookup_rotation 30 1 20 23)" == unknown ]]
 # Dispatch reference before retirement is retained. Neither is a real send.
 race dispatch-vs-rotation "$(dispatch 1 41 22 3)" "$(rotate 1 31 22 23 3 none)" success
+race competing-rotations "$(rotate 1 33 23 25 5 none)" "$(rotate 1 34 23 26 5 none)" 40001
+[[ "$(lookup_rotation 33 1 23 25)" == committed-reference && "$(lookup_rotation 34 1 23 26)" == unknown ]]
 race barrier-vs-rotation "$(barrier 2 50 1)" "$(rotate 2 32 21 24 1 none)" 40001
 expect_failure 42501 "$(rotate 2 32 21 24 2 none)"
 expect_failure 42501 "$(dispatch 2 42 21 2)"
-expect_failure 42501 "$(dispatch 1 42 22 5)"
+expect_failure 42501 "$(dispatch 1 42 22 7)"
 expect_failure 40001 "$(publish 1 a b "$initial" none)"
 current="$(snapshot)"
+race allocation-vs-publication "$(reserve 15 1 object 1)" "$(publish 1 a b "$current" none)" 40001
+current="$(snapshot)"
+expect_failure 40001 "$(publish 1 f b "$current" none)"
+expect_failure 40001 "$(publish 1 a b "${current%|*}|$(printf '%064d' 0)" none)"
 expect_failure P0001 "$(publish 1 a b "$current" after-record)"
 [[ "$(lookup 2 b)" == unknown ]]
 assert_true "SELECT revision=1 AND record_digest=repeat('a',64) FROM tw_checkpoint_fixture.high_water"
@@ -125,6 +131,6 @@ env -i PATH="$PATH" LANG=C pg_ctl -D "$data" -l "$work/server.log" -w -t 10 star
 [[ "$(snapshot)" == "$current" && "$(lookup 2 b)" == committed-reference && "$(lookup 1 a)" == committed-reference && "$(lookup_rotation 31 1 22 23)" == committed-reference ]]
 expect_failure 40001 "$(publish 1 a c "$current" none)"
 expect_failure 23505 "$(reserve 10 2 object f)"
-assert_true "SELECT (SELECT count(*) FROM tw_checkpoint_fixture.claims)=13 AND (SELECT generation FROM tw_checkpoint_fixture.budget WHERE singleton)=13 AND (SELECT count(*) FROM tw_checkpoint_fixture.root_events)=7 AND (SELECT count(*) FROM tw_checkpoint_fixture.rotations)=2 AND (SELECT count(*) FROM tw_checkpoint_fixture.claims WHERE kind='dispatch')=1 AND (SELECT count(*) FROM tw_checkpoint_fixture.checkpoints)=3 AND (SELECT revision FROM tw_checkpoint_fixture.high_water WHERE singleton)=2"
+assert_true "SELECT (SELECT count(*) FROM tw_checkpoint_fixture.claims)=16 AND (SELECT generation FROM tw_checkpoint_fixture.budget WHERE singleton)=16 AND (SELECT count(*) FROM tw_checkpoint_fixture.root_events)=9 AND (SELECT count(*) FROM tw_checkpoint_fixture.rotations)=3 AND (SELECT count(*) FROM tw_checkpoint_fixture.claims WHERE kind='dispatch')=1 AND (SELECT count(*) FROM tw_checkpoint_fixture.checkpoints)=3 AND (SELECT revision FROM tw_checkpoint_fixture.high_water WHERE singleton)=2"
 echo 'PASS synthetic allocation, checkpoint CAS, atomic rotation and controlled restart'
 echo 'Synthetic references only; no signature authority, provider I/O or deployment.'
