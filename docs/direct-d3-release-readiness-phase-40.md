@@ -31,3 +31,6 @@ No customer-facing UI, visible filenames, or user-manual changes; adopt existing
 
 ## Verification and limits
 Phase 39 verified: 556/556 per supported Node version; 6/6 persistence suites (run 49385402202). Phase 40 CI must pass before claiming verification. The expected inventory commitment here is an independent test vector, not a durable authenticated external pin. A database owner can bypass fixture protections; completeness against a malicious publication source needs independently retained authenticated inventory commitments and operational custody. The inventory review does not itself verify signatures, acquire evidence, advance operational trust, or grant retries. Existing Phase 39 review remains separate. Next: independently anchor inventory progression and compose with trust-pin advancement before operational boundaries.
+
+### CI correction
+Run 49386118815: 561/561 on each Node version; five of six PostgreSQL suites passed. The signed fixture failed parsing because two regex constraints were corrupted by replacement-string interpolation during authoring. Restore literal regex terminators and remove duplicated transaction tail. Re-run all checks; do not mark Phase 40 verified until successful.

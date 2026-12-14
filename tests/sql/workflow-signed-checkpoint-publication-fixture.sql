@@ -161,16 +161,8 @@ $lookup$;
 ALTER TABLE tw_signed_fixture.attempts ADD UNIQUE(attempt_id,revision,proposal_digest,record_digest);
 CREATE TABLE tw_signed_fixture.inventory(
  ordinal bigint PRIMARY KEY CHECK(ordinal BETWEEN 1 AND 512),
- previous_digest text NOT NULL CHECK(previous_digest~'^[a-f0-9]{64}
-REVOKE ALL ON ALL TABLES IN SCHEMA tw_signed_fixture FROM PUBLIC;
-REVOKE ALL ON ALL FUNCTIONS IN SCHEMA tw_signed_fixture FROM PUBLIC;
-COMMIT;
-),
- event_digest text NOT NULL UNIQUE CHECK(event_digest~'^[a-f0-9]{64}
-REVOKE ALL ON ALL TABLES IN SCHEMA tw_signed_fixture FROM PUBLIC;
-REVOKE ALL ON ALL FUNCTIONS IN SCHEMA tw_signed_fixture FROM PUBLIC;
-COMMIT;
-),
+ previous_digest text NOT NULL CHECK(previous_digest~'^[a-f0-9]{64}$'),
+ event_digest text NOT NULL UNIQUE CHECK(event_digest~'^[a-f0-9]{64}$'),
  kind text NOT NULL CHECK(kind IN ('submitted','committed')),
  attempt_id uuid NOT NULL,proposal_digest text NOT NULL,record_digest text NOT NULL,revision bigint NOT NULL,
  UNIQUE(kind,attempt_id),
