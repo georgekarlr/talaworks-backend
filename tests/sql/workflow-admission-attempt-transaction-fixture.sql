@@ -55,6 +55,33 @@ ALTER TABLE tw_dual_fixture.commits ADD CONSTRAINT exact_attempt_required
  DEFERRABLE INITIALLY DEFERRED;
 ALTER TABLE tw_dual_fixture.commits ADD CONSTRAINT committed_terminal_required
  FOREIGN KEY(required_attempt_id) REFERENCES tw_dual_fixture.terminals(committed_id) DEFERRABLE INITIALLY DEFERRED;
+-- The reverse paired-only FK prevents a barrier from satisfying a
+-- committed terminal, but a barrier must not consume an unresolved attempt
+-- UUID either. Serialize both insertion directions on the existing budget.
+-- Fixture owner can still bypass triggers; this is not a global allocator.
+CREATE FUNCTION tw_dual_fixture.exclude_barrier_attempt_alias() RETURNS trigger
+ LANGUAGE plpgsql SECURITY INVOKER SET search_path='' AS $alias$
+BEGIN
+ IF TG_TABLE_NAME='attempts' THEN
+  PERFORM 1 FROM tw_dual_fixture.budget WHERE singleton FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'Fixture budget missing'; END IF;
+  IF EXISTS(SELECT 1 FROM tw_dual_fixture.commits
+    WHERE commit_id=NEW.attempt_id AND kind='begin-barrier') THEN
+   RAISE EXCEPTION 'Synthetic barrier and attempt identity collision' USING errcode='23505';
+  END IF;
+ ELSIF NEW.kind='begin-barrier' THEN
+  PERFORM 1 FROM tw_dual_fixture.budget WHERE singleton FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'Fixture budget missing'; END IF;
+  IF EXISTS(SELECT 1 FROM tw_dual_fixture.attempts WHERE attempt_id=NEW.commit_id) THEN
+   RAISE EXCEPTION 'Synthetic barrier and attempt identity collision' USING errcode='23505';
+  END IF;
+ END IF;
+ RETURN NEW;
+END $alias$;
+CREATE TRIGGER exclude_barrier_alias BEFORE INSERT ON tw_dual_fixture.attempts
+ FOR EACH ROW EXECUTE FUNCTION tw_dual_fixture.exclude_barrier_attempt_alias();
+CREATE TRIGGER exclude_attempt_alias BEFORE INSERT ON tw_dual_fixture.commits
+ FOR EACH ROW EXECUTE FUNCTION tw_dual_fixture.exclude_barrier_attempt_alias();
 CREATE TRIGGER immutable BEFORE UPDATE OR DELETE ON tw_dual_fixture.attempts FOR EACH ROW EXECUTE FUNCTION tw_dual_fixture.deny_history();
 CREATE TRIGGER no_truncate BEFORE TRUNCATE ON tw_dual_fixture.attempts FOR EACH STATEMENT EXECUTE FUNCTION tw_dual_fixture.deny_history();
 CREATE TRIGGER immutable BEFORE UPDATE OR DELETE ON tw_dual_fixture.terminals FOR EACH ROW EXECUTE FUNCTION tw_dual_fixture.deny_history();
