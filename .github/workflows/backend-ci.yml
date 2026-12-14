@@ -3,6 +3,12 @@ name: Backend CI
 on:
   # Manual final-product verification; no intermediate branch-triggered CI.
   workflow_dispatch:
+    inputs:
+      d3_persistence:
+        description: 'Also run all six disposable D3 PostgreSQL 16 rehearsals'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -48,4 +54,33 @@ jobs:
           sudo --non-interactive unshare --net -- bash -euc '
             ip link set lo up
             exec runuser -u "$1" -- env -i PATH="$2" HOME="$3" CI=true npm test
+          ' _ "$(id -un)" "$PATH" "$HOME"
+
+  d3-persistence:
+    name: D3 disposable PostgreSQL 16 rehearsals
+    if: ${{ inputs.d3_persistence }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify checkout and local PostgreSQL tools
+        shell: bash
+        run: |
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          [[ -z "$(git status --porcelain --untracked-files=normal)" ]]
+          export PATH="/usr/lib/postgresql/16/bin:$PATH"
+          source scripts/disposable-postgres-prerequisites.sh
+          check_disposable_postgres_prerequisites
+      - name: Run six isolated persistence rehearsals
+        shell: bash
+        run: |
+          # No service container, connection string, app secrets or live DB.
+          # The existing runners create and remove their own private clusters.
+          export PATH="/usr/lib/postgresql/16/bin:$PATH"
+          sudo --non-interactive unshare --net -- bash -euc '
+            ip link set lo up
+            exec runuser -u "$1" -- env -i PATH="$2" HOME="$3" LANG=C CI=true bash scripts/test-disposable-d3-persistence.sh
           ' _ "$(id -un)" "$PATH" "$HOME"
