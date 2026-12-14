@@ -5,7 +5,6 @@ import {createHash} from 'node:crypto';
 import {publicationFixture,successorPublicationFixture} from '../tests/fixtures/joined-checkpoint-publication-fixture.ts';
 import {prepareJoinedCheckpointPublicationAttempt,joinedPublicationSnapshotBytes} from '../src/storage/workflow-joined-checkpoint-publication-attempt-review.ts';
 import {reviewAuthenticatedCheckpointTrustPinAdvance} from '../src/storage/workflow-checkpoint-witness-review.ts';
-import {syntheticCheckpointWitness} from '../tests/fixtures/checkpoint-witness-fixture.ts';
 import {reviewAnchoredCheckpointTrustPinAdvance} from '../src/storage/workflow-anchored-checkpoint-review.ts';
 import {derivePublicationInventory} from '../src/storage/workflow-publication-inventory-review.ts';
 import {reviewMaterializedCheckpointTrustPinAdvance} from '../src/storage/workflow-materialized-checkpoint-review.ts';
@@ -31,7 +30,6 @@ function prepare(path:string){
  const f=publicationFixture(),next=successorPublicationFixture(f);
  writeFileSync(path,JSON.stringify(f.input),{mode:0o600,flag:'wx'});
  writeFileSync(path+'.next',JSON.stringify(next),{mode:0o600,flag:'wx'});
- writeFileSync(path+'.witness',JSON.stringify(syntheticCheckpointWitness(f.input,next)),{mode:0o600,flag:'wx'});
  emit(f.input,firstAttemptId,1);
 }
 function readInput(path:string){return JSON.parse(readFileSync(path,'utf8')) as ReviewInput;}

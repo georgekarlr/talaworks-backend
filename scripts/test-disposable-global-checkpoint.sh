@@ -256,7 +256,13 @@ node --experimental-strip-types --check scripts/disposable-signed-checkpoint-pub
 client -f tests/sql/workflow-signed-checkpoint-publication-fixture.sql >/dev/null
 signed_vector="$(node --experimental-strip-types scripts/disposable-signed-checkpoint-publication.ts prepare "$work/signed-input.json")"
 IFS='|' read -r sid stream issuer key genesis n registry_head snap issued expires clock pp rr pd rd <<<"$signed_vector"
-# Independent ephemeral witness pin captured before publication DB initialization.
+# Generate the witness bundle in a separate restricted child before the
+# signed stream is initialized. The probe is outside its read allowlist.
+printf 'private fixture probe\n' >"$work/witness-denied-probe"
+node --experimental-strip-types scripts/disposable-checkpoint-witness.ts "$work/signed-input.json" "$work/signed-input.json.next" "$work/signed-input.json.witness" "$work/witness-denied-probe"
+[[ "$(cat "$work/witness-denied-probe")" == 'private fixture probe' ]]
+echo 'PASS separate witness process, restricted filesystem and child-process access'
+# Independent ephemeral witness pin captured before signed stream initialization.
 witness_pin="$(node --experimental-strip-types scripts/disposable-signed-checkpoint-publication.ts witness-pin "$work/signed-input.json.witness")"
 IFS='|' read -r witness_id witness_key <<<"$witness_pin"
 [[ "$witness_id" == "$(uid 903)" && "$witness_key" =~ ^302a300506032b6570032100[a-f0-9]{64}$ && "$witness_key" != "$key" ]]
