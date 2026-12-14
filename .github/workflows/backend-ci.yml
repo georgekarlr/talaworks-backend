@@ -1,7 +1,10 @@
 name: Backend CI
 
 on:
-  # Manual final-product verification; no intermediate branch-triggered CI.
+  # Automatically verify backend changes on stage-1; never deploy.
+  push:
+    branches:
+      - stage-1
   workflow_dispatch:
     inputs:
       d3_persistence:
@@ -58,7 +61,7 @@ jobs:
 
   d3-persistence:
     name: D3 disposable PostgreSQL 16 rehearsals
-    if: ${{ inputs.d3_persistence }}
+    if: ${{ github.event_name == 'push' || inputs.d3_persistence }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
