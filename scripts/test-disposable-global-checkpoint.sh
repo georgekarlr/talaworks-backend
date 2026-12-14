@@ -140,4 +140,75 @@ expect_failure 40001 "$(publish 1 a c "$current" none)"
 expect_failure 23505 "$(reserve 10 2 object f)"
 assert_true "SELECT (SELECT count(*) FROM tw_checkpoint_fixture.claims)=16 AND (SELECT generation FROM tw_checkpoint_fixture.budget WHERE singleton)=16 AND (SELECT count(*) FROM tw_checkpoint_fixture.root_events)=9 AND (SELECT count(*) FROM tw_checkpoint_fixture.rotations)=3 AND (SELECT count(*) FROM tw_checkpoint_fixture.claims WHERE kind='dispatch')=1 AND (SELECT count(*) FROM tw_checkpoint_fixture.checkpoints)=3 AND (SELECT revision FROM tw_checkpoint_fixture.high_water WHERE singleton)=2"
 echo 'PASS synthetic allocation, checkpoint CAS, atomic rotation and controlled restart'
+# Phase 33: extend the verified baseline; keep earlier assertions unchanged.
+client -f tests/sql/workflow-checkpoint-publication-transaction-fixture.sql >/dev/null
+# Build fixed synthetic record/proposal bytes in Phase 28 field order.
+# SQL only supplies exact strings; signatures are placeholders.
+publication_vector() {
+ local attempt="$1" rev="$2" predecessor="$3" tag="$4" snap="$5" g n digest
+ IFS='|' read -r g n digest <<<"$snap"
+ [[ "$g" =~ ^[0-9]+$ && "$n" =~ ^[0-9]+$ && "$digest" =~ ^[a-f0-9]{64}$ && "$predecessor" =~ ^[a-f0-9]{64}$ ]]
+ query "WITH m AS (SELECT format('[\"checkpoint-signing-v1\",{\"streamId\":\"$(uid 900)\",\"issuerId\":\"$(uid 901)\",\"revision\":%s,\"previousDigest\":\"%s\",\"registryCount\":%s,\"registryHead\":\"%s\",\"namespaces\":[],\"issuedAt\":100000,\"expiresAt\":120000}]',$rev,'$predecessor',$n,'$digest') AS msg), r AS (SELECT '[\"checkpoint-record-v1\",'||to_json(msg)::text||',\"'||repeat('$tag',128)||'\"]' AS bytes FROM m), d AS (SELECT bytes,encode(sha256(convert_to(bytes,'UTF8')),'hex') AS digest FROM r), p AS (SELECT bytes,digest,format('[\"checkpoint-publication-attempt-v1\",{\"attemptId\":\"$(uid "$attempt")\",\"streamId\":\"$(uid 900)\",\"issuerId\":\"$(uid 901)\",\"expectedRevision\":%s,\"expectedCheckpointDigest\":\"%s\",\"candidateRevision\":%s,\"candidateDigest\":\"%s\",\"registryCount\":%s,\"registryHead\":\"%s\",\"snapshotGeneration\":%s,\"snapshotDigest\":\"%s\",\"issuedAt\":100000,\"expiresAt\":120000}]',$((rev-1)),'$predecessor',$rev,digest,$n,'$digest',$g,'$digest') AS proposal FROM d) SELECT encode(convert_to(proposal,'UTF8'),'hex'),encode(convert_to(bytes,'UTF8'),'hex'),encode(sha256(convert_to(proposal,'UTF8')),'hex'),digest FROM p"
+}
+submission() {
+ local attempt="$1" rev="$2" predecessor="$3" snap="$4" vector="$5" g n digest p r pd rd
+ IFS='|' read -r g n digest <<<"$snap"
+ IFS='|' read -r p r pd rd <<<"$vector"
+ [[ "$p" =~ ^[a-f0-9]+$ && "$r" =~ ^[a-f0-9]+$ && "$pd" =~ ^[a-f0-9]{64}$ && "$rd" =~ ^[a-f0-9]{64}$ ]]
+ printf "SELECT tw_checkpoint_fixture.submit_publication('%s',decode('%s','hex'),decode('%s','hex'),%s,'%s',%s,%s,'%s',100000,120000)" "$(uid "$attempt")" "$p" "$r" "$rev" "$predecessor" "$g" "$n" "$digest"
+}
+publish_attempt() { printf "SELECT tw_checkpoint_fixture.publish_attempt('%s','%s',%s,'%s')" "$(uid "$1")" "$2" "$3" "$4"; }
+recover_attempt() { query "SELECT tw_checkpoint_fixture.lookup_publication('$(uid "$1")','$2','$3')"; }
+evidence() { query "SELECT encode(sha256(convert_to('[\"checkpoint-publication-committed-reference-v1\",\"$1\",\"$2\"]','UTF8')),'hex')"; }
+prev="$(printf 'b%.0s' {1..64})"
+v1="$(publication_vector 101 3 "$prev" a "$current")"
+v2="$(publication_vector 102 3 "$prev" b "$current")"
+v3="$(publication_vector 103 3 "$prev" c "$current")"
+IFS='|' read -r p1 r1 pd1 rd1 <<<"$v1"
+IFS='|' read -r p2 r2 pd2 rd2 <<<"$v2"
+IFS='|' read -r p3 r3 pd3 rd3 <<<"$v3"
+# Tamper exact record bytes while keeping the proposal; reject mismatched hash.
+expect_failure 22023 "$(submission 101 3 "$prev" "$current" "$p1|$r2|$pd1|$rd1")"
+# Namespace/object/credential claims and publication attempt UUIDs cannot alias.
+v_collision="$(publication_vector 10 3 "$prev" a "$current")"
+expect_failure 23505 "$(submission 10 3 "$prev" "$current" "$v_collision")"
+[[ "$(query "$(submission 101 3 "$prev" "$current" "$v1")")" == "$pd1" ]]
+[[ "$(query "$(submission 102 3 "$prev" "$current" "$v2")")" == "$pd2" ]]
+[[ "$(query "$(submission 103 3 "$prev" "$current" "$v3")")" == "$pd3" ]]
+expect_failure 23505 "$(submission 101 3 "$prev" "$current" "$v1")"
+expect_failure 23505 "$(reserve 101 1 object 2)"
+expect_failure 42501 "$(publish_attempt 101 "$pd2" 110000 none)"
+expect_failure 42501 "$(publish_attempt 101 "$pd1" 120000 none)"
+expect_failure P0001 "$(publish_attempt 103 "$pd3" 110000 after-record)"
+[[ "$(recover_attempt 103 "$pd3" "$rd3")" == unknown ]]
+assert_true "SELECT revision=2 FROM tw_checkpoint_fixture.high_water"
+# An actual competing attempt race: exactly one publishes.
+race canonical-publication "$(publish_attempt 101 "$pd1" 110000 none)" "$(publish_attempt 102 "$pd2" 110000 none)" 40001
+[[ "$(recover_attempt 101 "$pd1" "$rd1")" == "$(evidence "$pd1" "$rd1")" && "$(recover_attempt 102 "$pd2" "$rd2")" == unknown ]]
+[[ "$(recover_attempt 101 "$pd2" "$rd1")" == unknown && "$(recover_attempt 101 "$pd1" "$rd2")" == unknown ]]
+# A later snapshot allocation invalidates a submitted candidate.
+v4="$(publication_vector 104 4 "$rd1" d "$current")"
+IFS='|' read -r p4 r4 pd4 rd4 <<<"$v4"
+run "$(submission 104 4 "$rd1" "$current" "$v4")"
+race canonical-allocation-vs-publication "$(reserve 16 1 object 3)" "$(publish_attempt 104 "$pd4" 110000 none)" 40001
+[[ "$(recover_attempt 104 "$pd4" "$rd4")" == unknown ]]
+current2="$(snapshot)"
+v5="$(publication_vector 105 4 "$rd1" e "$current2")"
+IFS='|' read -r p5 r5 pd5 rd5 <<<"$v5"
+run "$(submission 105 4 "$rd1" "$current2" "$v5")"
+# A separate explicitly rolled-back transaction never creates a receipt.
+client -At -c "BEGIN; $(publish_attempt 105 "$pd5" 110000 none); ROLLBACK;" >/dev/null
+[[ "$(recover_attempt 105 "$pd5" "$rd5")" == unknown ]]
+# New test-only attempt, not automatic retry of the unknown submission.
+v6="$(publication_vector 106 4 "$rd1" f "$current2")"
+IFS='|' read -r p6 r6 pd6 rd6 <<<"$v6"
+run "$(submission 106 4 "$rd1" "$current2" "$v6")"
+run "$(publish_attempt 106 "$pd6" 110000 none)"
+expect_failure 42501 "UPDATE tw_checkpoint_fixture.publication_attempts SET canonical_record=decode('00','hex') WHERE attempt_id='$(uid 101)'"
+expect_failure 40001 "$(publish_attempt 101 "$pd1" 110000 none)"
+env -i PATH="$PATH" LANG=C pg_ctl -D "$data" -m fast -w -t 10 stop >/dev/null
+env -i PATH="$PATH" LANG=C pg_ctl -D "$data" -l "$work/server.log" -w -t 10 start -o "-c fsync=on -c synchronous_commit=on -c listen_addresses='' -k $socket -p $port" >/dev/null
+[[ "$(recover_attempt 101 "$pd1" "$rd1")" == "$(evidence "$pd1" "$rd1")" && "$(recover_attempt 106 "$pd6" "$rd6")" == "$(evidence "$pd6" "$rd6")" && "$(recover_attempt 103 "$pd3" "$rd3")" == unknown && "$(recover_attempt 105 "$pd5" "$rd5")" == unknown ]]
+assert_true "SELECT (SELECT count(*) FROM tw_checkpoint_fixture.publication_attempts)=6 AND (SELECT count(*) FROM tw_checkpoint_fixture.checkpoints)=5 AND (SELECT revision FROM tw_checkpoint_fixture.high_water)=4 AND (SELECT encode(canonical_record,'hex') FROM tw_checkpoint_fixture.publication_attempts WHERE attempt_id='$(uid 101)')='$r1'"
+echo 'PASS synthetic canonical publication bytes, attempt CAS, historical recovery and controlled restart'
 echo 'Synthetic references only; no signature authority, provider I/O or deployment.'
