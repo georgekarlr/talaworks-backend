@@ -44,8 +44,10 @@ function receipt(raw:unknown,attemptId:unknown,proposalDigest:string){
 // submission before I/O in a future integration. This module has no I/O and
 // cannot prove the history complete. A retry requires a separately reviewed
 // policy; this contract never returns a retry or dispatch instruction.
-export function reviewAdmissionOutcome(rawRequest:unknown,observations:readonly unknown[]){
- const prepared=prepareAdmissionOutcomeReview(rawRequest);
+export type BoundAdmissionReference=Readonly<{request:Readonly<Record<string,unknown>>;proposalDigest:string}>;
+// Shared reference replay for domain-specific validated proposals. No authority.
+export function reviewBoundAdmissionOutcome(prepared:BoundAdmissionReference,observations:readonly unknown[]){
+ if(!id(prepared.request.attemptId)||!hash(prepared.proposalDigest))return fail();
  if(!Array.isArray(observations)||observations.length>128)return fail();
  let status:Outcome='not-submitted',submitted=false,responseSeen=false,reconciled=false,conflict=false;
  let terminal:ReturnType<typeof receipt>=null,observed:ReturnType<typeof receipt>=null;
@@ -74,4 +76,8 @@ export function reviewAdmissionOutcome(rawRequest:unknown,observations:readonly 
  }
  return Object.freeze({proposalDigest:prepared.proposalDigest,status,conflict,execution:'disabled' as const,
   recordId:conflict?null:terminal?.recordId??null,evidenceDigest:conflict?null:terminal?.evidenceDigest??null});
+}
+
+export function reviewAdmissionOutcome(rawRequest:unknown,observations:readonly unknown[]){
+ return reviewBoundAdmissionOutcome(prepareAdmissionOutcomeReview(rawRequest),observations);
 }

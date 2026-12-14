@@ -1,6 +1,6 @@
 // Inactive structural review. No transport, authority, permit or retry API.
 import {createHash} from 'node:crypto';
-import {prepareAdmissionOutcomeReview,reviewAdmissionOutcome} from './workflow-admission-outcome-review.ts';
+import {prepareAdmissionOutcomeReview,reviewBoundAdmissionOutcome,type BoundAdmissionReference} from './workflow-admission-outcome-review.ts';
 const fail=():never=>{throw Error('DISPATCH_HANDOFF_REVIEW_INVALID');};
 const id=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(v);
 const hash=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
@@ -15,12 +15,12 @@ function exact(raw:unknown,fields:string){
 }
 // All histories must eventually come from authenticated durable records.
 // A recovered commit is not a new opportunity to claim transport ownership.
-export function prepareDispatchHandoffReview(request:unknown,admissionHistory:readonly unknown[],metadata:unknown){
- const p=prepareAdmissionOutcomeReview(request),r=reviewAdmissionOutcome(request,admissionHistory);
+export function prepareBoundDispatchHandoff(p:BoundAdmissionReference,admissionHistory:readonly unknown[],metadata:unknown){
+ const r=reviewBoundAdmissionOutcome(p,admissionHistory);
  const m=exact(metadata,'handoffId,ownerInstanceId,transportDigest');
  if(p.request.transition!=='dispatch'||r.status!=='committed-reference'||r.conflict||!id(r.recordId)||!hash(r.evidenceDigest)||
  !id(m.handoffId)||!id(m.ownerInstanceId)||!hash(m.transportDigest))return fail();
- const first=reviewAdmissionOutcome(request,admissionHistory.slice(0,2));
+ const first=reviewBoundAdmissionOutcome(p,admissionHistory.slice(0,2));
  const initialReference=admissionHistory.length>=2&&exact(admissionHistory[1],'kind,proposalDigest,result').kind==='response'&&first.status==='committed-reference'&&first.recordId===r.recordId&&first.evidenceDigest===r.evidenceDigest;
  const handoffDigest=sha(['dispatch-handoff-review-v1',p.proposalDigest,r.recordId,r.evidenceDigest,m.handoffId,m.ownerInstanceId,m.transportDigest]);
  return Object.freeze({handoffDigest,proposalDigest:p.proposalDigest,commitRecordId:r.recordId,commitEvidenceDigest:r.evidenceDigest,
@@ -36,8 +36,8 @@ function observation(raw:unknown,handoffDigest:string){
 // Claim alone is conservatively outstanding. A send-boundary marker is
 // evidence of possible send, not proof that any bytes reached the provider.
 // Recovery never returns a new owner, permit or instruction to resend.
-export function reviewDispatchHandoff(request:unknown,admissionHistory:readonly unknown[],metadata:unknown,history:readonly unknown[]){
- const p=prepareDispatchHandoffReview(request,admissionHistory,metadata);
+export function reviewBoundDispatchHandoff(prepared:BoundAdmissionReference,admissionHistory:readonly unknown[],metadata:unknown,history:readonly unknown[]){
+ const p=prepareBoundDispatchHandoff(prepared,admissionHistory,metadata);
  if(!Array.isArray(history)||history.length>128)return fail();
  let sequence=0,claimed=false,sendBoundary=false,excluded=false,responseSeen=false,reconciled=false,conflict=false;
  let observed:ReturnType<typeof observation>=null,terminal:ReturnType<typeof observation>=null;
@@ -69,4 +69,11 @@ export function reviewDispatchHandoff(request:unknown,admissionHistory:readonly 
  // unusability, or drainage. Never use this result as a writer permission.
  return Object.freeze({handoffDigest:p.handoffDigest,sequence,status,conflict,execution:'disabled' as const,
   outcomeRecordId:conflict?null:terminal?.recordId??null,outcomeDigest:conflict?null:terminal?.outcomeDigest??null});
+}
+
+export function prepareDispatchHandoffReview(request:unknown,admissionHistory:readonly unknown[],metadata:unknown){
+ return prepareBoundDispatchHandoff(prepareAdmissionOutcomeReview(request),admissionHistory,metadata);
+}
+export function reviewDispatchHandoff(request:unknown,admissionHistory:readonly unknown[],metadata:unknown,history:readonly unknown[]){
+ return reviewBoundDispatchHandoff(prepareAdmissionOutcomeReview(request),admissionHistory,metadata,history);
 }
