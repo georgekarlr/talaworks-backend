@@ -44,3 +44,6 @@ flowchart LR
 
 ## UI / manual / release
 No UI or manual change. No live migrations, credentials, real database changes, provider calls or deployment. Release NO-GO. PostgreSQL compilation and runtime execution pending.
+
+## Executed source verification
+Re-fetched committed files at 267612983220dd674d22a243d40fa7b9cfdfcd46 (SQL blob fb442918f237d32b11cf15d8509440a2e9b225a9, runner blob 4abe0e3609478d95db256c6ada8212b5e0aec3d7). Seven source assertions passed: isolated guards, exact attempt binding, reciprocal deferred terminal/commit constraints, unknown lookup, both observed-blocking race scenarios, rollback assertions and no application writes/grants. Expected synthetic meter totals independently reconciled: namespace A 2 submissions + 2 terminal records + 4 paired-admission rows = 8; namespace B 3 submissions + 2 terminal records = 5. Local environment inspection confirmed UID 0, Node 22.16.0 and no initdb, pg_ctl or psql on PATH. Shell execution, SQL compilation, actual deferred checks, concurrency, restart recovery, full runtime suite and authoritative provenance remain unverified. All eleven backend capability flags remain false. No operational adapter or deployment.
