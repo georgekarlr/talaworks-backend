@@ -4,6 +4,8 @@ import {readFileSync,writeFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 import {publicationFixture,successorPublicationFixture} from '../tests/fixtures/joined-checkpoint-publication-fixture.ts';
 import {prepareJoinedCheckpointPublicationAttempt,joinedPublicationSnapshotBytes} from '../src/storage/workflow-joined-checkpoint-publication-attempt-review.ts';
+import {reviewAuthenticatedCheckpointTrustPinAdvance} from '../src/storage/workflow-checkpoint-witness-review.ts';
+import {syntheticCheckpointWitness} from '../tests/fixtures/checkpoint-witness-fixture.ts';
 import {reviewAnchoredCheckpointTrustPinAdvance} from '../src/storage/workflow-anchored-checkpoint-review.ts';
 import {derivePublicationInventory} from '../src/storage/workflow-publication-inventory-review.ts';
 import {reviewMaterializedCheckpointTrustPinAdvance} from '../src/storage/workflow-materialized-checkpoint-review.ts';
@@ -29,6 +31,7 @@ function prepare(path:string){
  const f=publicationFixture(),next=successorPublicationFixture(f);
  writeFileSync(path,JSON.stringify(f.input),{mode:0o600,flag:'wx'});
  writeFileSync(path+'.next',JSON.stringify(next),{mode:0o600,flag:'wx'});
+ writeFileSync(path+'.witness',JSON.stringify(syntheticCheckpointWitness(f.input,next)),{mode:0o600,flag:'wx'});
  emit(f.input,firstAttemptId,1);
 }
 function readInput(path:string){return JSON.parse(readFileSync(path,'utf8')) as ReviewInput;}
@@ -106,10 +109,10 @@ function recordFromHex(value:string){
  assert.equal(checkpointRecordDigest(record),sha(raw));
  return record;
 }
-function advanceMaterializedPin(pinText:string,attemptId:string,generation:string,clock:string,proposalHex:string,recordHex:string,evidence:string,currentHex:string,currentDigest:string,priorHex:string,priorDigest:string,priorRecordHex:string,expectedPath?:string,inventoryPath?:string){
+function advanceMaterializedPin(pinText:string,attemptId:string,generation:string,clock:string,proposalHex:string,recordHex:string,evidence:string,currentHex:string,currentDigest:string,priorHex:string,priorDigest:string,priorRecordHex:string,expectedPath?:string,inventoryPath?:string,authenticated=false){
  assert.ok(validAttempt(attemptId));assert.match(generation,/^[12]$/);assert.match(clock,/^[0-9]+$/);
  const [streamId,issuerId,publicKeySpkiHex,revision,expectedCheckpointDigest,...extra]=pinText.split('|');
- assert.equal(extra.length,expectedPath?2:0);assert.match(revision,/^(0|1|2)$/);
+ assert.equal(extra.length,authenticated?4:expectedPath?2:0);assert.match(revision,/^(0|1|2)$/);
  assert.equal(Number(generation),Number(revision)+1);
  const current={bytes:decodeHex(currentHex),digest:currentDigest},record=recordFromHex(recordHex);
  const hasPrior=generation==='2';
@@ -118,6 +121,15 @@ function advanceMaterializedPin(pinText:string,attemptId:string,generation:strin
  const history=hasPrior?[recordFromHex(priorRecordHex),record]:[record];
  const checkpoint={streamId,issuerId,publicKeySpkiHex,expectedRevision:Number(revision),expectedCheckpointDigest};
  const attempt={attemptId,snapshotGeneration:Number(generation)},receipt={proposal:decodeHex(proposalHex),canonicalRecord:decodeHex(recordHex),evidenceDigest:evidence};
+ if(authenticated){
+  assert.ok(expectedPath&&inventoryPath);assert.match(extra[0],/^[0-9]+$/);
+  const witness=JSON.parse(readFileSync(expectedPath,'utf8'));
+  const p=reviewAuthenticatedCheckpointTrustPinAdvance({witnessId:extra[2],publicKeySpkiHex:extra[3]},witness.attestations[Number(generation)-1],
+   {checkpoint,inventory:{count:Number(extra[0]),headDigest:extra[1]}},JSON.parse(readFileSync(inventoryPath,'utf8')),history,Number(clock),attempt,current,prior,receipt);
+  const a=p.expectedPin,b=p.nextPin;
+  console.log([a.checkpoint.expectedRevision,a.checkpoint.expectedCheckpointDigest,b.checkpoint.expectedRevision,b.checkpoint.expectedCheckpointDigest,p.proposalDigest,a.inventory.count,a.inventory.headDigest,b.inventory.count,b.inventory.headDigest,p.witnessDigest].join('|'));
+  return;
+ }
  if(expectedPath&&inventoryPath){
   assert.match(extra[0],/^[0-9]+$/);
   const plan=JSON.parse(readFileSync(expectedPath,'utf8'));
@@ -142,6 +154,8 @@ function main(args:readonly string[]){
  else if(args[0]==='materialize'&&args.length===2)materialize(args[1]);
  else if(args[0]==='advance-materialized-pin'&&args.length===13)advanceMaterializedPin(args[1],args[2],args[3],args[4],args[5],args[6],args[7],args[8],args[9],args[10],args[11],args[12]);
  else if(args[0]==='advance-anchored-pin'&&args.length===15)advanceMaterializedPin(args[1],args[2],args[3],args[4],args[5],args[6],args[7],args[8],args[9],args[10],args[11],args[12],args[13],args[14]);
+ else if(args[0]==='advance-authenticated-pin'&&args.length===15)advanceMaterializedPin(args[1],args[2],args[3],args[4],args[5],args[6],args[7],args[8],args[9],args[10],args[11],args[12],args[13],args[14],true);
+ else if(args[0]==='witness-pin'&&args.length===2){const p=JSON.parse(readFileSync(args[1],'utf8')).witnessPin;console.log([p.witnessId,p.publicKeySpkiHex].join('|'));}
  else if(args[0]==='inventory-genesis'&&args.length===2)console.log(derivePublicationInventory(args[1],[]).headDigest);
  else throw Error('INVALID_SIGNED_FIXTURE_ARGUMENTS');
 }

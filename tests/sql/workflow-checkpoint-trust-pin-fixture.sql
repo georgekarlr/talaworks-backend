@@ -14,13 +14,17 @@ CREATE SCHEMA tw_pin_fixture;
 CREATE TABLE tw_pin_fixture.anchor(
  singleton boolean PRIMARY KEY CHECK(singleton),stream_id uuid NOT NULL,issuer_id uuid NOT NULL,
  public_key text NOT NULL CHECK(public_key~'^302a300506032b6570032100[a-f0-9]{64}$'),
- genesis text NOT NULL CHECK(genesis~'^[a-f0-9]{64}$')
+ genesis text NOT NULL CHECK(genesis~'^[a-f0-9]{64}$'),
+ witness_id uuid NOT NULL CHECK(witness_id<>issuer_id),
+ witness_key text NOT NULL CHECK(witness_key~'^302a300506032b6570032100[a-f0-9]{64}$' AND witness_key<>public_key)
 );
 CREATE TABLE tw_pin_fixture.history(
  revision bigint PRIMARY KEY CHECK(revision BETWEEN 0 AND 128),
  digest text NOT NULL UNIQUE CHECK(digest~'^[a-f0-9]{64}$'),
  previous_digest text,
  proposal_digest text UNIQUE,
+ witness_digest text UNIQUE CHECK(witness_digest~'^[a-f0-9]{64}$'),
+ CHECK((revision=0 AND witness_digest IS NULL) OR (revision>0 AND witness_digest IS NOT NULL)),
  inventory_count bigint NOT NULL CHECK(inventory_count BETWEEN 0 AND 512),
  inventory_head text NOT NULL CHECK(inventory_head~'^[a-f0-9]{64}$'),
  CHECK((revision=0 AND inventory_count=0) OR (revision>0 AND inventory_count>=revision*2)),
@@ -69,7 +73,7 @@ END $required$;
 CREATE CONSTRAINT TRIGGER complete AFTER INSERT ON tw_pin_fixture.history DEFERRABLE INITIALLY DEFERRED
  FOR EACH ROW EXECUTE FUNCTION tw_pin_fixture.require_head();
 -- Only reference CAS, not a proof that a caller actually performed TypeScript review.
-CREATE FUNCTION tw_pin_fixture.advance(p_revision bigint,p_digest text,p_next_revision bigint,p_next_digest text,p_proposal text,p_count bigint,p_inventory text,p_next_count bigint,p_next_inventory text,p_fault boolean DEFAULT false)
+CREATE FUNCTION tw_pin_fixture.advance(p_revision bigint,p_digest text,p_next_revision bigint,p_next_digest text,p_proposal text,p_count bigint,p_inventory text,p_next_count bigint,p_next_inventory text,p_witness_digest text,p_fault boolean DEFAULT false)
  RETURNS bigint LANGUAGE plpgsql SECURITY INVOKER SET search_path='' AS $advance$
 DECLARE h tw_pin_fixture.head%rowtype;old tw_pin_fixture.history%rowtype;
 BEGIN
@@ -80,13 +84,14 @@ BEGIN
  IF old.inventory_count IS DISTINCT FROM p_count OR old.inventory_head IS DISTINCT FROM p_inventory
  THEN RAISE EXCEPTION 'Stale inventory pin' USING errcode='40001'; END IF;
  IF p_next_count IS NULL OR p_next_count<old.inventory_count+2 OR p_next_count>512
+ OR p_witness_digest IS NULL OR p_witness_digest!~'^[a-f0-9]{64}$'
  OR p_next_inventory IS NULL OR p_next_inventory!~'^[a-f0-9]{64}$' OR p_next_inventory=old.inventory_head
  THEN RAISE EXCEPTION 'Invalid inventory advance' USING errcode='22023'; END IF;
  IF p_next_revision IS DISTINCT FROM h.revision+1 OR p_next_revision>128
  OR p_next_digest IS NULL OR p_next_digest!~'^[a-f0-9]{64}$' OR p_next_digest=h.digest
  OR p_proposal IS NULL OR p_proposal!~'^[a-f0-9]{64}$'
  THEN RAISE EXCEPTION 'Invalid next pin' USING errcode='22023'; END IF;
- INSERT INTO tw_pin_fixture.history(revision,digest,previous_digest,proposal_digest,inventory_count,inventory_head) VALUES(p_next_revision,p_next_digest,h.digest,p_proposal,p_next_count,p_next_inventory);
+ INSERT INTO tw_pin_fixture.history(revision,digest,previous_digest,proposal_digest,inventory_count,inventory_head,witness_digest) VALUES(p_next_revision,p_next_digest,h.digest,p_proposal,p_next_count,p_next_inventory,p_witness_digest);
  IF p_fault THEN RAISE EXCEPTION 'Synthetic pin fault'; END IF;
  UPDATE tw_pin_fixture.head SET revision=p_next_revision,digest=p_next_digest WHERE singleton AND revision=h.revision AND digest=h.digest;
  IF NOT FOUND THEN RAISE EXCEPTION 'Stale pin' USING errcode='40001'; END IF;
