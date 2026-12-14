@@ -48,3 +48,6 @@ Four private proposed relations: workflow_writer_fence_scopes_v1, workflow_write
 
 ## Verification limitations
 No full checkout, supported Node toolchain or PostgreSQL available here. Source review only; the four committed Node regression tests are not executed in the project runtime. No database connection, DDL execution, provider request, external key, CI dispatch, deployment or activation. The rehearsal is not an installer. Production remains NO-GO; unchanged UI and user manual.
+
+## Actual source assertion results
+Re-fetched the committed SQL at e056fc2bf635c229f4052b517070c3ca9d3b8aee (blob 8947d6097ec8398ce4a38fa10f5eba979d6f322c). Executed equivalent JavaScript source assertions via the available repository tool: local/rollback guard, all four closed relations, composite identity references and exact preservation of both prior quota bodies after removing the new mappings all passed. Meter allowlist contains 72 unique entries. All 11 backend capability flags remain false. Local shell confirms Node v22.16.0; initdb, pg_ctl, psql, Docker and Podman are absent. The committed Node suite and PostgreSQL rehearsal have not been executed. These are source checks, not evidence of relational validity, lock behavior, metering execution or durable fencing.
