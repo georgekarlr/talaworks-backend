@@ -56,7 +56,7 @@ export function fencingReviewHead(i:Identity,events:readonly unknown[]){
   const e=raw as Record<string,unknown>;checkFamily(i,e);
   return Object.fromEntries(Object.keys(e).sort().map(k=>[k,e[k]]));
  });
- return Object.freeze({scopeKey:i.scopeKey,physicalKeyDigest:i.physicalKeyDigest,sequence:review.sequence,epoch:review.epoch,journalDigest:sha(['fencing-journal-v1',i.scopeKey,i.physicalKeyDigest,normalized])});
+ return Object.freeze({scopeKey:i.scopeKey,physicalKeyDigest:i.physicalKeyDigest,sequence:review.sequence,epoch:review.epoch,journalDigest:sha(['fencing-journal-v1',i.scopeKey,i.physicalKeyDigest,i.groupId,i.reservationKind,i.reservationId,i.slotId,normalized])});
 }
 // A deterministic proposed append, NOT a transaction or permission to dispatch.
 // The future DB transaction must lock scope, load complete history, compare

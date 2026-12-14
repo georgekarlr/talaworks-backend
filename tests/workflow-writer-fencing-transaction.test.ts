@@ -50,4 +50,7 @@ test('role and D3 fence scope cannot be substituted',()=>{
  assert.throws(()=>planFencingAppend(i,[],head,{...admit,role:'d2-output'}));
  const d2=resolveFencingIdentity(scope,{...registry,reservationKind:'output'},dest,binding);
  assert.throws(()=>planFencingAppend(d2,[],fencingReviewHead(d2,[]),fence));
+ assert.throws(()=>planFencingAppend(d2,[],head,{...admit,role:'d2-output'}));
+ const other=resolveFencingIdentity(scope,{...registry,reservationId:id(99)},dest,binding);
+ assert.throws(()=>planFencingAppend(other,[],head,admit));
 });
