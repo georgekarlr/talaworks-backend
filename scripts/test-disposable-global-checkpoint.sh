@@ -303,6 +303,7 @@ expect_failure 42501 "UPDATE tw_signed_fixture.snapshots SET snapshot_bytes=deco
 expect_failure 42501 "DELETE FROM tw_signed_fixture.snapshots WHERE generation=1"
 run "INSERT INTO tw_signed_fixture.attempts(attempt_id,proposal_bytes,canonical_record,issued_at,expires_at) VALUES('$sid2',decode('$pp2','hex'),decode('$rr2','hex'),$issued2,$expires2),('$sid3',decode('$pp3','hex'),decode('$rr3','hex'),$issued3,$expires3)"
 expect_failure P0001 "SELECT tw_signed_fixture.publish('$sid3','$pd3',$clock3,true)"
+assert_true "SELECT count(*)=4 AND count(*) FILTER(WHERE kind='committed')=1 FROM tw_signed_fixture.inventory"
 assert_true "SELECT revision=1 AND record_digest='$first_rd' FROM tw_signed_fixture.head"
 # Existing race helper recognizes the checkpoint schema in its activity probe.
 # Wrap the statements in a test-only named function with that prefix.
@@ -329,6 +330,25 @@ for candidate in 2 3; do
 done
 assert_true "SELECT (SELECT count(*) FROM tw_signed_fixture.snapshots)=2 AND (SELECT count(*) FROM tw_signed_fixture.records)=2 AND (SELECT count(*) FROM tw_signed_fixture.attempts)=3 AND (SELECT revision=2 AND record_digest='$rd2' FROM tw_signed_fixture.head)"
 echo 'PASS signed successor continuity, competing attempt retention and two-revision recovery'
+# Phase 40: expected events originate from the synthetic submission plan,
+# not the database readback. Compare the entire inventory after restart.
+expect_failure 42501 "UPDATE tw_signed_fixture.inventory SET kind='committed' WHERE ordinal=4"
+expect_failure 42501 "DELETE FROM tw_signed_fixture.inventory WHERE ordinal=4"
+expect_failure 42501 "TRUNCATE tw_signed_fixture.inventory"
+expect_failure 23514 "INSERT INTO tw_signed_fixture.inventory(kind,attempt_id,proposal_digest,record_digest,revision) VALUES('committed','$sid3','$pd3','$rd3',2)"
+cat >"$work/expected-inventory.json" <<EOF
+[
+ {"kind":"submitted","attemptId":"$first_sid","proposalDigest":"$first_pd","recordDigest":"$first_rd","revision":1},
+ {"kind":"committed","attemptId":"$first_sid","proposalDigest":"$first_pd","recordDigest":"$first_rd","revision":1},
+ {"kind":"submitted","attemptId":"$sid2","proposalDigest":"$pd2","recordDigest":"$rd2","revision":2},
+ {"kind":"submitted","attemptId":"$sid3","proposalDigest":"$pd3","recordDigest":"$rd3","revision":2},
+ {"kind":"committed","attemptId":"$sid2","proposalDigest":"$pd2","recordDigest":"$rd2","revision":2}
+]
+EOF
+query "SELECT tw_signed_fixture.read_inventory()" >"$work/inventory.json"
+[[ "$(node --experimental-strip-types scripts/disposable-publication-inventory.ts "$stream" "$work/expected-inventory.json" "$work/inventory.json")" == '5|2|1' ]]
+echo 'PASS complete signed publication inventory, retained unresolved competitor and independent synthetic chain commitment'
+
 # Phase 38B: independent reference database, same disposable cluster/owner.
 # Pin genesis is initialized from the in-memory test-key vector, not read
 # from the publication DB. It can remain behind that DB's publication head.

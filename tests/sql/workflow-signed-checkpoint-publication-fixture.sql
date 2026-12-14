@@ -157,6 +157,63 @@ CREATE FUNCTION tw_signed_fixture.lookup(p_id uuid,p_proposal text,p_record text
  FROM tw_signed_fixture.attempts a JOIN tw_signed_fixture.records r ON r.attempt_id=a.attempt_id
  WHERE a.attempt_id=p_id AND a.proposal_digest=p_proposal AND a.record_digest=p_record),'unknown')
 $lookup$;
+-- Phase 40: immutable transaction-bound publication inventory.
+ALTER TABLE tw_signed_fixture.attempts ADD UNIQUE(attempt_id,revision,proposal_digest,record_digest);
+CREATE TABLE tw_signed_fixture.inventory(
+ ordinal bigint PRIMARY KEY CHECK(ordinal BETWEEN 1 AND 512),
+ previous_digest text NOT NULL CHECK(previous_digest~'^[a-f0-9]{64}
+REVOKE ALL ON ALL TABLES IN SCHEMA tw_signed_fixture FROM PUBLIC;
+REVOKE ALL ON ALL FUNCTIONS IN SCHEMA tw_signed_fixture FROM PUBLIC;
+COMMIT;
+),
+ event_digest text NOT NULL UNIQUE CHECK(event_digest~'^[a-f0-9]{64}
+REVOKE ALL ON ALL TABLES IN SCHEMA tw_signed_fixture FROM PUBLIC;
+REVOKE ALL ON ALL FUNCTIONS IN SCHEMA tw_signed_fixture FROM PUBLIC;
+COMMIT;
+),
+ kind text NOT NULL CHECK(kind IN ('submitted','committed')),
+ attempt_id uuid NOT NULL,proposal_digest text NOT NULL,record_digest text NOT NULL,revision bigint NOT NULL,
+ UNIQUE(kind,attempt_id),
+ FOREIGN KEY(attempt_id,revision,proposal_digest,record_digest) REFERENCES tw_signed_fixture.attempts(attempt_id,revision,proposal_digest,record_digest)
+);
+CREATE TRIGGER immutable BEFORE UPDATE OR DELETE ON tw_signed_fixture.inventory FOR EACH ROW EXECUTE FUNCTION tw_checkpoint_fixture.deny_history();
+CREATE TRIGGER no_truncate BEFORE TRUNCATE ON tw_signed_fixture.inventory FOR EACH STATEMENT EXECUTE FUNCTION tw_checkpoint_fixture.deny_history();
+CREATE FUNCTION tw_signed_fixture.validate_inventory() RETURNS trigger LANGUAGE plpgsql
+ SECURITY INVOKER SET search_path='' AS $inventory$
+DECLARE a tw_signed_fixture.anchor%rowtype;tail tw_signed_fixture.inventory%rowtype;committed bigint;
+BEGIN
+ SELECT * INTO a FROM tw_signed_fixture.anchor WHERE singleton FOR UPDATE;
+ IF NOT FOUND THEN RAISE EXCEPTION 'Signed fixture anchor absent' USING errcode='42501'; END IF;
+ SELECT * INTO tail FROM tw_signed_fixture.inventory ORDER BY ordinal DESC LIMIT 1;
+ NEW.ordinal:=coalesce(tail.ordinal,0)+1;
+ NEW.previous_digest:=coalesce(tail.event_digest,encode(sha256(convert_to(format('["checkpoint-publication-inventory-genesis-v1","%s"]',a.stream_id),'UTF8')),'hex'));
+ SELECT count(*) INTO committed FROM tw_signed_fixture.inventory WHERE kind='committed';
+ IF NEW.revision IS DISTINCT FROM committed+1 OR NEW.kind NOT IN ('submitted','committed')
+ OR (NEW.kind='committed' AND (NOT EXISTS(SELECT 1 FROM tw_signed_fixture.inventory i WHERE i.kind='submitted' AND i.attempt_id=NEW.attempt_id)
+ OR NOT EXISTS(SELECT 1 FROM tw_signed_fixture.records r WHERE r.attempt_id=NEW.attempt_id AND r.revision=NEW.revision AND r.record_digest=NEW.record_digest)))
+ THEN RAISE EXCEPTION 'Invalid inventory transition' USING errcode='23514'; END IF;
+ NEW.event_digest:=encode(sha256(convert_to(format('["checkpoint-publication-inventory-step-v1","%s",%s,"%s","%s","%s","%s","%s",%s]',a.stream_id,NEW.ordinal,NEW.previous_digest,NEW.kind,NEW.attempt_id,NEW.proposal_digest,NEW.record_digest,NEW.revision),'UTF8')),'hex');
+ RETURN NEW;
+END $inventory$;
+CREATE TRIGGER validate BEFORE INSERT ON tw_signed_fixture.inventory FOR EACH ROW EXECUTE FUNCTION tw_signed_fixture.validate_inventory();
+CREATE FUNCTION tw_signed_fixture.capture_inventory() RETURNS trigger LANGUAGE plpgsql
+ SECURITY INVOKER SET search_path='' AS $capture$
+DECLARE s tw_signed_fixture.attempts%rowtype;
+BEGIN
+ SELECT * INTO STRICT s FROM tw_signed_fixture.attempts WHERE attempt_id=NEW.attempt_id;
+ INSERT INTO tw_signed_fixture.inventory(kind,attempt_id,proposal_digest,record_digest,revision)
+ VALUES(CASE WHEN TG_TABLE_NAME='attempts' THEN 'submitted' ELSE 'committed' END,s.attempt_id,s.proposal_digest,s.record_digest,s.revision);
+ RETURN NEW;
+END $capture$;
+CREATE TRIGGER inventory AFTER INSERT ON tw_signed_fixture.attempts FOR EACH ROW EXECUTE FUNCTION tw_signed_fixture.capture_inventory();
+CREATE TRIGGER inventory AFTER INSERT ON tw_signed_fixture.records FOR EACH ROW EXECUTE FUNCTION tw_signed_fixture.capture_inventory();
+CREATE FUNCTION tw_signed_fixture.read_inventory() RETURNS jsonb LANGUAGE sql STABLE
+ SECURITY INVOKER SET search_path='' AS $read_inventory$
+ SELECT jsonb_build_object(
+ 'events',coalesce((SELECT jsonb_agg(jsonb_build_object('ordinal',ordinal,'previousDigest',previous_digest,'eventDigest',event_digest,'kind',kind,'attemptId',attempt_id,'proposalDigest',proposal_digest,'recordDigest',record_digest,'revision',revision) ORDER BY ordinal) FROM tw_signed_fixture.inventory),'[]'::jsonb),
+ 'attempts',coalesce((SELECT jsonb_agg(jsonb_build_object('attemptId',attempt_id,'proposalDigest',proposal_digest,'recordDigest',record_digest,'revision',revision) ORDER BY attempt_id) FROM tw_signed_fixture.attempts),'[]'::jsonb),
+ 'records',coalesce((SELECT jsonb_agg(jsonb_build_object('attemptId',r.attempt_id,'proposalDigest',a.proposal_digest,'recordDigest',r.record_digest,'revision',r.revision) ORDER BY r.attempt_id) FROM tw_signed_fixture.records r JOIN tw_signed_fixture.attempts a ON a.attempt_id=r.attempt_id),'[]'::jsonb))
+$read_inventory$;
 REVOKE ALL ON SCHEMA tw_signed_fixture FROM PUBLIC;
 REVOKE ALL ON ALL TABLES IN SCHEMA tw_signed_fixture FROM PUBLIC;
 REVOKE ALL ON ALL FUNCTIONS IN SCHEMA tw_signed_fixture FROM PUBLIC;
