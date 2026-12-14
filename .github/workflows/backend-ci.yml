@@ -1,10 +1,11 @@
 name: Backend CI
 
 on:
-  # Automatically verify backend changes on stage-1; never deploy.
+  # Verify stage-1 and the isolated trust-pin review branch; never deploy.
   push:
     branches:
       - stage-1
+      - d3-phase-38-trust-pin-review
   workflow_dispatch:
     inputs:
       d3_persistence:
