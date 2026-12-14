@@ -251,4 +251,34 @@ assert_ts_recovery 106 4 "$rd1" f "$current2" "$pd6" "$rd6" committed-reference
 # A structurally valid but wrong digest cannot establish a committed reference.
 [[ "$(node --experimental-strip-types scripts/disposable-checkpoint-publication-vector.ts recover 101 3 "$prev" a "$current" "$(printf '%064d' 0)")" == unknown ]]
 echo 'PASS TypeScript canonical bytes, persisted vectors and post-restart recovery replay'
+# A separate signed genesis stream; never extend the placeholder-signature chain.
+node --experimental-strip-types --check scripts/disposable-signed-checkpoint-publication.ts
+client -f tests/sql/workflow-signed-checkpoint-publication-fixture.sql >/dev/null
+signed_vector="$(node --experimental-strip-types scripts/disposable-signed-checkpoint-publication.ts prepare "$work/signed-input.json")"
+IFS='|' read -r sid stream issuer key genesis n registry_head snap issued expires clock pp rr pd rd <<<"$signed_vector"
+[[ "$sid" == "$(uid 950)" && "$stream" == "$(uid 900)" && "$issuer" == "$(uid 901)" && "$key" =~ ^302a300506032b6570032100[a-f0-9]{64}$ && "$genesis" =~ ^[a-f0-9]{64}$ && "$n" =~ ^[0-9]+$ && "$registry_head" =~ ^[a-f0-9]{64}$ && "$snap" =~ ^[a-f0-9]{64}$ && "$issued" =~ ^[0-9]+$ && "$expires" =~ ^[0-9]+$ && "$clock" =~ ^[0-9]+$ && "$pp" =~ ^[a-f0-9]+$ && "$rr" =~ ^[a-f0-9]+$ && "$pd" =~ ^[a-f0-9]{64}$ && "$rd" =~ ^[a-f0-9]{64}$ ]]
+run "BEGIN; INSERT INTO tw_signed_fixture.anchor VALUES(true,'$stream','$issuer','$key','$genesis',$n,'$registry_head','$snap',1); INSERT INTO tw_signed_fixture.head VALUES(true,0,'$genesis'); COMMIT;"
+run "INSERT INTO tw_signed_fixture.attempts(attempt_id,proposal_bytes,canonical_record,issued_at,expires_at) VALUES('$sid',decode('$pp','hex'),decode('$rr','hex'),$issued,$expires)"
+assert_true "SELECT proposal_digest='$pd' AND record_digest='$rd' FROM tw_signed_fixture.attempts WHERE attempt_id='$sid'"
+signed_lookup() { query "SELECT tw_signed_fixture.lookup('$sid','$1','$2')"; }
+[[ "$(signed_lookup "$pd" "$rd")" == unknown ]]
+expect_failure 42501 "SELECT tw_signed_fixture.publish('$sid',repeat('0',64),$clock)"
+expect_failure 42501 "SELECT tw_signed_fixture.publish('$sid','$pd',$expires)"
+expect_failure P0001 "SELECT tw_signed_fixture.publish('$sid','$pd',$clock,true)"
+[[ "$(signed_lookup "$pd" "$rd")" == unknown ]]
+assert_true "SELECT revision=0 AND record_digest='$genesis' FROM tw_signed_fixture.head"
+run "SELECT tw_signed_fixture.publish('$sid','$pd',$clock)"
+expect_failure 40001 "SELECT tw_signed_fixture.publish('$sid','$pd',$clock)"
+expect_failure 42501 "UPDATE tw_signed_fixture.anchor SET public_key=repeat('0',88)"
+expect_failure 42501 "UPDATE tw_signed_fixture.attempts SET canonical_record=decode('00','hex')"
+env -i PATH="$PATH" LANG=C pg_ctl -D "$data" -m fast -w -t 10 stop >/dev/null
+env -i PATH="$PATH" LANG=C pg_ctl -D "$data" -l "$work/server.log" -w -t 10 start -o "-c fsync=on -c synchronous_commit=on -c listen_addresses='' -k $socket -p $port" >/dev/null
+persisted="$(query "SELECT encode(proposal_bytes,'hex'),encode(canonical_record,'hex'),proposal_digest,record_digest FROM tw_signed_fixture.attempts WHERE attempt_id='$sid'")"
+IFS='|' read -r stored_proposal stored_record stored_pd stored_rd <<<"$persisted"
+[[ "$stored_proposal|$stored_record|$stored_pd|$stored_rd" == "$pp|$rr|$pd|$rd" ]]
+receipt="$(signed_lookup "$pd" "$rd")"
+[[ "$receipt" =~ ^[a-f0-9]{64}$ && "$(signed_lookup "$pd" "$(printf '%064d' 0)")" == unknown ]]
+[[ "$(node --experimental-strip-types scripts/disposable-signed-checkpoint-publication.ts recover "$work/signed-input.json" "$stored_proposal" "$stored_record" "$receipt")" == committed-reference ]]
+assert_true "SELECT revision=1 AND record_digest='$rd' FROM tw_signed_fixture.head"
+echo 'PASS signed full mixed-lane manifest, independent genesis pin and post-restart signature verification'
 echo 'Synthetic references only; no signature authority, provider I/O or deployment.'
