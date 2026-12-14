@@ -41,11 +41,14 @@ CREATE TABLE tw_dual_fixture.terminals(
  attempt_id uuid PRIMARY KEY REFERENCES tw_dual_fixture.attempts(attempt_id),
  outcome text NOT NULL CHECK(outcome IN ('committed','rejected-final')),
  evidence_digest text NOT NULL CHECK(evidence_digest~'^[a-f0-9]{64}$'),
- committed_id uuid GENERATED ALWAYS AS (CASE WHEN outcome='committed' THEN attempt_id END) STORED UNIQUE,
- FOREIGN KEY(committed_id) REFERENCES tw_dual_fixture.commits(commit_id) DEFERRABLE INITIALLY DEFERRED
+ committed_id uuid GENERATED ALWAYS AS (CASE WHEN outcome='committed' THEN attempt_id END) STORED UNIQUE
 );
 ALTER TABLE tw_dual_fixture.commits ADD COLUMN required_attempt_id uuid
  GENERATED ALWAYS AS (CASE WHEN kind<>'begin-barrier' THEN commit_id END) STORED;
+-- A namespace-only barrier must never satisfy a committed attempt terminal.
+ALTER TABLE tw_dual_fixture.commits ADD CONSTRAINT unique_paired_attempt UNIQUE(required_attempt_id);
+ALTER TABLE tw_dual_fixture.terminals ADD CONSTRAINT paired_commit_required
+ FOREIGN KEY(committed_id) REFERENCES tw_dual_fixture.commits(required_attempt_id) DEFERRABLE INITIALLY DEFERRED;
 ALTER TABLE tw_dual_fixture.commits ADD CONSTRAINT exact_attempt_required
  FOREIGN KEY(required_attempt_id,namespace_digest,membership_revision,namespace_sequence,namespace_epoch,object_id,org_id,object_sequence,object_epoch,kind,operation_id,request_digest)
  REFERENCES tw_dual_fixture.attempts(attempt_id,namespace_digest,membership_revision,namespace_sequence,namespace_epoch,object_id,org_id,object_sequence,object_epoch,kind,operation_id,request_digest)

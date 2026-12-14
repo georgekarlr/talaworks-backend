@@ -125,6 +125,13 @@ run "$(publish 1 a b "$current" none)"
 expect_failure 40001 "$(publish 1 a c "$current" none)"
 expect_failure 42501 "UPDATE tw_checkpoint_fixture.checkpoints SET record_digest=repeat('f',64) WHERE revision=1"
 expect_failure 42501 "DELETE FROM tw_checkpoint_fixture.claims WHERE id='$(uid 20)'"
+# Direct rollback of the mutable high-water pointer, orphan revision, and
+# removal of the head must fail even through the privileged fixture role.
+expect_failure 23514 "UPDATE tw_checkpoint_fixture.high_water SET revision=1,record_digest=repeat('a',64)"
+expect_failure 42501 "DELETE FROM tw_checkpoint_fixture.high_water"
+expect_failure 23514 "INSERT INTO tw_checkpoint_fixture.checkpoints(revision,record_digest,previous_digest,generation,allocation_count,snapshot_digest) SELECT 3,repeat('c',64),repeat('b',64),generation,allocation_count,snapshot_digest FROM tw_checkpoint_fixture.read_snapshot()"
+[[ "$(lookup 3 c)" == unknown ]]
+assert_true "SELECT revision=2 AND record_digest=repeat('b',64) FROM tw_checkpoint_fixture.high_water"
 # Controlled restart, not abrupt crash or power-loss proof.
 env -i PATH="$PATH" LANG=C pg_ctl -D "$data" -m fast -w -t 10 stop >/dev/null
 env -i PATH="$PATH" LANG=C pg_ctl -D "$data" -l "$work/server.log" -w -t 10 start -o "-c fsync=on -c synchronous_commit=on -c listen_addresses='' -k $socket -p $port" >/dev/null

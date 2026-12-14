@@ -191,6 +191,33 @@ $snapshot$;
 INSERT INTO tw_checkpoint_fixture.checkpoints(revision,record_digest,previous_digest,generation,allocation_count,snapshot_digest)
  SELECT 0,repeat('0',64),NULL,generation,allocation_count,snapshot_digest FROM tw_checkpoint_fixture.read_snapshot();
 INSERT INTO tw_checkpoint_fixture.high_water VALUES(true,0,repeat('0',64));
+-- Defense in depth for this disposable fixture: the mutable pointer must
+-- advance exactly one revision, and a newly inserted revision must be
+-- published by transaction end. The fixture owner remains privileged.
+CREATE FUNCTION tw_checkpoint_fixture.advance_high_water() RETURNS trigger LANGUAGE plpgsql
+ SECURITY INVOKER SET search_path='' AS $advance$
+BEGIN
+ IF NEW.singleton IS DISTINCT FROM OLD.singleton OR NEW.revision<>OLD.revision+1
+ OR NOT EXISTS(SELECT 1 FROM tw_checkpoint_fixture.checkpoints c
+ WHERE c.revision=NEW.revision AND c.record_digest=NEW.record_digest AND c.previous_digest=OLD.record_digest)
+ THEN RAISE EXCEPTION 'Synthetic high-water must advance exactly one revision' USING errcode='23514'; END IF;
+ RETURN NEW;
+END $advance$;
+CREATE TRIGGER monotonic_head BEFORE UPDATE ON tw_checkpoint_fixture.high_water
+ FOR EACH ROW EXECUTE FUNCTION tw_checkpoint_fixture.advance_high_water();
+CREATE TRIGGER no_delete_head BEFORE DELETE ON tw_checkpoint_fixture.high_water
+ FOR EACH ROW EXECUTE FUNCTION tw_checkpoint_fixture.deny_history();
+CREATE TRIGGER no_truncate_head BEFORE TRUNCATE ON tw_checkpoint_fixture.high_water
+ FOR EACH STATEMENT EXECUTE FUNCTION tw_checkpoint_fixture.deny_history();
+CREATE FUNCTION tw_checkpoint_fixture.require_published_revision() RETURNS trigger LANGUAGE plpgsql
+ SECURITY INVOKER SET search_path='' AS $published$
+BEGIN
+ IF NOT EXISTS(SELECT 1 FROM tw_checkpoint_fixture.high_water WHERE singleton AND revision>=NEW.revision)
+ THEN RAISE EXCEPTION 'Synthetic checkpoint revision not published' USING errcode='23514'; END IF;
+ RETURN NULL;
+END $published$;
+CREATE CONSTRAINT TRIGGER published_revision AFTER INSERT ON tw_checkpoint_fixture.checkpoints
+ DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION tw_checkpoint_fixture.require_published_revision();
 -- Candidate digest is an untrusted synthetic reference. No signing/verifying
 -- occurs in this fixture. Caller must not use a returned revision as authority.
 CREATE FUNCTION tw_checkpoint_fixture.publish_checkpoint(p_revision bigint,p_previous text,p_record text,p_generation bigint,p_count bigint,p_snapshot text,p_fault text DEFAULT 'none')

@@ -117,5 +117,10 @@ expect_failure 23503 "INSERT INTO tw_dual_fixture.terminals(attempt_id,outcome,e
 # Paired record without submission is forbidden, even through old fixture function.
 expect_failure 23503 "SELECT tw_dual_fixture.append_pair(repeat('b',64),1,0,1,'$obj3','$org2',repeat('e',64),0,'admit','$(oid 99)',repeat('f',64),'$(aid 99)',NULL)"
 assert_true "SELECT (SELECT count(*) FROM tw_dual_fixture.attempts)=5 AND (SELECT count(*) FROM tw_dual_fixture.terminals)=4 AND (SELECT count(*) FROM tw_dual_fixture.commits)=1 AND (SELECT count(*) FROM tw_dual_fixture.namespace_events)=1 AND (SELECT count(*) FROM tw_dual_fixture.object_events)=1 AND (SELECT count(*) FROM tw_dual_fixture.operations)=1 AND (SELECT units FROM tw_dual_fixture.meter WHERE namespace_digest=repeat('a',64))=8 AND (SELECT units FROM tw_dual_fixture.meter WHERE namespace_digest=repeat('b',64))=5"
+# Regression: a barrier with the unresolved attempt's UUID must not satisfy
+# the reverse committed-terminal FK. Keep this entire negative case atomic.
+expect_failure 23503 "BEGIN; SELECT tw_dual_fixture.append_pair(repeat('b',64),1,0,1,NULL,NULL,NULL,NULL,'begin-barrier',NULL,NULL,'$(aid 5)','$(oid 500)'); INSERT INTO tw_dual_fixture.terminals(attempt_id,outcome,evidence_digest) VALUES('$(aid 5)','committed',repeat('e',64)); COMMIT;"
+[[ "$(lookup 5)" == unknown ]]
+assert_true "SELECT NOT EXISTS(SELECT 1 FROM tw_dual_fixture.commits WHERE commit_id='$(aid 5)') AND (SELECT units FROM tw_dual_fixture.meter WHERE namespace_digest=repeat('b',64))=5"
 echo 'PASS synthetic terminal exclusivity, stale proposal, unknown lookup and rollback'
 echo 'Synthetic admission outcome rehearsal only; no dispatch or deployment approval.'
