@@ -60,13 +60,13 @@ lookup_rotation() { query "SELECT tw_checkpoint_fixture.lookup_rotation('$(uid "
 # Fixed synthetic statements only. Wait for the first actual row-lock holder,
 # then observe the second blocked by that specific backend before committing.
 race() {
-  local label="$1" a="$2" b="$3" fifo="$work/$1.fifo" fd ready=0 blocked=0 i expected="$4"
+  local label="$1" a="$2" b="$3" fifo="$work/$1.fifo" fd ready=0 blocked=0 i expected="$4" prefix="${5:-tw_checkpoint_fixture}"
   mkfifo "$fifo"
   client -At <"$fifo" >"$work/$label.first" 2>&1 & first_pid=$!
   exec {fd}>"$fifo"
   printf "SET application_name='tw_fence_first';\nBEGIN;\n%s;\n" "$a" >&"$fd"
   for ((i=0;i<60;i++)); do
-    if [[ "$(query "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE application_name='tw_fence_first' AND state='idle in transaction' AND query LIKE 'SELECT tw_checkpoint_fixture.%')")" == t ]]; then ready=1; break; fi
+    if [[ "$(query "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE application_name='tw_fence_first' AND state='idle in transaction' AND query LIKE 'SELECT $prefix.%')")" == t ]]; then ready=1; break; fi
     sleep 0.1
   done
   [[ "$ready" == 1 ]] || { echo 'First append did not reach held transaction' >&2; exit 1; }
@@ -321,4 +321,61 @@ for candidate in 2 3; do
 done
 assert_true "SELECT (SELECT count(*) FROM tw_signed_fixture.snapshots)=2 AND (SELECT count(*) FROM tw_signed_fixture.records)=2 AND (SELECT count(*) FROM tw_signed_fixture.attempts)=3 AND (SELECT revision=2 AND record_digest='$rd2' FROM tw_signed_fixture.head)"
 echo 'PASS signed successor continuity, competing attempt retention and two-revision recovery'
+# Phase 38B: independent reference database, same disposable cluster/owner.
+# Pin genesis is initialized from the in-memory test-key vector, not read
+# from the publication DB. It can remain behind that DB's publication head.
+winner_actual="$(query "SELECT encode(proposal_bytes,'hex'),encode(canonical_record,'hex') FROM tw_signed_fixture.attempts WHERE attempt_id='$sid2'")"
+IFS='|' read -r winner_pp winner_rr <<<"$winner_actual"
+winner_evidence="$(query "SELECT tw_signed_fixture.lookup('$sid2','$pd2','$rd2')")"
+loser_actual="$(query "SELECT encode(proposal_bytes,'hex'),encode(canonical_record,'hex') FROM tw_signed_fixture.attempts WHERE attempt_id='$sid3'")"
+IFS='|' read -r loser_pp loser_rr <<<"$loser_actual"
+loser_evidence="$(query "SELECT tw_signed_fixture.lookup('$sid3','$pd3','$rd3')")"
+[[ "$winner_evidence" =~ ^[a-f0-9]{64}$ && "$loser_evidence" == unknown ]]
+psql_local -d postgres -c 'CREATE DATABASE tw_pin_fixture' >/dev/null
+# Remaining calls operate on the independent database. No publication tables.
+client() { psql_local -d tw_pin_fixture "$@"; }
+client -f tests/sql/workflow-checkpoint-trust-pin-fixture.sql >/dev/null
+run "BEGIN; INSERT INTO tw_pin_fixture.anchor VALUES(true,'$stream','$issuer','$key','$genesis'); INSERT INTO tw_pin_fixture.history(revision,digest) VALUES(0,'$genesis'); INSERT INTO tw_pin_fixture.head VALUES(true,0,'$genesis'); COMMIT;"
+pin() { query "SELECT a.stream_id,a.issuer_id,a.public_key,h.revision,h.digest FROM tw_pin_fixture.anchor a CROSS JOIN tw_pin_fixture.head h"; }
+review_pin() { node --experimental-strip-types scripts/disposable-signed-checkpoint-publication.ts advance-pin "$1" "$2" "$3" "$4" "$5" "$6" "$7"; }
+pin_statement() {
+ local er ed nr nd proposal
+ IFS='|' read -r er ed nr nd proposal <<<"$1"
+ [[ "$er" =~ ^[01]$ && "$nr" =~ ^[12]$ && "$ed" =~ ^[a-f0-9]{64}$ && "$nd" =~ ^[a-f0-9]{64}$ && "$proposal" =~ ^[a-f0-9]{64}$ ]] || return 1
+ printf "SELECT tw_pin_fixture.advance(%s,'%s',%s,'%s','%s',%s)" "$er" "$ed" "$nr" "$nd" "$proposal" "$2"
+}
+pin0="$(pin)"
+[[ "$pin0" == "$stream|$issuer|$key|0|$genesis" ]]
+assert_true "SELECT to_regnamespace('tw_signed_fixture') IS NULL"
+# Skipping the independently stored genesis pin is not allowed.
+if review_pin "$next_input" "$winner_pp" "$winner_rr" "$winner_evidence" "$sid2" 2 "$pin0" >"$work/pin-skip.log" 2>&1; then echo 'Skipped pin accepted' >&2; exit 1; fi
+step1="$(review_pin "$work/signed-input.json" "$stored_proposal" "$stored_record" "$receipt" "$first_sid" 1 "$pin0")"
+[[ "$step1" == "0|$genesis|1|$first_rd|$first_pd" ]]
+expect_failure P0001 "$(pin_statement "$step1" true)"
+[[ "$(pin)" == "$pin0" ]]
+assert_true "SELECT count(*)=1 FROM tw_pin_fixture.history"
+client -At -c "BEGIN; $(pin_statement "$step1" false); ROLLBACK;" >/dev/null
+[[ "$(pin)" == "$pin0" ]]
+run "$(pin_statement "$step1" false)"
+pin1="$(pin)"
+[[ "$pin1" == "$stream|$issuer|$key|1|$first_rd" ]]
+expect_failure 40001 "$(pin_statement "$step1" false)"
+if review_pin "$next_input" "$loser_pp" "$loser_rr" "$loser_evidence" "$sid3" 2 "$pin1" >"$work/pin-unknown.log" 2>&1; then echo 'Unknown publication accepted' >&2; exit 1; fi
+step2="$(review_pin "$next_input" "$winner_pp" "$winner_rr" "$winner_evidence" "$sid2" 2 "$pin1")"
+[[ "$step2" == "1|$first_rd|2|$rd2|$pd2" ]]
+# Both contenders use the same verified predecessor; only one CAS commits.
+race pin-advance "$(pin_statement "$step2" false)" "$(pin_statement "$step2" false)" 40001 tw_pin_fixture
+pin2="$(pin)"
+[[ "$pin2" == "$stream|$issuer|$key|2|$rd2" ]]
+expect_failure 23514 "UPDATE tw_pin_fixture.head SET revision=1,digest='$first_rd'"
+expect_failure 42501 "UPDATE tw_pin_fixture.anchor SET genesis=repeat('f',64)"
+expect_failure 42501 "DELETE FROM tw_pin_fixture.history WHERE revision=0"
+expect_failure 23514 "INSERT INTO tw_pin_fixture.history(revision,digest,previous_digest,proposal_digest) VALUES(3,repeat('f',64),'$rd2',repeat('e',64))"
+env -i PATH="$PATH" LANG=C pg_ctl -D "$data" -m fast -w -t 10 stop >/dev/null
+env -i PATH="$PATH" LANG=C pg_ctl -D "$data" -l "$work/server.log" -w -t 10 start -o "-c fsync=on -c synchronous_commit=on -c listen_addresses='' -k $socket -p $port" >/dev/null
+[[ "$(pin)" == "$pin2" ]]
+expect_failure 40001 "$(pin_statement "$step2" false)"
+assert_true "SELECT count(*)=3 AND count(*) FILTER(WHERE revision=1 AND digest='$first_rd' AND previous_digest='$genesis' AND proposal_digest='$first_pd')=1 AND count(*) FILTER(WHERE revision=2 AND digest='$rd2' AND previous_digest='$first_rd' AND proposal_digest='$pd2')=1 FROM tw_pin_fixture.history"
+echo 'PASS independent synthetic pin database, exact signed readback, atomic CAS and controlled restart'
+
 echo 'Synthetic references only; no signature authority, provider I/O or deployment.'

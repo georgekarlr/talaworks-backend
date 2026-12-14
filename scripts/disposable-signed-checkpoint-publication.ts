@@ -6,6 +6,7 @@ import {publicationFixture,successorPublicationFixture} from '../tests/fixtures/
 import {prepareJoinedCheckpointPublicationAttempt} from '../src/storage/workflow-joined-checkpoint-publication-attempt-review.ts';
 import {reviewCheckpointPublicationRecovery} from '../src/storage/workflow-checkpoint-publication-attempt-review.ts';
 import {checkpointRecordDigest,checkpointSigningMessage} from '../src/storage/workflow-checkpoint-lifecycle-review.ts';
+import {reviewCheckpointTrustPinAdvance} from '../src/storage/workflow-checkpoint-trust-pin-review.ts';
 const firstAttemptId='10000000-0000-4000-8000-000000000950';
 const validAttempt=(n:string)=>['10000000-0000-4000-8000-000000000950','10000000-0000-4000-8000-000000000951','10000000-0000-4000-8000-000000000952'].includes(n);
 type ReviewInput=ReturnType<typeof publicationFixture>['input']|ReturnType<typeof successorPublicationFixture>;
@@ -67,11 +68,27 @@ function recover(path:string,proposalHex:string,recordHex:string,evidence:string
  assert.throws(()=>prepareJoinedCheckpointPublicationAttempt({review:{...original,history:[...history,bad]},attemptId,snapshotGeneration}));
  console.log(result.status);
 }
+// Trust is read from the independent fixture database by the runner, never
+// from the candidate file or the publication database. All values synthetic.
+function advancePin(path:string,proposalHex:string,recordHex:string,evidence:string,attemptId:string,generation:string,pinText:string){
+ assert.ok(validAttempt(attemptId));
+ assert.match(generation,/^[12]$/);
+ assert.match(proposalHex,/^(?:[a-f0-9]{2})+$/);assert.match(recordHex,/^(?:[a-f0-9]{2})+$/);
+ const [streamId,issuerId,publicKeySpkiHex,revision,expectedCheckpointDigest,...extra]=pinText.split('|');
+ assert.equal(extra.length,0);assert.match(revision,/^(0|1|2)$/);
+ const {trust:ignored,...candidate}=readInput(path);
+ const p=reviewCheckpointTrustPinAdvance({streamId,issuerId,publicKeySpkiHex,expectedRevision:Number(revision),expectedCheckpointDigest},
+  candidate,{attemptId,snapshotGeneration:Number(generation)},
+  {proposal:Buffer.from(proposalHex,'hex').toString('utf8'),canonicalRecord:Buffer.from(recordHex,'hex').toString('utf8'),evidenceDigest:evidence});
+ assert.equal(p.execution,'disabled');
+ console.log([p.expectedPin.expectedRevision,p.expectedPin.expectedCheckpointDigest,p.nextPin.expectedRevision,p.nextPin.expectedCheckpointDigest,p.proposalDigest].join('|'));
+}
 function main(args:readonly string[]){
  if(args[0]==='prepare'&&args.length===2)prepare(args[1]);
  else if(args[0]==='recover'&&args.length===5)recover(args[1],args[2],args[3],args[4]);
  else if(args[0]==='next'&&args.length===4&&args[3]==='2')emit(readInput(args[1]),args[2],2);
  else if(args[0]==='recover-next'&&args.length===7)recover(args[1],args[2],args[3],args[4],args[5],2,args[6]);
+ else if(args[0]==='advance-pin'&&args.length===8)advancePin(args[1],args[2],args[3],args[4],args[5],args[6],args[7]);
  else throw Error('INVALID_SIGNED_FIXTURE_ARGUMENTS');
 }
 main(process.argv.slice(2));
