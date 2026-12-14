@@ -45,7 +45,8 @@ test('bad signature, wrong key, tampering and independently pinned fork rejected
  const fork=signed({...lastBody,namespaces:[{...m2,inventoryDigest:h('f')},second]});assert.throws(()=>review(trust,claims,[first,fork],fork.body.namespaces,now));
 });
 test('truncation, replay, broken predecessor and stale latest checkpoint denied',()=>{
- assert.throws(()=>review(trust,claims,[first],firstBody.namespaces,now));assert.throws(()=>review(trust,claims,[last,first],lastBody.namespaces,now));assert.throws(()=>review(trust,claims,[first,last],lastBody.namespaces,now+11000));
+ assert.throws(()=>review(trust,claims,[first],firstBody.namespaces,now));assert.throws(()=>review(trust,claims,[last,first],lastBody.namespaces,now));
+ assert.throws(()=>review(trust,claims,[first,last],lastBody.namespaces,now+11000));
  assert.throws(()=>verifyLast({previousDigest:h('a')}));assert.throws(()=>verifyLast({issuedAt:now+1}));
  // Even authentic historical signatures are not current against this pin.
  assert.throws(()=>review(trust,claims.slice(0,6),[first],firstBody.namespaces,now));
@@ -56,7 +57,8 @@ test('registry rollback, mutated allocation, wrong prefix and extra unseen alloc
  assert.throws(()=>review(trust,[...claims,claim(12,'barrier',12,other,null,h('f'))],[first,last],lastBody.namespaces,now));
 });
 test('checkpoint cannot omit allocated namespaces or replace the supplied current manifest',()=>{
- assert.throws(()=>verifyLast({namespaces:[m2]},[m2]));assert.throws(()=>verifyLast({namespaces:[m2,m2,second]}));assert.throws(()=>review(trust,claims,[first,last],[m2],now));assert.throws(()=>review(trust,claims,[first,last],[{...m2,inventoryDigest:h('f')},second],now));
+ assert.throws(()=>verifyLast({namespaces:[m2]},[m2]));assert.throws(()=>verifyLast({namespaces:[m2,m2,second]}));
+ assert.throws(()=>review(trust,claims,[first,last],[m2],now));assert.throws(()=>review(trust,claims,[first,last],[{...m2,inventoryDigest:h('f')},second],now));
 });
 test('membership changes, counter rollback and same-count journal substitution denied',()=>{
  for(const patch of [{membershipRevision:2},{membershipDigest:h('f')},{commitCount:2},{pairedCount:0},{namespaceCount:1},{commitCount:m.commitCount,chronologyHead:h('f')},{commitCount:m.commitCount,chronologyHead:m.chronologyHead,joinedDigest:h('f')},{chronologyHead:m.chronologyHead},{inventoryDigest:m.inventoryDigest}]){
