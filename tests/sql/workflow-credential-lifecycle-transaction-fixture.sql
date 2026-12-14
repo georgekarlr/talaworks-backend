@@ -113,7 +113,7 @@ DECLARE head bigint;n bigint;epoch_now integer;v tw_lineage_fixture.nodes%rowtyp
 BEGIN
  IF p_namespace IS NULL OR p_namespace!~'^[a-f0-9]{64}$' OR p_sequence IS NULL OR p_sequence<0 OR p_epoch IS NULL OR p_epoch NOT IN (1,2)
  OR p_id IS NULL OR p_kind IS NULL OR p_kind NOT IN ('register-key','retire-key','admit','dispatch','uncertain','issued','never-dispatched','close','begin-barrier')
- OR EXISTS(SELECT 1 FROM unnest(ARRAY[p_request,p_outcome,p_drain,p_unusable,p_inventory,p_exclusion]) x(v) WHERE v IS NOT NULL AND v!~'^[a-f0-9]{64}$')
+ OR EXISTS(SELECT 1 FROM unnest(ARRAY[p_request,p_outcome,p_drain,p_unusable,p_inventory,p_exclusion]) AS x(candidate_digest) WHERE x.candidate_digest IS NOT NULL AND x.candidate_digest!~'^[a-f0-9]{64}$')
  THEN RAISE EXCEPTION 'Invalid lifecycle fixture event' USING errcode='22023';END IF;
  PERFORM 1 FROM tw_lineage_fixture.budget WHERE singleton FOR UPDATE;
  IF NOT FOUND THEN RAISE EXCEPTION 'Fixture budget missing';END IF;
