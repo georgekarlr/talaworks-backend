@@ -258,6 +258,7 @@ signed_vector="$(node --experimental-strip-types scripts/disposable-signed-check
 IFS='|' read -r sid stream issuer key genesis n registry_head snap issued expires clock pp rr pd rd <<<"$signed_vector"
 [[ "$sid" == "$(uid 950)" && "$stream" == "$(uid 900)" && "$issuer" == "$(uid 901)" && "$key" =~ ^302a300506032b6570032100[a-f0-9]{64}$ && "$genesis" =~ ^[a-f0-9]{64}$ && "$n" =~ ^[0-9]+$ && "$registry_head" =~ ^[a-f0-9]{64}$ && "$snap" =~ ^[a-f0-9]{64}$ && "$issued" =~ ^[0-9]+$ && "$expires" =~ ^[0-9]+$ && "$clock" =~ ^[0-9]+$ && "$pp" =~ ^[a-f0-9]+$ && "$rr" =~ ^[a-f0-9]+$ && "$pd" =~ ^[a-f0-9]{64}$ && "$rd" =~ ^[a-f0-9]{64}$ ]]
 run "BEGIN; INSERT INTO tw_signed_fixture.anchor VALUES(true,'$stream','$issuer','$key','$genesis',$n,'$registry_head','$snap',1); INSERT INTO tw_signed_fixture.head VALUES(true,0,'$genesis'); COMMIT;"
+run "SELECT tw_signed_fixture.register_snapshot(1,$n,'$registry_head','$snap')"
 run "INSERT INTO tw_signed_fixture.attempts(attempt_id,proposal_bytes,canonical_record,issued_at,expires_at) VALUES('$sid',decode('$pp','hex'),decode('$rr','hex'),$issued,$expires)"
 assert_true "SELECT proposal_digest='$pd' AND record_digest='$rd' FROM tw_signed_fixture.attempts WHERE attempt_id='$sid'"
 signed_lookup() { query "SELECT tw_signed_fixture.lookup('$sid','$1','$2')"; }
@@ -281,4 +282,43 @@ receipt="$(signed_lookup "$pd" "$rd")"
 [[ "$(node --experimental-strip-types scripts/disposable-signed-checkpoint-publication.ts recover "$work/signed-input.json" "$stored_proposal" "$stored_record" "$receipt")" == committed-reference ]]
 assert_true "SELECT revision=1 AND record_digest='$rd' FROM tw_signed_fixture.head"
 echo 'PASS signed full mixed-lane manifest, independent genesis pin and post-restart signature verification'
+# Phase 37: advance with a second fully reviewed signed revision.
+first_record="$stored_record"; first_pd="$pd"; first_rd="$rd"; first_sid="$sid"
+next_input="$work/signed-input.json.next"
+next_vector="$(node --experimental-strip-types scripts/disposable-signed-checkpoint-publication.ts next "$next_input" "$(uid 951)" 2)"
+loser_vector="$(node --experimental-strip-types scripts/disposable-signed-checkpoint-publication.ts next "$next_input" "$(uid 952)" 2)"
+IFS='|' read -r sid2 stream2 issuer2 key2 prev2 count2 head2 snap2 issued2 expires2 clock2 pp2 rr2 pd2 rd2 <<<"$next_vector"
+IFS='|' read -r sid3 stream3 issuer3 key3 prev3 count3 head3 snap3 issued3 expires3 clock3 pp3 rr3 pd3 rd3 <<<"$loser_vector"
+[[ "$sid2" == "$(uid 951)" && "$sid3" == "$(uid 952)" && "$stream2" == "$stream" && "$issuer2" == "$issuer" && "$key2" == "$key" && "$prev2" == "$first_rd" && "$count2" =~ ^[0-9]+$ && "$count2" == "$((n+2))" && "$head2" =~ ^[a-f0-9]{64}$ && "$snap2" =~ ^[a-f0-9]{64}$ && "$issued2" =~ ^[0-9]+$ && "$expires2" =~ ^[0-9]+$ && "$clock2" =~ ^[0-9]+$ && "$pp2" =~ ^[a-f0-9]+$ && "$rr2" =~ ^[a-f0-9]+$ && "$pd2" =~ ^[a-f0-9]{64}$ && "$rd2" =~ ^[a-f0-9]{64}$ ]]
+[[ "$stream3|$issuer3|$key3|$prev3|$count3|$head3|$snap3|$issued3|$expires3|$clock3|$rr3|$rd3" == "$stream2|$issuer2|$key2|$prev2|$count2|$head2|$snap2|$issued2|$expires2|$clock2|$rr2|$rd2" && "$pp3" =~ ^[a-f0-9]+$ && "$pd3" =~ ^[a-f0-9]{64}$ && "$pd3" != "$pd2" ]]
+expect_failure 40001 "SELECT tw_signed_fixture.register_snapshot(3,$count2,'$head2','$snap2')"
+[[ "$(query "SELECT tw_signed_fixture.register_snapshot(2,$count2,'$head2','$snap2')")" == 2 ]]
+run "INSERT INTO tw_signed_fixture.attempts(attempt_id,proposal_bytes,canonical_record,issued_at,expires_at) VALUES('$sid2',decode('$pp2','hex'),decode('$rr2','hex'),$issued2,$expires2),('$sid3',decode('$pp3','hex'),decode('$rr3','hex'),$issued3,$expires3)"
+expect_failure P0001 "SELECT tw_signed_fixture.publish('$sid3','$pd3',$clock3,true)"
+assert_true "SELECT revision=1 AND record_digest='$first_rd' FROM tw_signed_fixture.head"
+# Existing race helper recognizes the checkpoint schema in its activity probe.
+# Wrap the statements in a test-only named function with that prefix.
+run "CREATE FUNCTION tw_checkpoint_fixture.publish_signed(p_id uuid,p_proposal text,p_now bigint) RETURNS bigint LANGUAGE sql SECURITY INVOKER SET search_path='' AS 'SELECT tw_signed_fixture.publish(p_id,p_proposal,p_now)'"
+race signed-successor "SELECT tw_checkpoint_fixture.publish_signed('$sid2','$pd2',$clock2)" "SELECT tw_checkpoint_fixture.publish_signed('$sid3','$pd3',$clock3)" 40001
+expect_failure 42501 "DELETE FROM tw_signed_fixture.attempts WHERE attempt_id='$sid3'"
+expect_failure 23514 "UPDATE tw_signed_fixture.head SET revision=1,record_digest='$first_rd'"
+env -i PATH="$PATH" LANG=C pg_ctl -D "$data" -m fast -w -t 10 stop >/dev/null
+env -i PATH="$PATH" LANG=C pg_ctl -D "$data" -l "$work/server.log" -w -t 10 start -o "-c fsync=on -c synchronous_commit=on -c listen_addresses='' -k $socket -p $port" >/dev/null
+first_actual="$(query "SELECT encode(a.canonical_record,'hex') FROM tw_signed_fixture.attempts a JOIN tw_signed_fixture.records r USING(attempt_id) WHERE r.revision=1")"
+[[ "$first_actual" == "$first_record" ]]
+[[ "$(query "SELECT tw_signed_fixture.lookup('$first_sid','$first_pd','$first_rd')")" == "$receipt" ]]
+for candidate in 2 3; do
+ if [[ "$candidate" == 2 ]]; then
+  candidate_id="$sid2"; candidate_pp="$pp2"; candidate_rr="$rr2"; candidate_pd="$pd2"; candidate_rd="$rd2"; expected=committed-reference
+ else
+  candidate_id="$sid3"; candidate_pp="$pp3"; candidate_rr="$rr3"; candidate_pd="$pd3"; candidate_rd="$rd3"; expected=unknown
+ fi
+ actual="$(query "SELECT encode(proposal_bytes,'hex'),encode(canonical_record,'hex'),proposal_digest,record_digest FROM tw_signed_fixture.attempts WHERE attempt_id='$candidate_id'")"
+ IFS='|' read -r actual_pp actual_rr actual_pd actual_rd <<<"$actual"
+ [[ "$actual_pp|$actual_rr|$actual_pd|$actual_rd" == "$candidate_pp|$candidate_rr|$candidate_pd|$candidate_rd" ]]
+ outcome="$(query "SELECT tw_signed_fixture.lookup('$candidate_id','$actual_pd','$actual_rd')")"
+ [[ "$(node --experimental-strip-types scripts/disposable-signed-checkpoint-publication.ts recover-next "$next_input" "$actual_pp" "$actual_rr" "$outcome" "$candidate_id" "$first_actual")" == "$expected" ]]
+done
+assert_true "SELECT (SELECT count(*) FROM tw_signed_fixture.snapshots)=2 AND (SELECT count(*) FROM tw_signed_fixture.records)=2 AND (SELECT count(*) FROM tw_signed_fixture.attempts)=3 AND (SELECT revision=2 AND record_digest='$rd2' FROM tw_signed_fixture.head)"
+echo 'PASS signed successor continuity, competing attempt retention and two-revision recovery'
 echo 'Synthetic references only; no signature authority, provider I/O or deployment.'

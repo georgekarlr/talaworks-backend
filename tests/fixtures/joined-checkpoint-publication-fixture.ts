@@ -82,7 +82,7 @@ function allRows(namespaceAttempts:readonly unknown[]=namespaceRows,pairedAttemp
 import {generateKeyPairSync,sign} from 'node:crypto';
 import {deriveJoinedCheckpointSnapshot,reviewJoinedHistoricalCheckpointPublication as publishJoined} from '../../src/storage/workflow-checkpoint-coverage-review.ts';
 import {deriveNamespaceRegistryCoverage,reviewRegistryCoverage} from '../../src/storage/workflow-registry-coverage-review.ts';
-import {checkpointGenesis,checkpointSigningMessage} from '../../src/storage/workflow-checkpoint-lifecycle-review.ts';
+import {checkpointGenesis,checkpointSigningMessage,checkpointRecordDigest} from '../../src/storage/workflow-checkpoint-lifecycle-review.ts';
 export function publicationFixture(){
  const snapshot={namespaceId:id(800),inventory:allRows()};
  const derived=deriveJoinedCheckpointSnapshot(snapshot),remaining=[...deriveNamespaceRegistryCoverage(derived.projection).allocations];
@@ -98,4 +98,25 @@ export function publicationFixture(){
   namespaces:coverage.manifests.map(m=>({...m,joinedDigest:derived.joinedDigest})),issuedAt:now-1000,expiresAt:now+10000};
  function signed(candidate:typeof body){return {body:candidate,signature:sign(null,Buffer.from(checkpointSigningMessage(candidate)),privateKey).toString('hex')};}
  return {snapshot,derived,body,signed,input:{trust:{streamId,issuerId,publicKeySpkiHex,expectedRevision:0,expectedCheckpointDigest},registry,history:[signed(body)],before:[],after:[snapshot],now}};
+}
+
+export function successorPublicationFixture(f:ReturnType<typeof publicationFixture>){
+ const i=f.snapshot.inventory;
+ const namespaceEvent=ne(i.joined.namespaceEvents.length+1,'register-key',{keyRef:id(701),role:'transfer'});
+ const commit={commitId:id(702),ordinal:i.commits.length+1,previousDigest:i.checkpoint.headDigest,namespaceEvent,objectId:null,objectEvent:null};
+ const nextCheckpoint={commitCount:commit.ordinal,headDigest:chronologyCommitDigest(commit)};
+ const snapshot={...f.snapshot,inventory:{...i,joined:{...i.joined,namespaceEvents:[...i.joined.namespaceEvents,namespaceEvent]},
+  commits:[...i.commits,commit],checkpoint:nextCheckpoint,
+  inventoryCheckpoint:crossLaneInventoryCheckpoint(nextCheckpoint.headDigest,i.pairedAttempts,i.namespaceAttempts)}};
+ const derived=deriveJoinedCheckpointSnapshot(snapshot);
+ const existing=new Set(f.input.registry.map(c=>c.id));
+ const added=deriveNamespaceRegistryCoverage(derived.projection).allocations.filter(c=>!existing.has(c.id));
+ if(added.length!==2||added.some(c=>c.ownerId!==null))throw Error('Unexpected successor allocation');
+ const registry=[...f.input.registry,...added.map((c,index)=>({...c,ordinal:f.input.registry.length+index+1}))];
+ const coverage=reviewRegistryCoverage(f.body.streamId,registry,[derived.projection]);
+ const previousDigest=checkpointRecordDigest(f.input.history[0]),now=f.input.now+2000;
+ const body={...f.body,revision:2,previousDigest,registryCount:coverage.registryCount,registryHead:coverage.registryHead,
+  namespaces:coverage.manifests.map(m=>({...m,joinedDigest:derived.joinedDigest})),issuedAt:now-1000,expiresAt:now+10000};
+ return {trust:{...f.input.trust,expectedRevision:1,expectedCheckpointDigest:previousDigest},registry,
+  history:[...f.input.history,f.signed(body)],before:[f.snapshot],after:[snapshot],now};
 }
