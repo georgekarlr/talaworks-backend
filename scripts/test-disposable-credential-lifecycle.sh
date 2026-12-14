@@ -35,7 +35,11 @@ assert_true() { [[ "$(query "$1")" == t ]] || { echo 'Fixture invariant failed' 
 expect_failure() {
   local state="$1" statement="$2"
   if client -At -c "$statement" >"$work/failure.log" 2>&1; then echo 'Unexpected fixture success' >&2; exit 1; fi
-  grep -Eq "ERROR:[[:space:]]+$state:" "$work/failure.log"
+  if ! grep -Eq "ERROR:[[:space:]]+$state:" "$work/failure.log"; then
+    printf 'Expected SQLSTATE %s; actual synthetic fixture error:\n' "$state" >&2
+    cat "$work/failure.log" >&2
+    exit 1
+  fi
 }
 rid() { printf '30000000-0000-4000-8000-%012d' "$1"; }
 req="repeat('e',64)"
@@ -57,7 +61,7 @@ issued() { event "$1" "$2" "$3" issued "$4" ",p_request=>$req,p_outcome=>$proof"
 never() { event "$1" "$2" "$3" never-dispatched "$4" ",p_request=>$req,p_outcome=>$proof,p_exclusion=>$proof"; }
 close_token() { event "$1" "$2" "$3" close "$4" ",p_request=>$req,p_outcome=>$proof,p_drain=>$proof,p_unusable=>$proof,p_inventory=>$proof"; }
 retire() { event "$1" "$2" "$3" retire-key "$4" ",p_outcome=>$proof"; }
-rotate() { printf "SELECT tw_lineage_fixture.rotate_key(repeat('%s',64),%s,1,'%s','%s',%s)" "$1" "$2" "$(rid "$3")" "$(rid "$4")" "$proof"; }
+rotate() { printf "SELECT tw_lineage_fixture.rotate_key(repeat('%s',64),%s,%s,'%s','%s',%s)" "$1" "$2" "${5:-1}" "$(rid "$3")" "$(rid "$4")" "$proof"; }
 run() { query "$1" >/dev/null; }
 # Fixed synthetic statements only. Wait for the first actual row-lock holder,
 # then observe the second blocked by that specific backend before committing.
@@ -119,7 +123,8 @@ run "$(admit b 8 14 11 bucket-upload)"
 run "$(step b 9 1 dispatch 14)"
 race barrier-vs-dispatch "$(event b 10 1 begin-barrier 90)" "$(step b 10 1 dispatch 13)"
 expect_failure 42501 "$(step b 11 2 dispatch 13)"
-expect_failure 42501 "$(rotate b 11 10 15)"
+expect_failure 40001 "$(rotate b 11 10 15)"
+expect_failure 42501 "$(rotate b 11 10 15 2)"
 # Late bucket token observation remains outstanding in closing epoch.
 run "$(issued b 11 2 14)"
 expect_failure 42501 "$(close_token b 12 2 12)"

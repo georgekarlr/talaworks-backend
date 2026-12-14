@@ -35,7 +35,11 @@ assert_true() { [[ "$(query "$1")" == t ]] || { echo 'Fixture invariant failed' 
 expect_failure() {
   local state="$1" statement="$2"
   if client -At -c "$statement" >"$work/failure.log" 2>&1; then echo 'Unexpected fixture success' >&2; exit 1; fi
-  grep -Eq "ERROR:[[:space:]]+$state:" "$work/failure.log"
+  if ! grep -Eq "ERROR:[[:space:]]+$state:" "$work/failure.log"; then
+    printf 'Expected SQLSTATE %s; actual synthetic fixture error:\n' "$state" >&2
+    cat "$work/failure.log" >&2
+    exit 1
+  fi
 }
 org1=10000000-0000-4000-8000-000000000001
 org2=10000000-0000-4000-8000-000000000002

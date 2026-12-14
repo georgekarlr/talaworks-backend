@@ -116,7 +116,7 @@ BEGIN
   PERFORM 1 FROM tw_fencing_fixture.operations WHERE operation_id=p_id AND object_id=p_object AND org_id=p_org AND request_digest=p_digest;
   IF NOT FOUND THEN RAISE EXCEPTION 'Fixture operation mismatch' USING errcode='42501';END IF;
   SELECT kind INTO prior FROM tw_fencing_fixture.events WHERE object_id=p_object AND operation_id=p_id ORDER BY sequence DESC LIMIT 1;
-  IF prior IS DISTINCT FROM CASE WHEN p_kind='dispatch' THEN 'admit' ELSE 'dispatch' END
+  IF prior IS DISTINCT FROM (CASE WHEN p_kind='dispatch' THEN 'admit' ELSE 'dispatch' END)
   THEN RAISE EXCEPTION 'Fixture transition denied' USING errcode='42501';END IF;
  END IF;
  INSERT INTO tw_fencing_fixture.events(object_id,org_id,sequence,epoch,kind,operation_id,request_digest,fence_id)

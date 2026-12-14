@@ -30,7 +30,7 @@ test('late recovery and retirement candidate table-count prerequisites are conse
    assert.equal(count,expected,file);
    assert.match(source,new RegExp("relkind IN \\('r','p'\\)\\)<>"+expected+"\\b"),file);
   }
-  assert.equal([...source.matchAll(/^CREATE TABLE tw_identity\\.\\w+/gmi)].length,added,file);
+  assert.equal([...source.matchAll(/^CREATE TABLE tw_identity\.\w+/gmi)].length,added,file);
   count+=added;
  }
  assert.equal(count,81);
