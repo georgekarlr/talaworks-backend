@@ -7,8 +7,11 @@ type ReviewInput=Parameters<typeof reviewJoinedHistoricalCheckpointPublication>[
 const fail=():never=>{throw Error('JOINED_CHECKPOINT_PUBLICATION_ATTEMPT_INVALID');};
 // Digest of the complete decoded candidate registry and joined snapshots.
 // Order is intentionally significant. Not the Phase 24 synthetic SQL digest.
+export function joinedPublicationSnapshotBytes(streamId:unknown,registry:unknown,after:unknown){
+ return JSON.stringify(['joined-publication-snapshot-v1',snapshotChronologyData({streamId,registry,after})]);
+}
 export function joinedPublicationSnapshotDigest(streamId:unknown,registry:unknown,after:unknown){
- return createHash('sha256').update(JSON.stringify(['joined-publication-snapshot-v1',snapshotChronologyData({streamId,registry,after})])).digest('hex');
+ return createHash('sha256').update(joinedPublicationSnapshotBytes(streamId,registry,after)).digest('hex');
 }
 export function prepareJoinedCheckpointPublicationAttempt(raw:Readonly<{review:ReviewInput;attemptId:string;snapshotGeneration:number}>){
  const d=snapshotChronologyData(raw);

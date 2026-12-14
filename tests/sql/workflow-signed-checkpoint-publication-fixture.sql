@@ -21,13 +21,15 @@ CREATE TABLE tw_signed_fixture.anchor(
  snapshot_digest text NOT NULL CHECK(snapshot_digest~'^[a-f0-9]{64}$'),
  generation bigint NOT NULL CHECK(generation=1)
 );
--- Immutable snapshot reference generations, registered under the anchor lock.
--- Snapshot bytes and generation are independently reviewed in TypeScript.
+-- Immutable materialized generations, registered under the anchor lock.
+-- SQL binds exact bytes and digest; TypeScript replays the full joined review.
 CREATE TABLE tw_signed_fixture.snapshots(
  generation bigint PRIMARY KEY CHECK(generation BETWEEN 1 AND 128),
  registry_count bigint NOT NULL CHECK(registry_count BETWEEN 1 AND 4096),
  registry_head text NOT NULL CHECK(registry_head~'^[a-f0-9]{64}$'),
  snapshot_digest text NOT NULL CHECK(snapshot_digest~'^[a-f0-9]{64}$'),
+ snapshot_bytes bytea NOT NULL CHECK(octet_length(snapshot_bytes) BETWEEN 1 AND 8388608),
+ CHECK(snapshot_digest=encode(sha256(snapshot_bytes),'hex')),
  UNIQUE(generation,registry_count,registry_head,snapshot_digest)
 );
 CREATE TRIGGER immutable BEFORE UPDATE OR DELETE ON tw_signed_fixture.snapshots FOR EACH ROW EXECUTE FUNCTION tw_checkpoint_fixture.deny_history();
@@ -62,7 +64,7 @@ CREATE TRIGGER no_truncate BEFORE TRUNCATE ON tw_signed_fixture.attempts FOR EAC
 CREATE TRIGGER no_truncate BEFORE TRUNCATE ON tw_signed_fixture.records FOR EACH STATEMENT EXECUTE FUNCTION tw_checkpoint_fixture.deny_history();
 CREATE TRIGGER no_delete BEFORE DELETE ON tw_signed_fixture.head FOR EACH ROW EXECUTE FUNCTION tw_checkpoint_fixture.deny_history();
 CREATE TRIGGER no_truncate BEFORE TRUNCATE ON tw_signed_fixture.head FOR EACH STATEMENT EXECUTE FUNCTION tw_checkpoint_fixture.deny_history();
-CREATE FUNCTION tw_signed_fixture.register_snapshot(p_generation bigint,p_count bigint,p_head text,p_digest text) RETURNS bigint LANGUAGE plpgsql
+CREATE FUNCTION tw_signed_fixture.register_snapshot(p_generation bigint,p_count bigint,p_head text,p_digest text,p_bytes bytea) RETURNS bigint LANGUAGE plpgsql
  SECURITY INVOKER SET search_path='' AS $snapshot$
 DECLARE a tw_signed_fixture.anchor%rowtype;old tw_signed_fixture.snapshots%rowtype;h tw_signed_fixture.head%rowtype;
 BEGIN
@@ -77,7 +79,7 @@ BEGIN
  ELSIF p_generation IS DISTINCT FROM old.generation+1 OR h.revision<>old.generation OR p_count<=old.registry_count
  OR p_head IS NOT DISTINCT FROM old.registry_head OR p_digest IS NOT DISTINCT FROM old.snapshot_digest
  THEN RAISE EXCEPTION 'Stale signed snapshot generation' USING errcode='40001'; END IF;
- INSERT INTO tw_signed_fixture.snapshots VALUES(p_generation,p_count,p_head,p_digest);
+ INSERT INTO tw_signed_fixture.snapshots VALUES(p_generation,p_count,p_head,p_digest,p_bytes);
  RETURN p_generation;
 END $snapshot$;
 CREATE FUNCTION tw_signed_fixture.validate_attempt() RETURNS trigger LANGUAGE plpgsql

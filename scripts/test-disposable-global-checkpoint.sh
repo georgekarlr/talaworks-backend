@@ -258,7 +258,10 @@ signed_vector="$(node --experimental-strip-types scripts/disposable-signed-check
 IFS='|' read -r sid stream issuer key genesis n registry_head snap issued expires clock pp rr pd rd <<<"$signed_vector"
 [[ "$sid" == "$(uid 950)" && "$stream" == "$(uid 900)" && "$issuer" == "$(uid 901)" && "$key" =~ ^302a300506032b6570032100[a-f0-9]{64}$ && "$genesis" =~ ^[a-f0-9]{64}$ && "$n" =~ ^[0-9]+$ && "$registry_head" =~ ^[a-f0-9]{64}$ && "$snap" =~ ^[a-f0-9]{64}$ && "$issued" =~ ^[0-9]+$ && "$expires" =~ ^[0-9]+$ && "$clock" =~ ^[0-9]+$ && "$pp" =~ ^[a-f0-9]+$ && "$rr" =~ ^[a-f0-9]+$ && "$pd" =~ ^[a-f0-9]{64}$ && "$rd" =~ ^[a-f0-9]{64}$ ]]
 run "BEGIN; INSERT INTO tw_signed_fixture.anchor VALUES(true,'$stream','$issuer','$key','$genesis',$n,'$registry_head','$snap',1); INSERT INTO tw_signed_fixture.head VALUES(true,0,'$genesis'); COMMIT;"
-run "SELECT tw_signed_fixture.register_snapshot(1,$n,'$registry_head','$snap')"
+snapshot1_hex="$(node --experimental-strip-types scripts/disposable-signed-checkpoint-publication.ts materialize "$work/signed-input.json")"
+[[ "$snapshot1_hex" =~ ^[a-f0-9]+$ ]]
+expect_failure 23514 "SELECT tw_signed_fixture.register_snapshot(1,$n,'$registry_head','$snap',decode('00','hex'))"
+run "SELECT tw_signed_fixture.register_snapshot(1,$n,'$registry_head','$snap',decode('$snapshot1_hex','hex'))"
 run "INSERT INTO tw_signed_fixture.attempts(attempt_id,proposal_bytes,canonical_record,issued_at,expires_at) VALUES('$sid',decode('$pp','hex'),decode('$rr','hex'),$issued,$expires)"
 assert_true "SELECT proposal_digest='$pd' AND record_digest='$rd' FROM tw_signed_fixture.attempts WHERE attempt_id='$sid'"
 signed_lookup() { query "SELECT tw_signed_fixture.lookup('$sid','$1','$2')"; }
@@ -291,8 +294,13 @@ IFS='|' read -r sid2 stream2 issuer2 key2 prev2 count2 head2 snap2 issued2 expir
 IFS='|' read -r sid3 stream3 issuer3 key3 prev3 count3 head3 snap3 issued3 expires3 clock3 pp3 rr3 pd3 rd3 <<<"$loser_vector"
 [[ "$sid2" == "$(uid 951)" && "$sid3" == "$(uid 952)" && "$stream2" == "$stream" && "$issuer2" == "$issuer" && "$key2" == "$key" && "$prev2" == "$first_rd" && "$count2" =~ ^[0-9]+$ && "$count2" == "$((n+2))" && "$head2" =~ ^[a-f0-9]{64}$ && "$snap2" =~ ^[a-f0-9]{64}$ && "$issued2" =~ ^[0-9]+$ && "$expires2" =~ ^[0-9]+$ && "$clock2" =~ ^[0-9]+$ && "$pp2" =~ ^[a-f0-9]+$ && "$rr2" =~ ^[a-f0-9]+$ && "$pd2" =~ ^[a-f0-9]{64}$ && "$rd2" =~ ^[a-f0-9]{64}$ ]]
 [[ "$stream3|$issuer3|$key3|$prev3|$count3|$head3|$snap3|$issued3|$expires3|$clock3|$rr3|$rd3" == "$stream2|$issuer2|$key2|$prev2|$count2|$head2|$snap2|$issued2|$expires2|$clock2|$rr2|$rd2" && "$pp3" =~ ^[a-f0-9]+$ && "$pd3" =~ ^[a-f0-9]{64}$ && "$pd3" != "$pd2" ]]
-expect_failure 40001 "SELECT tw_signed_fixture.register_snapshot(3,$count2,'$head2','$snap2')"
-[[ "$(query "SELECT tw_signed_fixture.register_snapshot(2,$count2,'$head2','$snap2')")" == 2 ]]
+snapshot2_hex="$(node --experimental-strip-types scripts/disposable-signed-checkpoint-publication.ts materialize "$next_input")"
+[[ "$snapshot2_hex" =~ ^[a-f0-9]+$ ]]
+expect_failure 40001 "SELECT tw_signed_fixture.register_snapshot(3,$count2,'$head2','$snap2',decode('$snapshot2_hex','hex'))"
+expect_failure 23514 "SELECT tw_signed_fixture.register_snapshot(2,$count2,'$head2','$snap2',decode('$snapshot1_hex','hex'))"
+[[ "$(query "SELECT tw_signed_fixture.register_snapshot(2,$count2,'$head2','$snap2',decode('$snapshot2_hex','hex'))")" == 2 ]]
+expect_failure 42501 "UPDATE tw_signed_fixture.snapshots SET snapshot_bytes=decode('00','hex') WHERE generation=1"
+expect_failure 42501 "DELETE FROM tw_signed_fixture.snapshots WHERE generation=1"
 run "INSERT INTO tw_signed_fixture.attempts(attempt_id,proposal_bytes,canonical_record,issued_at,expires_at) VALUES('$sid2',decode('$pp2','hex'),decode('$rr2','hex'),$issued2,$expires2),('$sid3',decode('$pp3','hex'),decode('$rr3','hex'),$issued3,$expires3)"
 expect_failure P0001 "SELECT tw_signed_fixture.publish('$sid3','$pd3',$clock3,true)"
 assert_true "SELECT revision=1 AND record_digest='$first_rd' FROM tw_signed_fixture.head"
@@ -331,13 +339,28 @@ loser_actual="$(query "SELECT encode(proposal_bytes,'hex'),encode(canonical_reco
 IFS='|' read -r loser_pp loser_rr <<<"$loser_actual"
 loser_evidence="$(query "SELECT tw_signed_fixture.lookup('$sid3','$pd3','$rd3')")"
 [[ "$winner_evidence" =~ ^[a-f0-9]{64}$ && "$loser_evidence" == unknown ]]
+# Read persisted canonical materializations after restart, not the original input files.
+stored1="$(query "SELECT encode(snapshot_bytes,'hex'),snapshot_digest FROM tw_signed_fixture.snapshots WHERE generation=1")"
+stored2="$(query "SELECT encode(snapshot_bytes,'hex'),snapshot_digest FROM tw_signed_fixture.snapshots WHERE generation=2")"
+IFS='|' read -r material1 digest1 <<<"$stored1"
+IFS='|' read -r material2 digest2 <<<"$stored2"
+[[ "$material1|$digest1" == "$snapshot1_hex|$snap" && "$material2|$digest2" == "$snapshot2_hex|$snap2" ]]
+# Prove the advancement path cannot consult candidate fixture files.
+rm -- "$work/signed-input.json" "$next_input"
 psql_local -d postgres -c 'CREATE DATABASE tw_pin_fixture' >/dev/null
 # Remaining calls operate on the independent database. No publication tables.
 client() { psql_local -d tw_pin_fixture "$@"; }
 client -f tests/sql/workflow-checkpoint-trust-pin-fixture.sql >/dev/null
 run "BEGIN; INSERT INTO tw_pin_fixture.anchor VALUES(true,'$stream','$issuer','$key','$genesis'); INSERT INTO tw_pin_fixture.history(revision,digest) VALUES(0,'$genesis'); INSERT INTO tw_pin_fixture.head VALUES(true,0,'$genesis'); COMMIT;"
 pin() { query "SELECT a.stream_id,a.issuer_id,a.public_key,h.revision,h.digest FROM tw_pin_fixture.anchor a CROSS JOIN tw_pin_fixture.head h"; }
-review_pin() { node --experimental-strip-types scripts/disposable-signed-checkpoint-publication.ts advance-pin "$1" "$2" "$3" "$4" "$5" "$6" "$7"; }
+review_pin() {
+ local proposal="$1" record="$2" evidence="$3" attempt="$4" generation="$5" trusted="$6"
+ if [[ "$generation" == 1 ]]; then
+  node --experimental-strip-types scripts/disposable-signed-checkpoint-publication.ts advance-materialized-pin "$trusted" "$attempt" 1 "$clock" "$proposal" "$record" "$evidence" "$material1" "$digest1" - - -
+ else
+  node --experimental-strip-types scripts/disposable-signed-checkpoint-publication.ts advance-materialized-pin "$trusted" "$attempt" 2 "$clock2" "$proposal" "$record" "$evidence" "$material2" "$digest2" "$material1" "$digest1" "$first_actual"
+ fi
+}
 pin_statement() {
  local er ed nr nd proposal
  IFS='|' read -r er ed nr nd proposal <<<"$1"
@@ -348,8 +371,8 @@ pin0="$(pin)"
 [[ "$pin0" == "$stream|$issuer|$key|0|$genesis" ]]
 assert_true "SELECT to_regnamespace('tw_signed_fixture') IS NULL"
 # Skipping the independently stored genesis pin is not allowed.
-if review_pin "$next_input" "$winner_pp" "$winner_rr" "$winner_evidence" "$sid2" 2 "$pin0" >"$work/pin-skip.log" 2>&1; then echo 'Skipped pin accepted' >&2; exit 1; fi
-step1="$(review_pin "$work/signed-input.json" "$stored_proposal" "$stored_record" "$receipt" "$first_sid" 1 "$pin0")"
+if review_pin "$winner_pp" "$winner_rr" "$winner_evidence" "$sid2" 2 "$pin0" >"$work/pin-skip.log" 2>&1; then echo 'Skipped pin accepted' >&2; exit 1; fi
+step1="$(review_pin "$stored_proposal" "$stored_record" "$receipt" "$first_sid" 1 "$pin0")"
 [[ "$step1" == "0|$genesis|1|$first_rd|$first_pd" ]]
 expect_failure P0001 "$(pin_statement "$step1" true)"
 [[ "$(pin)" == "$pin0" ]]
@@ -360,8 +383,8 @@ run "$(pin_statement "$step1" false)"
 pin1="$(pin)"
 [[ "$pin1" == "$stream|$issuer|$key|1|$first_rd" ]]
 expect_failure 40001 "$(pin_statement "$step1" false)"
-if review_pin "$next_input" "$loser_pp" "$loser_rr" "$loser_evidence" "$sid3" 2 "$pin1" >"$work/pin-unknown.log" 2>&1; then echo 'Unknown publication accepted' >&2; exit 1; fi
-step2="$(review_pin "$next_input" "$winner_pp" "$winner_rr" "$winner_evidence" "$sid2" 2 "$pin1")"
+if review_pin "$loser_pp" "$loser_rr" "$loser_evidence" "$sid3" 2 "$pin1" >"$work/pin-unknown.log" 2>&1; then echo 'Unknown publication accepted' >&2; exit 1; fi
+step2="$(review_pin "$winner_pp" "$winner_rr" "$winner_evidence" "$sid2" 2 "$pin1")"
 [[ "$step2" == "1|$first_rd|2|$rd2|$pd2" ]]
 # Both contenders use the same verified predecessor; only one CAS commits.
 race pin-advance "$(pin_statement "$step2" false)" "$(pin_statement "$step2" false)" 40001 tw_pin_fixture
@@ -377,5 +400,6 @@ env -i PATH="$PATH" LANG=C pg_ctl -D "$data" -l "$work/server.log" -w -t 10 star
 expect_failure 40001 "$(pin_statement "$step2" false)"
 assert_true "SELECT count(*)=3 AND count(*) FILTER(WHERE revision=1 AND digest='$first_rd' AND previous_digest='$genesis' AND proposal_digest='$first_pd')=1 AND count(*) FILTER(WHERE revision=2 AND digest='$rd2' AND previous_digest='$first_rd' AND proposal_digest='$pd2')=1 FROM tw_pin_fixture.history"
 echo 'PASS independent synthetic pin database, exact signed readback, atomic CAS and controlled restart'
+echo 'PASS persisted canonical snapshot bytes, predecessor replay and pin advancement without candidate files'
 
 echo 'Synthetic references only; no signature authority, provider I/O or deployment.'

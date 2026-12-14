@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import {readFileSync,writeFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 import {publicationFixture,successorPublicationFixture} from '../tests/fixtures/joined-checkpoint-publication-fixture.ts';
-import {prepareJoinedCheckpointPublicationAttempt} from '../src/storage/workflow-joined-checkpoint-publication-attempt-review.ts';
+import {prepareJoinedCheckpointPublicationAttempt,joinedPublicationSnapshotBytes} from '../src/storage/workflow-joined-checkpoint-publication-attempt-review.ts';
+import {reviewMaterializedCheckpointTrustPinAdvance} from '../src/storage/workflow-materialized-checkpoint-review.ts';
 import {reviewCheckpointPublicationRecovery} from '../src/storage/workflow-checkpoint-publication-attempt-review.ts';
 import {checkpointRecordDigest,checkpointSigningMessage} from '../src/storage/workflow-checkpoint-lifecycle-review.ts';
 import {reviewCheckpointTrustPinAdvance} from '../src/storage/workflow-checkpoint-trust-pin-review.ts';
@@ -83,12 +84,50 @@ function advancePin(path:string,proposalHex:string,recordHex:string,evidence:str
  assert.equal(p.execution,'disabled');
  console.log([p.expectedPin.expectedRevision,p.expectedPin.expectedCheckpointDigest,p.nextPin.expectedRevision,p.nextPin.expectedCheckpointDigest,p.proposalDigest].join('|'));
 }
+// Materialization originates from the isolated test fixture at registration;
+// recovery below reconstructs review inputs exclusively from persisted bytes.
+function materialize(path:string){
+ const i=readInput(path);
+ console.log(hex(joinedPublicationSnapshotBytes(i.trust.streamId,i.registry,i.after)));
+}
+function decodeHex(value:string){
+ assert.match(value,/^(?:[a-f0-9]{2})+$/);
+ return Buffer.from(value,'hex').toString('utf8');
+}
+function recordFromHex(value:string){
+ const raw=decodeHex(value),[domain,message,signature]=JSON.parse(raw);
+ assert.equal(domain,'checkpoint-record-v1');
+ assert.equal(raw,JSON.stringify([domain,message,signature]));
+ const [signDomain,body]=JSON.parse(message);
+ assert.equal(signDomain,'checkpoint-signing-v1');assert.equal(message,checkpointSigningMessage(body));
+ const record={body,signature};
+ assert.equal(checkpointRecordDigest(record),sha(raw));
+ return record;
+}
+function advanceMaterializedPin(pinText:string,attemptId:string,generation:string,clock:string,proposalHex:string,recordHex:string,evidence:string,currentHex:string,currentDigest:string,priorHex:string,priorDigest:string,priorRecordHex:string){
+ assert.ok(validAttempt(attemptId));assert.match(generation,/^[12]$/);assert.match(clock,/^[0-9]+$/);
+ const [streamId,issuerId,publicKeySpkiHex,revision,expectedCheckpointDigest,...extra]=pinText.split('|');
+ assert.equal(extra.length,0);assert.match(revision,/^(0|1|2)$/);
+ assert.equal(Number(generation),Number(revision)+1);
+ const current={bytes:decodeHex(currentHex),digest:currentDigest},record=recordFromHex(recordHex);
+ const hasPrior=generation==='2';
+ if(!hasPrior)assert.deepEqual([priorHex,priorDigest,priorRecordHex],['-','-','-']);
+ const prior=hasPrior?{bytes:decodeHex(priorHex),digest:priorDigest}:null;
+ const history=hasPrior?[recordFromHex(priorRecordHex),record]:[record];
+ const p=reviewMaterializedCheckpointTrustPinAdvance({streamId,issuerId,publicKeySpkiHex,expectedRevision:Number(revision),expectedCheckpointDigest},
+  history,Number(clock),{attemptId,snapshotGeneration:Number(generation)},current,prior,
+  {proposal:decodeHex(proposalHex),canonicalRecord:decodeHex(recordHex),evidenceDigest:evidence});
+ assert.equal(p.execution,'disabled');
+ console.log([p.expectedPin.expectedRevision,p.expectedPin.expectedCheckpointDigest,p.nextPin.expectedRevision,p.nextPin.expectedCheckpointDigest,p.proposalDigest].join('|'));
+}
 function main(args:readonly string[]){
  if(args[0]==='prepare'&&args.length===2)prepare(args[1]);
  else if(args[0]==='recover'&&args.length===5)recover(args[1],args[2],args[3],args[4]);
  else if(args[0]==='next'&&args.length===4&&args[3]==='2')emit(readInput(args[1]),args[2],2);
  else if(args[0]==='recover-next'&&args.length===7)recover(args[1],args[2],args[3],args[4],args[5],2,args[6]);
  else if(args[0]==='advance-pin'&&args.length===8)advancePin(args[1],args[2],args[3],args[4],args[5],args[6],args[7]);
+ else if(args[0]==='materialize'&&args.length===2)materialize(args[1]);
+ else if(args[0]==='advance-materialized-pin'&&args.length===13)advanceMaterializedPin(args[1],args[2],args[3],args[4],args[5],args[6],args[7],args[8],args[9],args[10],args[11],args[12]);
  else throw Error('INVALID_SIGNED_FIXTURE_ARGUMENTS');
 }
 main(process.argv.slice(2));
