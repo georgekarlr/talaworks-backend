@@ -15,6 +15,8 @@ function shape(v:unknown,fields:string):v is Ref{
 }
 function exact(v:unknown,fields:string){if(!shape(v,fields))return fail();return v;}
 function array(v:unknown,limit:number):readonly unknown[]{if(!Array.isArray(v)||v.length>limit)return fail();return v;}
+const digest=(v:unknown)=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
+type Allocation=Readonly<{id:string;kind:string;ownerId:string|null;bindingDigest:string}>;
 type Lane='paired'|'namespace';
 function rows(paired:unknown,namespace:unknown){
  function lane(raw:unknown,lane:Lane){return array(raw,256).map(v=>{
@@ -76,9 +78,16 @@ export function reviewCrossLaneInventory(raw:unknown){
   }else{if(c||e.entry.handoff!==null)return fail();reserve(e.attemptId,'attempt',e.attemptId);}
   return {...e,observations,outcome};
  });
+ const allocations=new Map<string,Allocation>();
+ function allocate(id:string,kind:string,ownerId:string|null,bindingDigest:string){
+  const value=Object.freeze({id,kind,ownerId,bindingDigest}),old=allocations.get(id);
+  if(old&&JSON.stringify(old)!==JSON.stringify(value))return fail();allocations.set(id,value);
+ }
  let receiptReferences=0,handoffs=0,providerReferences=0,committed=0,rejected=0,unknown=0,conflicted=0;
  for(const e of reviewed){
   const {attemptId,prepared,outcome}=e;
+  const operation=prepared.request.operationId;if(!id(operation))return fail();
+  allocate(attemptId,'attempt-commit',operation,prepared.proposalDigest);
   const receiptIds=new Set<string>(),providerIds=new Set<string>();
   if(outcome.status==='committed-reference')committed++;
   else if(outcome.status==='rejected-reference')rejected++;
@@ -91,7 +100,7 @@ export function reviewCrossLaneInventory(raw:unknown){
     (r.kind!=='committed'&&r.kind!=='rejected-final')||!id(r.recordId)||!hash(r.evidenceDigest))continue;
    if(r.recordId===attemptId){
     if(commitById.has(attemptId)&&(r.kind!=='committed'||outcome.status!=='committed-reference'))return fail();
-   }else reserve(r.recordId,'receipt',attemptId,true);
+   }else {reserve(r.recordId,'receipt',attemptId,true);allocate(r.recordId,'receipt',attemptId,digest(['receipt-identity-v1',prepared.proposalDigest,r.recordId]));}
    receiptIds.add(r.recordId);
   }
   receiptReferences+=receiptIds.size;
@@ -102,14 +111,16 @@ export function reviewCrossLaneInventory(raw:unknown){
   reserve(metadata.handoffId,'handoff',attemptId);handoffs++;
   const bound=prepareBoundDispatchHandoff(prepared,e.observations,metadata);
   reviewBoundDispatchHandoff(prepared,e.observations,metadata,history);
+  allocate(metadata.handoffId,'handoff',attemptId,bound.handoffDigest);
   for(const rawEvent of history){
    const event=record(rawEvent),p=event.proof;
    if((event.kind!=='response'&&event.kind!=='reconciliation')||!shape(p,'handoffDigest,recordId,outcomeDigest')||
     p.handoffDigest!==bound.handoffDigest||!id(p.recordId)||!hash(p.outcomeDigest))continue;
    reserve(p.recordId,'provider-outcome',attemptId,true);providerIds.add(p.recordId);
+   allocate(p.recordId,'provider-outcome',metadata.handoffId,digest(['provider-outcome-identity-v1',bound.handoffDigest,p.recordId]));
   }
   providerReferences+=providerIds.size;
  }
  return Object.freeze({status:'inventory-references-only' as const,execution:'disabled' as const,checkpoint:expected,
-  committed,rejected,unknown,conflicted,handoffs,receiptReferences,providerReferences});
+  committed,rejected,unknown,conflicted,handoffs,receiptReferences,providerReferences,allocations:Object.freeze([...allocations.values()])});
 }
