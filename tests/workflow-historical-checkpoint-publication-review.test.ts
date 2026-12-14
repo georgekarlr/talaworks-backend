@@ -110,3 +110,27 @@ test('candidate signature, freshness and manifest are independently checked',()=
  const f=fixture();const wrong=generateKeyPairSync('ed25519');const bad={...f.history[1],signature:sign(null,Buffer.from(checkpointSigningMessage(f.history[1].body)),wrong.privateKey).toString('hex')};
  assert.throws(()=>publish({...f,history:[first,bad]}));assert.throws(()=>publish({...f,now:now+10001}));assert.throws(()=>publish({...f,after:[{projection:after,joinedDigest:h('f')}]}));
 });
+test('signed candidate cannot record a send boundary for a retired root',()=>{
+ const r=rows[3],h0=r.handoff!;
+ // Start with a pinned predecessor which recorded only the ownership claim.
+ const prior=projection(oldChronology,[...oldRows.slice(0,3),{...r,handoff:{...h0,history:h0.history.slice(0,1),positions:[6]}},pending]);
+ const next=projection(chronology,[...rows.slice(0,3),{...r,handoff:{...h0,positions:[6,7,10]}},rows[4],rejected]);
+ const priorClaims=registry(prior),priorRecord=revision(prior,priorClaims,1,genesis,h('1'));
+ const nextClaims=appendClaims(next),pin=checkpointRecordDigest(priorRecord);
+ const candidate=revision(next,nextClaims,2,pin,h('2'));
+ assert.throws(()=>publish({trust:{...trust,expectedCheckpointDigest:pin},registry:nextClaims,history:[priorRecord,candidate],before:[{projection:prior,joinedDigest:h('1')}],after:[{projection:next,joinedDigest:h('2')}],now}),/NAMESPACE_ISSUANCE_REVIEW_INVALID/);
+});
+test('signed candidate cannot explain issuance with an observation after the issued commit',()=>{
+ const r=rows[3],h0=r.handoff!;
+ const next=projection(chronology,[...rows.slice(0,3),{...r,handoff:{...h0,positions:[6,6,11]}},rows[4],rejected]);
+ assert.throws(()=>publish(fixture(next)),/NAMESPACE_ISSUANCE_REVIEW_INVALID/);
+});
+test('signed candidate cannot replace a new namespace commit digest with a fabricated proposal reference',()=>{
+ const request={...rows[4].request,nextCommitDigest:h('9')};
+ const next=projection(chronology,[...rows.slice(0,4),{...rows[4],request,observations:observations(request)},rejected]);
+ assert.throws(()=>publish(fixture(next)),/NAMESPACE_ISSUANCE_REVIEW_INVALID/);
+});
+test('signed candidate cannot close an issuance with an unresolved handoff',()=>{
+ const r=rows[3],h0=r.handoff!,next=projection(chronology,[...rows.slice(0,3),{...r,handoff:{...h0,history:h0.history.slice(0,2),positions:[6,6]}},rows[4],rejected]);
+ assert.throws(()=>publish(fixture(next)));
+});

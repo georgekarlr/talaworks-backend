@@ -1,6 +1,7 @@
 // Inactive candidate review, not publication, durable CAS or a signing port.
 import {snapshotChronologyData} from './workflow-commit-chronology-review.ts';
 import {reviewRegistryCoverage} from './workflow-registry-coverage-review.ts';
+import {namespaceIssuanceCheckpoint,reviewNamespaceIssuanceBindings} from './workflow-namespace-issuance-review.ts';
 import {checkpointGenesis,checkpointRecordDigest,checkpointSigningMessage,reviewCheckpointLifecycle} from './workflow-checkpoint-lifecycle-review.ts';
 const fail=():never=>{throw Error('HISTORICAL_CHECKPOINT_INVALID');};
 const hash=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
@@ -51,6 +52,17 @@ function snapshotSet(streamId:unknown,registry:readonly unknown[],raw:unknown){
  const manifests=coverage.manifests.map(m=>{const joinedDigest=joined.get(m.namespaceDigest);if(!joinedDigest)return fail();return Object.freeze({...m,joinedDigest});});
  return {byNamespace,coverage,manifests};
 }
+// Recheck each namespace lane against its full lifecycle and exact commits.
+// The registry coverage layer alone cannot validate transport positions or
+// prove that issued/close references have matching prior observations.
+function reviewNamespaceLanes(set:ReturnType<typeof snapshotSet>){
+ for(const s of set.byNamespace.values()){
+  const j=record(s.chronology),head=record(j.checkpoint).headDigest;
+  const r=reviewNamespaceIssuanceBindings({chronology:j,attempts:s.namespaceAttempts,
+   checkpoint:namespaceIssuanceCheckpoint(head,s.namespaceAttempts)});
+  if(r.chronologyHead!==head)return fail();
+ }
+}
 // Review one proposed next signed revision against a separately pinned
 // predecessor. Historical signature chain verified, immediate prior snapshot
 // reconciled exactly. joinedDigest is supplied here; full joined replay and
@@ -79,6 +91,7 @@ export function reviewHistoricalCheckpointPublication(raw:unknown){
   const count=array(record(s.chronology).commits,512).length;
   for(const lane of ['pairedAttempts','namespaceAttempts'] as const)for(const y of rows(s,lane).values())if(y.handoff!==null)readHandoff(y.handoff,count);
  }
+ reviewNamespaceLanes(before);reviewNamespaceLanes(after);
  return Object.freeze({status:'publication-candidate-references-only' as const,execution:'disabled' as const,streamId:t.streamId,
   expectedRevision:revision,expectedCheckpointDigest:t.expectedCheckpointDigest,candidateRevision:verified.revision,candidateDigest,
   candidateSigningMessage:checkpointSigningMessage(record(candidate).body),registryCount:verified.registryCount,registryHead:verified.registryHead,expiresAt:verified.expiresAt});
