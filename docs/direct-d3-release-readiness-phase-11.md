@@ -46,3 +46,6 @@ flowchart LR
 
 ## UI / manual / release
 No UI or user manual change. No live migration, provider call, credential change, production data or deployment. Release NO-GO. PostgreSQL execution is pending.
+
+## Source review correction
+The runner uses braced positional parameter 10 for commit identity. Each deliberately missing projection test additionally requires the returned synthetic commit ID to appear and the expected named deferred constraint to fail, rather than accepting any 23503 failure. Six source assertions passed on the re-fetched SQL and final runner text (guard, exact pairing, lock order, race observation, deferred rollback checks, no application writes). PostgreSQL binaries absent; local UID 0 and Node 22.16.0. No SQL execution or actual race result. All eleven capability flags remain false.

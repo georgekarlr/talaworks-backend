@@ -47,7 +47,7 @@ op2=30000000-0000-4000-8000-000000000002
 op3=30000000-0000-4000-8000-000000000003
 cid() { printf '40000000-0000-4000-8000-%012d' "$1"; }
 pair() {
-  local ns="$1" nsseq="$2" epoch="$3" obj="$4" org="$5" physical="$6" oseq="$7" kind="$8" op="$9" commit="$10" fault="${11:-none}" revision="${12:-1}"
+  local ns="$1" nsseq="$2" epoch="$3" obj="$4" org="$5" physical="$6" oseq="$7" kind="$8" op="$9" commit="${10}" fault="${11:-none}" revision="${12:-1}"
   printf "SELECT tw_dual_fixture.append_pair(repeat('%s',64),%s,%s,%s,'%s','%s',repeat('%s',64),%s,'%s','%s',repeat('f',64),'%s',NULL,'%s')" "$ns" "$revision" "$nsseq" "$epoch" "$obj" "$org" "$physical" "$oseq" "$kind" "$op" "$(cid "$commit")" "$fault"
 }
 barrier() {
@@ -85,6 +85,9 @@ assert_true "SELECT (SELECT count(*) FROM tw_dual_fixture.commits)=1 AND (SELECT
 # Missing either projection must fail at the deferred constraint check on commit.
 for fault in missing-namespace missing-object; do
   expect_failure 23503 "BEGIN; $(pair a 1 1 "$obj2" "$org2" d 0 admit "$op2" 3 "$fault"); COMMIT;"
+  grep -Fx "$(cid 3)" "$work/failure.log" >/dev/null
+  if [[ "$fault" == missing-namespace ]]; then constraint=namespace_event_required; else constraint=object_event_required; fi
+  grep -F "constraint \"$constraint\"" "$work/failure.log" >/dev/null
   assert_true "SELECT NOT EXISTS(SELECT 1 FROM tw_dual_fixture.operations WHERE operation_id='$op2') AND NOT EXISTS(SELECT 1 FROM tw_dual_fixture.commits WHERE commit_id='$(cid 3)') AND NOT EXISTS(SELECT 1 FROM tw_dual_fixture.namespace_events WHERE commit_id='$(cid 3)') AND NOT EXISTS(SELECT 1 FROM tw_dual_fixture.object_events WHERE commit_id='$(cid 3)') AND (SELECT units FROM tw_dual_fixture.meter WHERE namespace_digest=repeat('a',64))=4"
 done
 # Explicit rollback and uniqueness/identity failures leave no partial pair.
