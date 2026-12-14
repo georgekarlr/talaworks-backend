@@ -107,3 +107,27 @@ test('reconciled commit remains held, not a fresh transport claim',()=>{
  assert.equal(inspect(proposed,recovery,{metadata,history:[]}).handoff?.status,'recovered-held');
  assert.throws(()=>inspect(proposed,recovery,handoff));
 });
+
+test('multipart part-token closure preserves issuance and extra proof requirements',()=>{
+ const n=[
+  {...root,role:'multipart-transfer'},auth,step(3,'dispatch',id(5)),step(4,'issued',id(5),{outcomeDigest:proof}),
+  ne(5,'admit',{recordId:id(7),parentId:id(5),operation:'b2_get_upload_part_url',requestDigest:req,objectId:a.scope.objectId,physicalDigest:a.physicalKeyDigest,sessionDigest:h('e')})
+ ];
+ const o=[oe(1,'admit',{...oAdmit,operationClass:'upload-token'})],prior=withEvents(n,o);
+ const part={...proposed,before:prior,expectedJoinedDigest:review(prior).joinedDigest,context:{...context,attemptId:id(97)}};
+ const pp=prepare(part),po=observations(pp),pm={...metadata,handoffId:id(98)},pd=prepareDispatchHandoffReview(pp.request,po,pm).handoffDigest;
+ const ph={metadata:pm,history:[claim,marker,event(3,'response',result)].map(e=>({...e,handoffDigest:pd,proof:e.kind==='response'?{...result,handoffDigest:pd}:e.proof}))};
+ const c={identityDigest:member(a).identityDigest,operationId:id(7),requestDigest:req,role:'d3-workflow',operationClass:'upload-token',admittedSequence:1,dispatchSequence:2,closureSequence:3,kind:'conclude',proof:{providerOutcomeDigest:proof,inflightDrainDigest:proof,tokenInventoryDigest:proof,tokenUnusableDigest:proof,descendantDrainDigest:proof}};
+ const laterN=[...n,step(6,'dispatch',id(7)),step(7,'issued',id(7),{outcomeDigest:proof}),step(8,'close',id(7),{outcomeDigest:proof,drainDigest:proof,unusableDigest:proof,inventoryDigest:proof})];
+ const laterO=[...o,oe(2,'dispatch',oDispatch),oe(3,'conclude',{operationId:id(7),requestDigest:req,evidenceDigest:writerClosureReference(c)})];
+ assert.equal(close(part,po,ph,withEvents(laterN,laterO,[c])).execution,'disabled');
+ const wrong=[...laterN.slice(0,7),{...laterN[7],unusableDigest:h('d')}];
+ assert.throws(()=>close(part,po,ph,withEvents(wrong,laterO,[c])));
+ const changedSession=laterN.map((v,i)=>i===4?{...v,sessionDigest:h('d')}:v);
+ assert.equal(review(withEvents(changedSession,laterO,[c])).linkedOperations,1);
+ assert.throws(()=>close(part,po,ph,withEvents(changedSession,laterO,[c])));
+});
+test('reconciliation reference may match closure but never authorizes execution',()=>{
+ const h0={metadata,history:[claim,marker,event(3,'response',null),event(4,'response',result),event(5,'reconciliation',result)]};
+ assert.equal(close(proposed,obs,h0,closed()).execution,'disabled');
+});

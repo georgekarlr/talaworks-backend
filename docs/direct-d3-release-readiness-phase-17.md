@@ -46,3 +46,5 @@ flowchart LR
 
 ## UI / manual / release
 Existing UI and user manual unchanged. No provider requests, credentials, migration, live database writes, routes or deployment. Release NO-GO.
+
+Additional prepared regressions exercise part-token issuance with exact session history and additional token references, and matching a reconciliation outcome after an ambiguous response. Prior closure preservation uses an operation-ID map rather than repeated full-list searches.

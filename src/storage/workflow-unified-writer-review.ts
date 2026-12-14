@@ -114,7 +114,11 @@ export function reviewUnifiedWriterClosure(raw:Proposal,observations:readonly un
   const next=after.objects.find(x=>x.identity.scope.objectId===old.identity.scope.objectId);
   if(!next||!same(old.identity,next.identity))return fail();
   prefix(old.identity.scope.objectId===b.objectId?[...old.events,b.plan.objectEvent]:old.events,next.events);
-  for(const c of old.closures)if(!next.closures.some(v=>same(c,v)))return fail();
+  const laterClosures=new Map(next.closures.map(v=>[(v as Record<string,unknown>).operationId,v]));
+  for(const c of old.closures){
+   const preserved=laterClosures.get((c as Record<string,unknown>).operationId);
+   if(preserved===undefined||!same(c,preserved))return fail();
+  }
  }
  const target=after.objects.find(x=>x.identity.scope.objectId===b.objectId);
  if(!target)return fail();
