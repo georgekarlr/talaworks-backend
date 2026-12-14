@@ -120,6 +120,7 @@ race competing-claims "$(claim 1 2 1)" "$(claim 99 2 2)" 40001
 [[ "$(lookup 1 1)" == claimed-unknown && "$(lookup 99 2)" == unknown ]]
 expect_failure 40001 "$(claim 1 2 1)"
 expect_failure 42501 "$(marker 1 2)"
+expect_failure 42501 "SELECT tw_dual_fixture.record_handoff_boundary('$(hid 1)','$(owner 1)',repeat('a',64),'possible-send',repeat('b',64),NULL,NULL)"
 race exclusion-vs-marker "$(exclude 1 1)" "$(marker 1 1)" 40001
 [[ "$(lookup 1 1)" == excluded-reference ]]
 expect_failure 40001 "$(marker 1 1)"
@@ -145,7 +146,6 @@ race barrier-vs-marker "$(barrier a 8 50)" "$(marker 3 1)" 42501
 [[ "$(lookup 3 1)" == claimed-unknown ]]
 expect_failure 42501 "$(marker 3 1)"
 expect_failure 42501 "$(claim 4 8 1)"
-run "$(exclude 3 1)"
 run "$(claim 5 10 1)"
 # Marker does not advance the namespace journal. A following barrier may
 # commit, but cannot erase the possible-send record.
@@ -153,10 +153,13 @@ race marker-vs-barrier "$(marker 5 1)" "$(barrier b 2 51)" success
 [[ "$(lookup 5 1)" == send-unknown ]]
 # Controlled durable restart: no real crash or provider call.
 env -i PATH="$PATH" LANG=C pg_ctl -D "$data" -m fast -w -t 10 stop >/dev/null
-started=0
 started=1
 env -i PATH="$PATH" LANG=C pg_ctl -D "$data" -l "$work/server.log" -w -t 10 start -o "-c fsync=on -c synchronous_commit=on -c listen_addresses='' -k $socket -p $port" >/dev/null
-[[ "$(lookup 1 1)" == excluded-reference && "$(lookup 2 1)" == conflict-held && "$(lookup 3 1)" == excluded-reference && "$(lookup 5 1)" == send-unknown ]]
+[[ "$(lookup 1 1)" == excluded-reference && "$(lookup 2 1)" == conflict-held && "$(lookup 3 1)" == claimed-unknown && "$(lookup 5 1)" == send-unknown ]]
+expect_failure 40001 "$(claim 33 6 2)"
+expect_failure 42501 "$(marker 3 1)"
+run "$(exclude 3 1)"
+[[ "$(lookup 3 1)" == excluded-reference ]]
 expect_failure 40001 "$(claim 55 10 2)"
 expect_failure 40001 "$(marker 5 1)"
 expect_failure 40001 "$(exclude 5 1)"
