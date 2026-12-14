@@ -44,3 +44,6 @@ flowchart LR
 
 ## UI / manual / release
 No UI or manual changes, no new filenames in application. Existing transport and capability guards unchanged. Release NO-GO.
+
+## Verification and limits
+Eleven new Node regression cases prepared (eight initial cases plus part-token issuance/closure, final-state uncertainty mismatch and never-dispatched reference reconciliation). Executed six equivalent source-structure assertions on the committed module at dd9c0769ef07c5a8aea4245e3d5248fccfa31ee3 (blob 2a73c60652448a7a45c5d1522ac06f8b36455e18): membership, one-to-one linkage, full lifecycle comparison, common closure-reference matching, paired expected-head proposal, and disabled execution boundary. All six passed; these are static source checks only. The new Node suite and supported project typecheck were not executed in this environment. Local tool inspection confirms Node 22.16.0 and TypeScript 5.8.3, with psql unavailable. No SQL or provider calls were performed. All eleven capability guards remain false. The prior 37 isolated test cases were recorded in earlier phases and were not rerun here. No actual atomic commit, authoritative membership, session proof, evidence provenance or provider drainage is established.

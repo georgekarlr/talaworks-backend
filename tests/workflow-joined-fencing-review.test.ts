@@ -76,7 +76,7 @@ test('paired closure requires recomputed evidence reference and exact common pro
  const o=[...dispatched.objects[0].events,oe(3,'conclude',{operationId:id(7),requestDigest:req,evidenceDigest:writerClosureReference(c)})];
  assert.equal(review(withEvents(n,o,[c])).linkedOperations,1);reject(withEvents(n,o));reject(withEvents(n,o,[c,c]));
  const altered={...c,proof:{...c.proof,inflightDrainDigest:h('d')}};
- reject(withEvents(n,[...o.slice(0,2),{...o[2],evidenceDigest:writerClosureReference(altered)}],[altered]));
+ reject(withEvents(n,[...o.slice(0,2),{...(o[2] as Record<string,unknown>),evidenceDigest:writerClosureReference(altered)}],[altered]));
 });
 test('fence confirmation and unsupported planner commands remain disabled',()=>{
  const n=[...initial,ne(8,'begin-barrier',{barrierId:id(84)})];
@@ -84,4 +84,32 @@ test('fence confirmation and unsupported planner commands remain disabled',()=>{
  const o=[oe(1,'begin-fence',f),oe(2,'confirm-fenced',{...f,coverageDigest:proof},2)];
  reject(withEvents(n,o));
  assert.throws(()=>append(empty,review(empty).joinedDigest,a.scope.objectId,{kind:'begin-barrier',barrierId:id(84)},{kind:'begin-fence',...f}));
+});
+
+test('part-token issuance stays outstanding and closure requires exact token references',()=>{
+ const n=[
+  {...root,role:'multipart-transfer'},auth,step(3,'dispatch',id(5)),step(4,'issued',id(5),{outcomeDigest:proof}),
+  ne(5,'admit',{recordId:id(7),parentId:id(5),operation:'b2_get_upload_part_url',requestDigest:req,objectId:a.scope.objectId,physicalDigest:a.physicalKeyDigest,sessionDigest:h('e')}),
+  step(6,'dispatch',id(7)),step(7,'issued',id(7),{outcomeDigest:proof})
+ ];
+ const o=[oe(1,'admit',{...oAdmit,operationClass:'upload-token'}),oe(2,'dispatch',oDispatch)];
+ assert.equal(review(withEvents(n,o)).outstandingNamespaceRecords,2);
+ const c={identityDigest:member(a).identityDigest,operationId:id(7),requestDigest:req,role:'d3-workflow',operationClass:'upload-token',admittedSequence:1,dispatchSequence:2,closureSequence:3,kind:'conclude',proof:{providerOutcomeDigest:proof,inflightDrainDigest:proof,tokenInventoryDigest:proof,tokenUnusableDigest:proof,descendantDrainDigest:proof}};
+ const closedN=[...n,step(8,'close',id(7),{outcomeDigest:proof,drainDigest:proof,unusableDigest:proof,inventoryDigest:proof})];
+ const closeO=oe(3,'conclude',{operationId:id(7),requestDigest:req,evidenceDigest:writerClosureReference(c)});
+ assert.equal(review(withEvents(closedN,[...o,closeO],[c])).outstandingNamespaceRecords,1);
+ reject(withEvents([...n,step(8,'close',id(7),{outcomeDigest:proof,drainDigest:proof,unusableDigest:h('d'),inventoryDigest:proof})],[...o,closeO],[c]));
+});
+test('matching final states do not conceal missing uncertainty history',()=>{
+ const c={identityDigest:member(a).identityDigest,operationId:id(7),requestDigest:req,role:'d3-workflow',operationClass:'single-upload',admittedSequence:1,dispatchSequence:2,closureSequence:3,kind:'conclude',proof:{providerOutcomeDigest:proof,inflightDrainDigest:proof}};
+ const n=[...dispatched.namespaceEvents,step(10,'uncertain',id(7)),step(11,'close',id(7),{outcomeDigest:proof,drainDigest:proof,unusableDigest:null,inventoryDigest:null})];
+ const o=[...dispatched.objects[0].events,oe(3,'conclude',{operationId:id(7),requestDigest:req,evidenceDigest:writerClosureReference(c)})];
+ reject(withEvents(n,o,[c]));
+});
+test('never-dispatched closure references match both journals',()=>{
+ const c={identityDigest:member(a).identityDigest,operationId:id(7),requestDigest:req,role:'d3-workflow',operationClass:'single-upload',admittedSequence:1,dispatchSequence:null,closureSequence:2,kind:'never-dispatched',proof:{admissionRevocationDigest:proof,dispatchExclusionDigest:proof}};
+ const o=[...admitted.objects[0].events,oe(2,'never-dispatched',{operationId:id(7),requestDigest:req,evidenceDigest:writerClosureReference(c)})];
+ const n=[...admitted.namespaceEvents,step(9,'never-dispatched',id(7),{revocationDigest:proof,exclusionDigest:proof})];
+ assert.equal(review(withEvents(n,o,[c])).linkedOperations,1);
+ reject(withEvents([...admitted.namespaceEvents,step(9,'never-dispatched',id(7),{revocationDigest:h('d'),exclusionDigest:proof})],o,[c]));
 });
