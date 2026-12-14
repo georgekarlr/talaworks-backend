@@ -29,20 +29,23 @@ function vector(attempt:unknown,revision:unknown,previous:unknown,tag:unknown,sn
  if(sha(proposalBytes)!==prepared.proposalDigest||sha(prepared.canonicalRecord)!==candidateDigest||prepared.execution!=='disabled')return fail();
  return {envelope,prepared,encoded:[hex(proposalBytes),hex(prepared.canonicalRecord),prepared.proposalDigest,candidateDigest].join('|')};
 }
-const [mode,attempt,revision,previous,tag,snapshot,...extra]=process.argv.slice(2);
-const v=vector(attempt,revision,previous,tag,snapshot);
-if(mode==='vector'&&extra.length===0){
- console.log(v.encoded);
-}else if(mode==='recover'&&extra.length===1&&(extra[0]==='unknown'||hash(extra[0]))){
- const p=v.prepared,proposalDigest=p.proposalDigest;
- const result=extra[0]==='unknown'?null:{attemptId:p.request.attemptId,proposalDigest,kind:'committed',recordId:p.request.attemptId,evidenceDigest:extra[0]};
- // Simulate a lost acknowledgement followed by actual fixture lookup. The
- // lookup digest is a synthetic reference, not proof of authenticated commit.
- const review=reviewCheckpointPublicationRecovery(v.envelope,[
-  {kind:'submitted',proposalDigest,result:null},
-  {kind:'response',proposalDigest,result:null},
-  {kind:'reconciliation',proposalDigest,result}
- ]);
- if(review.execution!=='disabled'||review.candidateDigest!==p.request.candidateDigest||review.proposalDigest!==proposalDigest)return fail();
- console.log(review.status);
-}else fail();
+function main(args:readonly string[]){
+ const [mode,attempt,revision,previous,tag,snapshot,...extra]=args;
+ const v=vector(attempt,revision,previous,tag,snapshot);
+ if(mode==='vector'&&extra.length===0){
+  console.log(v.encoded);
+ }else if(mode==='recover'&&extra.length===1&&(extra[0]==='unknown'||hash(extra[0]))){
+  const p=v.prepared,proposalDigest=p.proposalDigest;
+  const result=extra[0]==='unknown'?null:{attemptId:p.request.attemptId,proposalDigest,kind:'committed',recordId:p.request.attemptId,evidenceDigest:extra[0]};
+  // Simulate a lost acknowledgement followed by actual fixture lookup. The
+  // lookup digest is a synthetic reference, not proof of authenticated commit.
+  const review=reviewCheckpointPublicationRecovery(v.envelope,[
+   {kind:'submitted',proposalDigest,result:null},
+   {kind:'response',proposalDigest,result:null},
+   {kind:'reconciliation',proposalDigest,result}
+  ]);
+  if(review.execution!=='disabled'||review.candidateDigest!==p.request.candidateDigest||review.proposalDigest!==proposalDigest)return fail();
+  console.log(review.status);
+ }else fail();
+}
+main(process.argv.slice(2));

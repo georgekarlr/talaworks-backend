@@ -9,6 +9,7 @@ check_disposable_postgres_prerequisites
 command -v node >/dev/null || { echo 'Missing supported Node runtime' >&2; exit 2; }
 node -e 'const [a,b,c]=process.versions.node.split(".").map(Number);if(a<22||(a===22&&b<18))process.exit(2)' || { echo 'Node >=22.18.0 required for canonical vector rehearsal' >&2; exit 2; }
 for cmd in timeout mkfifo mktemp; do command -v "$cmd" >/dev/null || { echo "Missing $cmd" >&2; exit 2; }; done
+node --experimental-strip-types --check scripts/disposable-checkpoint-publication-vector.ts
 umask 077
 work="$(mktemp -d /tmp/tw-checkpoint.XXXXXXXX)"
 socket="$work/socket"; data="$work/data"; port=55439
@@ -157,8 +158,8 @@ sql_publication_vector() {
 # The bytes submitted below come from TypeScript, not SQL reserialization.
 publication_vector() {
  local sql_vector ts_vector
- sql_vector="$(sql_publication_vector "$@")"
- ts_vector="$(node --experimental-strip-types scripts/disposable-checkpoint-publication-vector.ts vector "$@")"
+ sql_vector="$(sql_publication_vector "$@")" || { echo 'Synthetic SQL vector generation failed' >&2; return 1; }
+ ts_vector="$(node --experimental-strip-types scripts/disposable-checkpoint-publication-vector.ts vector "$@")" || { echo 'TypeScript vector generation failed' >&2; return 1; }
  [[ "$sql_vector" == "$ts_vector" ]] || { echo 'Canonical TypeScript/SQL vector mismatch' >&2; return 1; }
  printf '%s\n' "$ts_vector"
 }
@@ -231,8 +232,8 @@ assert_persisted_vector() {
 }
 assert_ts_recovery() {
  local attempt="$1" rev="$2" predecessor="$3" tag="$4" snap="$5" pd="$6" rd="$7" expected="$8" lookup_result reviewed
- lookup_result="$(recover_attempt "$attempt" "$pd" "$rd")"
- reviewed="$(node --experimental-strip-types scripts/disposable-checkpoint-publication-vector.ts recover "$attempt" "$rev" "$predecessor" "$tag" "$snap" "$lookup_result")"
+ lookup_result="$(recover_attempt "$attempt" "$pd" "$rd")" || { echo 'Synthetic recovery lookup failed' >&2; return 1; }
+ reviewed="$(node --experimental-strip-types scripts/disposable-checkpoint-publication-vector.ts recover "$attempt" "$rev" "$predecessor" "$tag" "$snap" "$lookup_result")" || { echo 'TypeScript recovery replay failed' >&2; return 1; }
  [[ "$reviewed" == "$expected" ]] || { echo 'TypeScript recovery reference mismatch' >&2; return 1; }
 }
 assert_persisted_vector 101 "$v1"
