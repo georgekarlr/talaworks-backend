@@ -28,3 +28,15 @@ test('missing transport is held when open, but cannot explain a closure',()=>{as
 test('marker after retirement or barrier denied, late outcome remains observable',()=>{for(const kind of ['retire-key','begin-barrier']){const c=commits.map((v,i)=>i===5?{...v,namespaceEvent:n(6,kind,{keyRef:id(1)})}:v);assert.throws(()=>review({...fixture,commits:c,attempts:[admit,{...dispatch,handoff:{...handoff,positions:[handoff.positions[0],{kind:'send-boundary',afterCommitOrdinal:6},handoff.positions[2]]}}]}));}assert.equal(review(fixture).linkedOutcomes,1);});
 test('closure cannot precede matching observation or accept conflict/exclusion',()=>{for(const patch of [{outcomeDigest:h('e')},{outcomeAt:7,positions:[...handoff.positions.slice(0,2),{kind:'response',afterCommitOrdinal:7}]},{status:'conflict-held',outcomeAt:null,outcomeDigest:null},{status:'excluded-reference',outcomeAt:null,outcomeDigest:null}])assert.throws(()=>review({...fixture,attempts:[admit,{...dispatch,handoff:{...handoff,...patch}}]}));});
 test('part-token issuance and closure must both match preceding outcome reference',()=>{const c=[...commits.slice(0,6),{commitId:id(108),ordinal:7,objectId:null,namespaceEvent:n(7,'issued',{recordId:id(3),outcomeDigest:proof}),objectEvent:null},{...commits[6],ordinal:8}];assert.equal(review({...fixture,commits:c}).linkedOutcomes,2);assert.throws(()=>review({...fixture,commits:c.map((v,i)=>i===6?{...v,namespaceEvent:{...v.namespaceEvent,outcomeDigest:h('e')}}:v)}));});
+test('ancestor terminal stops marker while earlier uncertainty does not permanently stop descendant',()=>{
+ const ancestor=(kind:string)=>commits.map((c,i)=>i===5?{...c,namespaceEvent:n(6,kind,{recordId:id(2)})}:c);
+ const late={...dispatch,handoff:{...handoff,positions:[handoff.positions[0],{kind:'send-boundary',afterCommitOrdinal:6},handoff.positions[2]]}};
+ for(const kind of ['close','never-dispatched'])assert.throws(()=>review({...fixture,commits:ancestor(kind),attempts:[admit,late]}));
+ // Normalized partial fixture only: full lineage separately checks issuance.
+ assert.equal(review({...fixture,commits:ancestor('uncertain'),attempts:[admit,late]}).linkedOutcomes,1);
+});
+test('duplicate namespace dispatch rejected by normalized binding core',()=>{
+ const duplicate={...commits[2],commitId:id(130),ordinal:4};
+ const c=[...commits.slice(0,3),duplicate,...commits.slice(3).map(v=>({...v,ordinal:v.ordinal+1}))];
+ assert.throws(()=>review({...fixture,commits:c}));
+});
