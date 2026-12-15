@@ -45,8 +45,8 @@ create table tw_identity.storage_attempts_v2 (
  part_bytes bigint,
  part_count integer,
  phase text not null default 'reserved' check(phase in ('reserved','executing','uncertain','stored')),
- generation text check(generation ~ '^[A-Za-z0-9._-]{1,512}$'),
- provider_session text check(provider_session ~ '^[A-Za-z0-9._-]{1,512}$'),
+ generation text check(length(generation) BETWEEN 1 AND 512 AND generation !~ '[^A-Za-z0-9._-]'),
+ provider_session text check(length(provider_session) BETWEEN 1 AND 512 AND provider_session !~ '[^A-Za-z0-9._-]'),
  created_at timestamptz not null default clock_timestamp(),
  expires_at timestamptz not null,
  unique(destination_id,generation),
@@ -135,6 +135,31 @@ BEGIN
   END IF;
  END LOOP;
 END $install$;
+-- Original lock function with exact candidate budget table shape.
+CREATE TABLE tw_identity.storage_attempt_budget_v2 (
+ singleton boolean primary key check(singleton),
+ max_held_attempts integer not null check(max_held_attempts between 1 and 1024),
+ max_held_bytes bigint not null check(max_held_bytes between 1 and 10737418240)
+);
+ALTER TABLE tw_identity.storage_attempt_budget_v2 ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON tw_identity.storage_attempt_budget_v2 FROM PUBLIC,anon,authenticated;
+INSERT INTO tw_identity.storage_attempt_budget_v2 VALUES(true,10,100000000);
+\i :observation_functions
+REVOKE ALL ON FUNCTION tw_identity.storage_lock_budget_v2(),tw_identity.storage_observe_v2(uuid,uuid,text,text,text) FROM PUBLIC,anon,authenticated;
+-- Exercise the exact corrected predicate, including nullable CHECK semantics.
+DO $identifier$
+DECLARE v text; n integer;
+BEGIN
+ FOR n IN SELECT unnest(ARRAY[1,255,256,512]) LOOP
+  v:=repeat('a',n);
+  IF (length(v) BETWEEN 1 AND 512 AND v !~ '[^A-Za-z0-9._-]') IS DISTINCT FROM true THEN RAISE EXCEPTION 'Valid identifier rejected: %',n; END IF;
+ END LOOP;
+ FOREACH v IN ARRAY ARRAY['',repeat('a',513),'bad/value','bad value',E'a\nb','é'] LOOP
+  IF (length(v) BETWEEN 1 AND 512 AND v !~ '[^A-Za-z0-9._-]') IS DISTINCT FROM false THEN RAISE EXCEPTION 'Invalid identifier accepted'; END IF;
+ END LOOP;
+ IF (length(NULL::text) BETWEEN 1 AND 512 AND NULL::text !~ '[^A-Za-z0-9._-]') IS NOT NULL THEN RAISE EXCEPTION 'Nullable constraint changed'; END IF;
+ RAISE NOTICE 'PASS identifier compatibility: 1, 255, 256, 512 accepted; invalid length/characters rejected';
+END $identifier$;
 -- Independent recomputation includes exact attempt and dispatch rows and
 -- every additional metered fixture relation. Reconcile both hold families.
 CREATE FUNCTION pg_temp.assert_storage_meter(p_org uuid,p_offset bigint DEFAULT 0)
@@ -222,9 +247,28 @@ BEGIN
   IF SQLERRM<>'Current organization subscription required' THEN RAISE; END IF;
  END;
  -- Existing attempt completion must remain possible after term expiry.
- UPDATE tw_identity.storage_dispatch_v2 SET state='acknowledged',observed_at=clock_timestamp(),result_digest=repeat('e',64) WHERE operation_id=dispatch1;
- UPDATE tw_identity.storage_attempts_v2 SET phase='stored',generation='fixture-generation' WHERE attempt_id=a1;
- UPDATE tw_identity.attachment_transfer_attempts SET state='stored',generation='fixture-generation',stored_at=clock_timestamp() WHERE reservation_id=res1;
+ -- Execute the corrected canonical observation function, not a direct
+ -- synthetic stored transition. The dispatch creation remains fixture data.
+ BEGIN
+  PERFORM tw_identity.storage_observe_v2(a1,dispatch1,repeat('d',64),repeat('e',64),repeat('x',513));
+  RAISE EXCEPTION 'overlong observation accepted';
+ EXCEPTION WHEN serialization_failure THEN
+  IF SQLERRM<>'Observation unavailable' THEN RAISE; END IF;
+ END;
+ IF NOT EXISTS(SELECT 1 FROM tw_identity.storage_attempts_v2 WHERE attempt_id=a1 AND phase='executing' AND generation IS NULL)
+ OR NOT EXISTS(SELECT 1 FROM tw_identity.storage_dispatch_v2 WHERE operation_id=dispatch1 AND state='spent') THEN RAISE EXCEPTION 'invalid observation changed ledger'; END IF;
+ IF tw_identity.storage_observe_v2(a1,dispatch1,repeat('d',64),repeat('e',64),repeat('g',512)) IS DISTINCT FROM true THEN RAISE EXCEPTION 'valid observation denied'; END IF;
+ SELECT used_bytes,reserved_bytes INTO STRICT old_used,old_reserved FROM tw_identity.organization_database_quota_v1 WHERE org_id=org;
+ IF tw_identity.storage_observe_v2(a1,dispatch1,repeat('d',64),repeat('e',64),repeat('g',512)) IS DISTINCT FROM false
+ OR NOT EXISTS(SELECT 1 FROM tw_identity.organization_database_quota_v1 WHERE org_id=org AND used_bytes=old_used AND reserved_bytes=old_reserved) THEN RAISE EXCEPTION 'observation replay changed accounting'; END IF;
+ BEGIN
+  PERFORM tw_identity.storage_observe_v2(a1,dispatch1,repeat('d',64),repeat('f',64),repeat('g',512));
+  RAISE EXCEPTION 'conflicting observation replay accepted';
+ EXCEPTION WHEN serialization_failure THEN
+  IF SQLERRM<>'Observation conflict' THEN RAISE; END IF;
+ END;
+ RAISE NOTICE 'PASS actual corrected canonical observation: boundary, denial, replay and unchanged counters';
+ UPDATE tw_identity.attachment_transfer_attempts SET state='stored',generation=repeat('g',512),stored_at=clock_timestamp() WHERE reservation_id=res1;
  SELECT remaining_bytes INTO STRICT hold1 FROM tw_identity.database_attempt_completion_v1 WHERE attempt_id=a1;
  INSERT INTO tw_identity.committed_attachments(id,reservation_id) VALUES(committed_id,res1);
  SELECT octet_length(convert_to(to_jsonb(t)::text,'UTF8')) INTO STRICT charge FROM tw_identity.committed_attachments t WHERE id=committed_id;

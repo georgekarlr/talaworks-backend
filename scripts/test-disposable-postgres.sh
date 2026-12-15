@@ -231,7 +231,8 @@ if [[ "${1:-}" == "--pilot" ]]; then
   python3 scripts/extract-hosted-pilot-functions.py --fixture > "$work/reviewed-functions.sql"
   python3 scripts/extract-hosted-pilot-functions.py --quota > "$work/quota-functions.sql"
   python3 scripts/extract-hosted-pilot-functions.py --enrollment > "$work/enrollment-functions.sql"
-  pg psql -X -v ON_ERROR_STOP=1 -v enrollment_functions="$work/enrollment-functions.sql" -v quota_functions="$work/quota-functions.sql" -v reviewed_functions="$work/reviewed-functions.sql" -h "$work/socket" -p 55432 -U fixture -d postgres -f tests/sql/hosted-pilot-function-subset-regression.sql
+  python3 scripts/extract-hosted-pilot-functions.py --observation > "$work/observation-functions.sql"
+  pg psql -X -v ON_ERROR_STOP=1 -v observation_functions="$work/observation-functions.sql" -v enrollment_functions="$work/enrollment-functions.sql" -v quota_functions="$work/quota-functions.sql" -v reviewed_functions="$work/reviewed-functions.sql" -h "$work/socket" -p 55432 -U fixture -d postgres -f tests/sql/hosted-pilot-function-subset-regression.sql
   echo "PASS selected hosted session, paid admission, quota, enrollment and storage accounting regression; full hosted migration replay remains separate."
   # The previous invocation rolled back. The following invocation prepares
   # committed synthetic rows only inside this newly initialized private

@@ -11,6 +11,12 @@ import re
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCES = {
+    "docs/sql/review-storage-identifier-compatibility-phase-49d8.sql": (
+        "tw_identity.storage_observe_v2",
+    ),
+    "docs/sql/hosted-canonical-operations-13d10h.sql": (
+        "tw_identity.storage_lock_budget_v2",
+    ),
     "docs/sql/hosted-organization-database-quota-13d17.sql": (
         "tw_identity.database_quota_row_bytes_v1",
     ),
@@ -57,6 +63,11 @@ ENROLLMENT = {
     "tw_identity.enable_paid_file_quota_v3",
 }
 
+OBSERVATION = {
+    "tw_identity.storage_observe_v2",
+    "tw_identity.storage_lock_budget_v2",
+}
+
 def definitions():
     for path, names in SOURCES.items():
         source = (ROOT / path).read_text(encoding="utf-8")
@@ -85,10 +96,11 @@ def main():
     mode.add_argument("--catalog", action="store_true")
     mode.add_argument("--quota", action="store_true")
     mode.add_argument("--enrollment", action="store_true")
+    mode.add_argument("--observation", action="store_true")
     args = parser.parse_args()
     selected = list(definitions())
-    if args.fixture or args.quota or args.enrollment:
-        wanted = FIXTURE if args.fixture else QUOTA if args.quota else ENROLLMENT
+    if args.fixture or args.quota or args.enrollment or args.observation:
+        wanted = FIXTURE if args.fixture else QUOTA if args.quota else ENROLLMENT if args.enrollment else OBSERVATION
         if not wanted <= {name for name, _, _ in selected}:
             raise ValueError("Missing selected function")
         for name, ddl, _ in selected:
@@ -97,6 +109,8 @@ def main():
         return
     rows = []
     for name, _, body in selected:
+        if name in OBSERVATION:
+            continue  # Prospective identifier correction, not hosted baseline.
         if "$reviewbody$" in body:
             raise ValueError("Unexpected catalog quote delimiter")
         rows.append(f"('{name}',$reviewbody${body}$reviewbody$)")
