@@ -11,6 +11,25 @@ import re
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCES = {
+    "docs/sql/d2-output-staging-candidate.sql": (
+        "tw_identity.destination_charged_bytes",
+        "tw_identity.output_case_context",
+        "tw_identity.create_output_draft",
+        "tw_identity.output_draft_context",
+        "tw_identity.output_transfer_context",
+        "tw_identity.record_output_stored",
+        "tw_identity.commit_verified_output",
+    ),
+    "docs/sql/d2-staff-output-transfer-service-candidate.sql": (
+        "tw_identity.require_output_draft_scope",
+        "tw_identity.service_commit_verified_output",
+    ),
+    "docs/sql/hosted-machine-domain-rpcs-13d10f.sql": (
+        "tw_identity.require_staff_output_runtime",
+    ),
+    "docs/sql/hosted-canonical-lifecycle-13d10l.sql": (
+        "tw_identity.require_staff_output_transfer",
+    ),
     "docs/sql/hosted-canonical-retention-inspection-13d10k.sql": (
         "tw_identity.storage_inspection_immutable_v2",
         "tw_attachment_http_private.inspection_job_v2",
@@ -130,6 +149,20 @@ PUBLICATION = {
     "tw_identity.require_multipart_ledger",
 }
 
+STAFF_OUTPUT = {
+    "tw_identity.destination_charged_bytes",
+    "tw_identity.output_case_context",
+    "tw_identity.create_output_draft",
+    "tw_identity.output_draft_context",
+    "tw_identity.output_transfer_context",
+    "tw_identity.record_output_stored",
+    "tw_identity.commit_verified_output",
+    "tw_identity.require_output_draft_scope",
+    "tw_identity.service_commit_verified_output",
+    "tw_identity.require_staff_output_runtime",
+    "tw_identity.require_staff_output_transfer",
+}
+
 RECOVERY = {
     "tw_identity.storage_inspection_immutable_v2",
     "tw_attachment_http_private.inspection_job_v2",
@@ -156,13 +189,13 @@ def definitions():
         source = (ROOT / path).read_text(encoding="utf-8")
         for name in names:
             matches = list(re.finditer(
-                r"^CREATE (?:OR REPLACE )?FUNCTION " + re.escape(name) + r"\(",
+                r"^[ \t]*CREATE (?:OR REPLACE )?FUNCTION " + re.escape(name) + r"\(",
                 source, re.I | re.M,
             ))
             if len(matches) != 1:
                 raise ValueError(f"Expected one definition: {name} in {path}")
             tail = source[matches[0].start():]
-            opening = re.search(r"\bAS\s+(\$[A-Za-z_]*\$)", tail, re.I)
+            opening = re.search(r"\bAS\s+(\$(?:[A-Za-z_][A-Za-z_0-9]*)?\$)", tail, re.I)
             if not opening:
                 raise ValueError(f"Missing function body: {name}")
             close = tail.index(opening[1], opening.end())
@@ -185,10 +218,11 @@ def main():
     mode.add_argument("--publication", action="store_true")
     mode.add_argument("--removal", action="store_true")
     mode.add_argument("--recovery", action="store_true")
+    mode.add_argument("--staff-output", action="store_true")
     args = parser.parse_args()
     selected = list(definitions())
-    if args.fixture or args.quota or args.enrollment or args.observation or args.multipart or args.spend or args.publication or args.removal or args.recovery:
-        wanted = FIXTURE if args.fixture else QUOTA if args.quota else ENROLLMENT if args.enrollment else OBSERVATION if args.observation else MULTIPART if args.multipart else SPEND if args.spend else PUBLICATION if args.publication else REMOVAL if args.removal else RECOVERY
+    if args.fixture or args.quota or args.enrollment or args.observation or args.multipart or args.spend or args.publication or args.removal or args.recovery or args.staff_output:
+        wanted = FIXTURE if args.fixture else QUOTA if args.quota else ENROLLMENT if args.enrollment else OBSERVATION if args.observation else MULTIPART if args.multipart else SPEND if args.spend else PUBLICATION if args.publication else REMOVAL if args.removal else RECOVERY if args.recovery else STAFF_OUTPUT
         if not wanted <= {name for name, _, _ in selected}:
             raise ValueError("Missing selected function")
         for name, ddl, _ in selected:
@@ -197,7 +231,7 @@ def main():
         return
     rows = []
     for name, _, body in selected:
-        if name in OBSERVATION | MULTIPART | SPEND | PUBLICATION | REMOVAL | RECOVERY:
+        if name in OBSERVATION | MULTIPART | SPEND | PUBLICATION | REMOVAL | RECOVERY | STAFF_OUTPUT:
             continue  # Prospective identifier correction, not hosted baseline.
         if "$reviewbody$" in body:
             raise ValueError("Unexpected catalog quote delimiter")

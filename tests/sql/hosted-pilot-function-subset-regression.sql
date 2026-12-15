@@ -105,5 +105,6 @@ COMMIT;
 \ir hosted-pilot-publication-regression.sql
 \ir hosted-pilot-removal-regression.sql
 \ir hosted-pilot-recovery-regression.sql
+\ir hosted-pilot-staff-output-regression.sql
 ROLLBACK;
 \endif
