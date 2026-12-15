@@ -1,0 +1,80 @@
+-- Disposable socket-only rehearsal of the observed helper and reviewed ACL correction.
+\set ON_ERROR_STOP on
+BEGIN;
+DO $fixture_guard$
+BEGIN
+ IF session_user<>'fixture' OR current_user<>'fixture' OR current_database()<>'postgres'
+ OR current_setting('listen_addresses')<>'' OR to_regprocedure('public.rls_auto_enable()') IS NOT NULL
+ OR EXISTS(SELECT 1 FROM pg_event_trigger WHERE evtname='ensure_rls') THEN
+  RAISE EXCEPTION 'Private event-trigger fixture required';END IF;
+ IF NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname='service_role') THEN CREATE ROLE service_role NOLOGIN;END IF;
+END $fixture_guard$;
+-- This superuser capability is only needed to create the disposable event trigger,
+-- not to apply the production REVOKE. The enclosing transaction rolls it back.
+ALTER ROLE postgres SUPERUSER;
+CREATE ROLE pilot_rls_creator NOLOGIN NOINHERIT NOSUPERUSER;
+GRANT USAGE,CREATE ON SCHEMA public TO pilot_rls_creator;
+GRANT USAGE,CREATE ON SCHEMA public TO postgres;
+ALTER TABLE tw_identity.data_intake_gate OWNER TO postgres;
+SET LOCAL SESSION AUTHORIZATION postgres;
+DO $close_fixture$
+DECLARE k text;
+BEGIN
+ FOR k IN SELECT attname FROM pg_attribute WHERE attrelid='tw_identity.data_intake_gate'::regclass AND attnum>0 AND NOT attisdropped AND attname~'enabled$' LOOP
+  EXECUTE format('UPDATE tw_identity.data_intake_gate SET %I=false',k);
+ END LOOP;
+END $close_fixture$;
+CREATE OR REPLACE FUNCTION public.rls_auto_enable()
+ RETURNS event_trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'pg_catalog'
+AS $function$
+DECLARE
+  cmd record;
+  tbl name;
+BEGIN
+  FOR cmd IN
+    SELECT *
+    FROM pg_event_trigger_ddl_commands()
+    WHERE command_tag IN ('CREATE TABLE', 'CREATE TABLE AS', 'SELECT INTO')
+      AND object_type IN ('table','partitioned table')
+  LOOP
+     IF cmd.schema_name IS NOT NULL AND cmd.schema_name IN ('public') AND cmd.schema_name NOT IN ('pg_catalog','information_schema') AND cmd.schema_name NOT LIKE 'pg_toast%' AND cmd.schema_name NOT LIKE 'pg_temp%' THEN
+      BEGIN
+        SELECT c.relname INTO tbl FROM pg_catalog.pg_class c WHERE c.oid = cmd.objid;
+        EXECUTE format('alter table if exists %I.%I enable row level security', cmd.schema_name, tbl);
+        RAISE LOG 'rls_auto_enable: enabled RLS on %', cmd.object_identity;
+      EXCEPTION
+        WHEN OTHERS THEN
+          RAISE LOG 'rls_auto_enable: failed to enable RLS on %', cmd.object_identity;
+      END;
+     ELSE
+        RAISE LOG 'rls_auto_enable: skip % (either system schema or not in enforced list: %.)', cmd.object_identity, cmd.schema_name;
+     END IF;
+  END LOOP;
+END;
+$function$;
+GRANT EXECUTE ON FUNCTION public.rls_auto_enable() TO PUBLIC,anon,authenticated,service_role;
+CREATE EVENT TRIGGER ensure_rls ON ddl_command_end WHEN TAG IN ('CREATE TABLE','CREATE TABLE AS','SELECT INTO') EXECUTE FUNCTION public.rls_auto_enable();
+\ir ../../docs/sql/review-event-trigger-acl-phase-49e1.sql
+DO $after$
+BEGIN
+ IF has_function_privilege('pilot_rls_creator','public.rls_auto_enable()','EXECUTE') THEN RAISE EXCEPTION 'Ordinary creator retained public execute';END IF;
+END $after$;
+RESET SESSION AUTHORIZATION;
+SET LOCAL ROLE pilot_rls_creator;
+CREATE TABLE public.pilot_rls_regular(id integer);
+CREATE TABLE public.pilot_rls_as AS SELECT 1 AS id;
+SELECT 1 AS id INTO public.pilot_rls_into;
+RESET ROLE;
+DO $verify$
+BEGIN
+ IF (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public'
+ AND c.relname IN ('pilot_rls_regular','pilot_rls_as','pilot_rls_into') AND c.relrowsecurity)<>3 THEN
+  RAISE EXCEPTION 'Automatic RLS no longer works after execute revoke';END IF;
+ IF has_function_privilege('anon','public.rls_auto_enable()','EXECUTE') OR has_function_privilege('authenticated','public.rls_auto_enable()','EXECUTE') THEN
+  RAISE EXCEPTION 'Browser role still has execute';END IF;
+ RAISE NOTICE 'PASS event helper ACL correction preserves automatic RLS for three DDL forms';
+END $verify$;
+ROLLBACK;
