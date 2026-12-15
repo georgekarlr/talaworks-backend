@@ -9,6 +9,8 @@ import {createHash,generateKeyPairSync,sign} from 'node:crypto';
 import {readArchivedCheckpointWitness,reviewCheckpointWitnessArchive} from '../src/storage/workflow-checkpoint-witness-archive-review.ts';
 import {publicationArchiveBytes,reviewFullPublicationArchive} from '../src/storage/workflow-full-publication-archive-review.ts';
 import {derivePublicationRestoreSeal,reviewPublicationRestore} from '../src/storage/workflow-publication-restore-review.ts';
+import {reviewRecoveryCustody,reviewCustodiedPublicationRestore,recoveryCustodyRecordDigest} from '../src/storage/workflow-recovery-custody-review.ts';
+import {issueDisposableRecoveryCustody} from '../scripts/disposable-recovery-custody-fixture.ts';
 type Input=ReturnType<typeof publicationFixture>['input']|ReturnType<typeof successorPublicationFixture>;
 function vector(input:Input,n:number,id:number){
  const attempt={attemptId:'10000000-0000-4000-8000-'+String(id).padStart(12,'0'),snapshotGeneration:n};
@@ -72,4 +74,35 @@ test('semantically valid archive reordering still fails exact retained seal',()=
  const evidence=[f.e.rows[0],changed],repacked=derivePublicationRestoreSeal(f.w,f.p,f.r,evidence);
  assert.equal(repacked.revision,2);assert.notEqual(repacked.seal,f.s.seal);
  assert.throws(()=>f.review(undefined,undefined,undefined,undefined,evidence),/PUBLICATION_RESTORE_INVALID/);
+});
+
+function custody(){
+ const f=restore(),oldPin=f.e.a.f.first.nextPin,oldRows=f.r.slice(0,1),oldEvidence=f.e.rows.slice(0,1);
+ const old=derivePublicationRestoreSeal(f.w,oldPin,oldRows,oldEvidence);
+ const c=issueDisposableRecoveryCustody(f.p.checkpoint.streamId,[old.seal,f.s.seal]);
+ return {f,c,oldPin,oldRows,oldEvidence};
+}
+test('signed custody chain accepts exact current restore but never grants execution',()=>{
+ const {f,c}=custody(),r=reviewCustodiedPublicationRestore(c.pin,c.records,f.w,f.p,f.r,f.e.rows);
+ assert.equal(r.revision,2);assert.equal(r.execution,'disabled');assert.equal(r.freshness,'not-established');
+ assert.equal(r.custodyReceiptDigest,c.pin.expectedDigest);
+});
+test('valid older signed custody prefix is rejected under independently retained latest pin',()=>{
+ const {c}=custody(),prefix=c.records.slice(0,1);
+ assert.equal(reviewRecoveryCustody({...c.pin,expectedRevision:1,expectedDigest:recoveryCustodyRecordDigest(prefix[0])},prefix).revision,1);
+ assert.throws(()=>reviewRecoveryCustody(c.pin,prefix),/RECOVERY_CUSTODY_INVALID/);
+});
+test('custody rejects stale database and substituted key or signed receipt',()=>{
+ const {f,c,oldPin,oldRows,oldEvidence}=custody();
+ assert.throws(()=>reviewCustodiedPublicationRestore(c.pin,c.records,f.w,oldPin,oldRows,oldEvidence),/RECOVERY_CUSTODY_INVALID/);
+ const other=issueDisposableRecoveryCustody(c.pin.streamId,c.records.map(r=>r.body.seal));
+ assert.throws(()=>reviewRecoveryCustody(c.pin,other.records),/RECOVERY_CUSTODY_INVALID/);
+ const second=c.records[1],altered={...second,body:{...second.body,seal:'f'.repeat(64)}};
+ assert.throws(()=>reviewRecoveryCustody({...c.pin,expectedDigest:recoveryCustodyRecordDigest(altered)},[c.records[0],altered]),/RECOVERY_CUSTODY_INVALID/);
+});
+test('custody rejects reorder, wrong head and cross-stream references',()=>{
+ const {c}=custody();
+ assert.throws(()=>reviewRecoveryCustody(c.pin,[...c.records].reverse()),/RECOVERY_CUSTODY_INVALID/);
+ assert.throws(()=>reviewRecoveryCustody({...c.pin,expectedDigest:'f'.repeat(64)},c.records),/RECOVERY_CUSTODY_INVALID/);
+ assert.throws(()=>reviewRecoveryCustody({...c.pin,streamId:'10000000-0000-4000-8000-000000000999'},c.records),/RECOVERY_CUSTODY_INVALID/);
 });

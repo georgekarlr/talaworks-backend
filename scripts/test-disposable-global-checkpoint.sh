@@ -437,6 +437,10 @@ dump_pin() {
  env -i PATH="$PATH" LANG=C timeout --kill-after=5s 30s pg_dump -h "$socket" -p "$port" -U fixture --no-owner --no-acl --format=plain -d tw_pin_fixture >"$1"
 }
 dump_pin "$work/pin-revision-one.sql"
+query "SELECT jsonb_agg(jsonb_build_object('revision',revision,'digest',digest,'previousDigest',previous_digest,'proposalDigest',proposal_digest,'inventoryCount',inventory_count,'inventoryHead',inventory_head,'witnessDigest',witness_digest,'witnessBytes',convert_from(witness_bytes,'UTF8')) ORDER BY revision) FROM tw_pin_fixture.history WHERE revision>0" >"$work/custody-first-witness.json"
+query "SELECT jsonb_agg(jsonb_build_object('revision',a.revision,'digest',a.digest,'bytes',convert_from(a.bytes,'UTF8')) ORDER BY a.revision) FROM tw_pin_fixture.history h JOIN tw_pin_fixture.publication_archive a ON a.revision=h.revision AND a.digest=h.archive_digest" >"$work/custody-first-evidence.json"
+seal_one="$(node --experimental-strip-types scripts/disposable-publication-restore.ts seal "$pin1" "$work/custody-first-witness.json" "$work/custody-first-evidence.json")"
+[[ "$seal_one" =~ ^[a-f0-9]{64}$ ]]
 expect_failure 40001 "$(pin_statement "$step1" false)"
 if review_pin "$loser_pp" "$loser_rr" "$loser_evidence" "$sid3" 2 "$pin1" >"$work/pin-unknown.log" 2>&1; then echo 'Unknown publication accepted' >&2; exit 1; fi
 step2="$(review_pin "$winner_pp" "$winner_rr" "$winner_evidence" "$sid2" 2 "$pin1")"
@@ -487,6 +491,15 @@ echo 'PASS full historical publication evidence replay from independent pin arch
 # This is a same-host fixture reference, not independently administered custody.
 node --experimental-strip-types scripts/disposable-publication-restore.ts seal "$pin2" "$work/witness-archive.json" "$work/full-publication-archive.json" >"$work/retained-restore-seal"
 [[ "$(cat "$work/retained-restore-seal")" =~ ^[a-f0-9]{64}$ ]]
+# Issue a separate synthetic custody chain before reading any restored data.
+seal_two="$(cat "$work/retained-restore-seal")"
+env -i PATH="$PATH" LANG=C node --experimental-strip-types --permission \
+ --allow-fs-read="$PWD/package.json" --allow-fs-read="$PWD/src" \
+ --allow-fs-read="$PWD/scripts/disposable-recovery-custody-fixture.ts" \
+ --allow-fs-read="$PWD/scripts/disposable-recovery-custody-worker.ts" \
+ scripts/disposable-recovery-custody-worker.ts "$stream" "$seal_one" "$seal_two" >"$work/custody-bundle.json"
+node --experimental-strip-types scripts/disposable-recovery-custody.ts split "$work/custody-bundle.json" "$work/retained-custody-pin.json" "$work/custody-records.json" "$work/custody-stale-records.json"
+rm -- "$work/custody-bundle.json" "$work/custody-first-witness.json" "$work/custody-first-evidence.json"
 dump_pin "$work/pin-revision-two.sql"
 restore_pin() {
  local db="$1" dump="$2"
@@ -511,6 +524,13 @@ restored_readback tw_pin_restore_current
 [[ "$(node --experimental-strip-types scripts/disposable-publication-restore.ts review "$(cat "$work/restored-pin.txt")" "$work/restored-witness.json" "$work/restored-evidence.json" "$work/retained-restore-seal")" == '2|5|1|not-established|disabled' ]]
 expect_failure 42501 "DELETE FROM tw_pin_fixture.history WHERE revision=1"
 echo 'PASS current logical restore against separately retained recovery seal'
+review_custody() {
+ node --experimental-strip-types scripts/disposable-recovery-custody.ts review "$(cat "$work/restored-pin.txt")" "$work/restored-witness.json" "$work/restored-evidence.json" "$work/retained-custody-pin.json" "$1"
+}
+[[ "$(review_custody "$work/custody-records.json")" == '2|5|1|not-established|disabled' ]]
+if review_custody "$work/custody-stale-records.json" >"$work/custody-rollback.log" 2>&1; then echo 'Rolled-back custody chain accepted' >&2; exit 1; fi
+grep -q 'RECOVERY_CUSTODY_INVALID' "$work/custody-rollback.log"
+echo 'PASS authenticated custody restore and stale signed custody prefix rejection'
 restored_readback tw_pin_restore_stale
 [[ "$(cat "$work/restored-pin.txt")" == "$pin1" ]]
 # The old backup is internally valid, even though its staged successor is not committed.
@@ -518,5 +538,8 @@ restored_readback tw_pin_restore_stale
 if node --experimental-strip-types scripts/disposable-publication-restore.ts review "$(cat "$work/restored-pin.txt")" "$work/restored-witness.json" "$work/restored-evidence.json" "$work/retained-restore-seal" >"$work/stale-restore.log" 2>&1; then echo 'Stale restore accepted' >&2; exit 1; fi
 grep -q 'PUBLICATION_RESTORE_INVALID' "$work/stale-restore.log"
 echo 'PASS internally valid stale logical restore rejected against separately retained recovery seal'
+if review_custody "$work/custody-records.json" >"$work/custody-stale-restore.log" 2>&1; then echo 'Custody accepted stale restore' >&2; exit 1; fi
+grep -q 'RECOVERY_CUSTODY_INVALID' "$work/custody-stale-restore.log"
+echo 'PASS independently pinned custody chain rejects stale restored database'
 
 echo 'Synthetic references only; no signature authority, provider I/O or deployment.'
