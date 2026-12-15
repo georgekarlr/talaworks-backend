@@ -89,7 +89,8 @@ def query(fixture=False):
 ) AS preflight FROM assessment CROSS JOIN gate_snapshot g"""
     if fixture:
         final = """SELECT NOT ready
- AND (SELECT count(*) FROM function_checks WHERE body_state='corrected_body')=5
+ AND (SELECT count(*) FROM function_checks WHERE body_state='corrected_body' AND function_name IN ('storage_observe_v2','recovery_observe_v2','record_committed_draft_removal_v3'))=3
+ AND (SELECT count(*) FROM function_checks WHERE body_state='missing_or_overloaded' AND function_name IN ('multipart_record_evidence','multipart_record_started'))=2
  AND (SELECT count(*) FROM constraint_checks)=4
  AND (SELECT enabled_count FROM gate_snapshot)>0 AS preflight_fixture_ok
  FROM assessment"""
@@ -153,7 +154,7 @@ def main():
         print(query(fixture=True).rstrip().removesuffix(";"))
         print(r"\gset")
         print(r"\if :preflight_fixture_ok")
-        print(r"\echo PASS preflight identifies all five corrected fixture bodies and refuses original-baseline readiness")
+        print(r"\echo PASS preflight identifies three corrected bodies, two rolled-back legacy definitions and refuses original-baseline readiness")
         print(r"\else")
         print("SELECT 1/0 AS preflight_fixture_assertion_failed;")
         print(r"\endif")
