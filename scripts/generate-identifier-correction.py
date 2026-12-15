@@ -64,6 +64,9 @@ def guarded():
     # Only the original hosted fingerprint guards may authorize the original
     # baseline. Preserve them verbatim even in a local regression.
     checks = "\n".join(guards)
+    # Historical SELECT predicates use SQL alias p, not a PL/pgSQL variable.
+    if any(re.search(r"\bfunction_row\b", guard) for guard in guards):
+        raise ValueError("Historical guard aliases collide with catalog row variable")
     function_rows = ",\n ".join(
         "(" + ",".join([literal(schema),literal(name),literal(args),
                         quoted(body_by_name[schema+"."+name], "expected_body"),
@@ -78,7 +81,7 @@ def guarded():
     operations = "\n".join(" EXECUTE "+quoted(ddl,"review_ddl")+";" for ddl in changes+[ddl for _,_,ddl in definitions])
     return f"""DO $identifier_review$
 DECLARE
- expected record; p pg_catalog.pg_proc%ROWTYPE;
+ expected record; function_row pg_catalog.pg_proc%ROWTYPE;
  metadata jsonb:='{{}}'::jsonb; gate_before jsonb;
  key_name text;
 BEGIN
@@ -98,15 +101,15 @@ BEGIN
  ) v(schema_name,function_name,args,corrected_body,owner_name,definer) LOOP
   IF (SELECT count(*) FROM pg_proc f JOIN pg_namespace n ON n.oid=f.pronamespace WHERE n.nspname=expected.schema_name AND f.proname=expected.function_name)<>1 THEN
    RAISE EXCEPTION 'Identifier function inventory mismatch' USING errcode='40001';END IF;
-  SELECT f.* INTO STRICT p FROM pg_proc f JOIN pg_namespace n ON n.oid=f.pronamespace WHERE n.nspname=expected.schema_name AND f.proname=expected.function_name;
-  IF pg_get_function_identity_arguments(p.oid)<>expected.args OR pg_get_userbyid(p.proowner)<>expected.owner_name
-  OR p.prosecdef IS DISTINCT FROM expected.definer OR p.provolatile<>'v' OR p.prokind<>'f'
-  OR p.proconfig IS DISTINCT FROM ARRAY['search_path=""']::text[]
-  OR has_function_privilege('anon',p.oid,'EXECUTE') OR has_function_privilege('authenticated',p.oid,'EXECUTE')
-  OR EXISTS(SELECT 1 FROM aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a WHERE a.grantee=0 AND a.privilege_type='EXECUTE')
+  SELECT f.* INTO STRICT function_row FROM pg_proc f JOIN pg_namespace n ON n.oid=f.pronamespace WHERE n.nspname=expected.schema_name AND f.proname=expected.function_name;
+  IF pg_get_function_identity_arguments(function_row.oid)<>expected.args OR pg_get_userbyid(function_row.proowner)<>expected.owner_name
+  OR function_row.prosecdef IS DISTINCT FROM expected.definer OR function_row.provolatile<>'v' OR function_row.prokind<>'f'
+  OR function_row.proconfig IS DISTINCT FROM ARRAY['search_path=""']::text[]
+  OR has_function_privilege('anon',function_row.oid,'EXECUTE') OR has_function_privilege('authenticated',function_row.oid,'EXECUTE')
+  OR EXISTS(SELECT 1 FROM aclexplode(coalesce(function_row.proacl,acldefault('f',function_row.proowner))) a WHERE a.grantee=0 AND a.privilege_type='EXECUTE')
   THEN RAISE EXCEPTION 'Identifier function boundary mismatch' USING errcode='40001';END IF;
   key_name:=expected.schema_name||'.'||expected.function_name;
-  metadata:=metadata||jsonb_build_object(key_name,to_jsonb(p)-'prosrc');
+  metadata:=metadata||jsonb_build_object(key_name,to_jsonb(function_row)-'prosrc');
  END LOOP;
  FOR expected IN SELECT * FROM (VALUES {constraint_rows}) v(relation_name,constraint_name) LOOP
   IF NOT EXISTS(SELECT 1 FROM pg_constraint c WHERE c.conrelid=to_regclass(expected.relation_name) AND c.conname=expected.constraint_name AND c.contype='c' AND c.convalidated)
@@ -116,10 +119,10 @@ BEGIN
  FOR expected IN SELECT * FROM (VALUES
  {function_rows}
  ) v(schema_name,function_name,args,corrected_body,owner_name,definer) LOOP
-  SELECT f.* INTO STRICT p FROM pg_proc f JOIN pg_namespace n ON n.oid=f.pronamespace WHERE n.nspname=expected.schema_name AND f.proname=expected.function_name;
+  SELECT f.* INTO STRICT function_row FROM pg_proc f JOIN pg_namespace n ON n.oid=f.pronamespace WHERE n.nspname=expected.schema_name AND f.proname=expected.function_name;
   key_name:=expected.schema_name||'.'||expected.function_name;
-  IF p.prosrc IS DISTINCT FROM expected.corrected_body
-  OR (to_jsonb(p)-'prosrc') IS DISTINCT FROM metadata->key_name
+  IF function_row.prosrc IS DISTINCT FROM expected.corrected_body
+  OR (to_jsonb(function_row)-'prosrc') IS DISTINCT FROM metadata->key_name
   THEN RAISE EXCEPTION 'Identifier correction metadata changed' USING errcode='40001';END IF;
  END LOOP;
  FOR expected IN SELECT * FROM (VALUES {constraint_rows}) v(relation_name,constraint_name) LOOP
@@ -153,6 +156,15 @@ DECLARE key_name text; before_gates jsonb; saved_definition text;
 BEGIN
  SELECT to_jsonb(g) INTO STRICT before_gates FROM tw_identity.data_intake_gate g;
  SELECT pg_get_functiondef('tw_identity.storage_observe_v2(uuid,uuid,text,text,text)'::regprocedure) INTO STRICT saved_definition;
+ -- Positive catalog alias-resolution probe; no original hash substitution.
+ DECLARE
+  function_row pg_catalog.pg_proc%ROWTYPE;
+ BEGIN
+  IF NOT EXISTS(SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+   WHERE n.nspname='tw_identity' AND p.proname='storage_observe_v2'
+   AND md5(pg_get_functiondef(p.oid))=md5(saved_definition))
+  THEN RAISE EXCEPTION 'Historical guard alias resolution failed';END IF;
+ END;
  BEGIN
   EXECUTE {quoted(command, 'open_gate_command')};
   RAISE EXCEPTION 'Open gates admitted correction';
