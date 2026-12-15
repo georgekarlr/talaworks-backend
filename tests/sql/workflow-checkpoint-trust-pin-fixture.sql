@@ -18,11 +18,21 @@ CREATE TABLE tw_pin_fixture.anchor(
  witness_id uuid NOT NULL CHECK(witness_id<>issuer_id),
  witness_key text NOT NULL CHECK(witness_key~'^302a300506032b6570032100[a-f0-9]{64}$' AND witness_key<>public_key)
 );
+-- Staged immutable public evidence; only a committed history reference is authoritative.
+CREATE TABLE tw_pin_fixture.publication_archive(
+ revision bigint PRIMARY KEY CHECK(revision BETWEEN 1 AND 128),
+ bytes bytea NOT NULL CHECK(octet_length(bytes) BETWEEN 1 AND 12582912),
+ digest text GENERATED ALWAYS AS (encode(sha256(bytes),'hex')) STORED,
+ UNIQUE(revision,digest)
+);
 CREATE TABLE tw_pin_fixture.history(
  revision bigint PRIMARY KEY CHECK(revision BETWEEN 0 AND 128),
  digest text NOT NULL UNIQUE CHECK(digest~'^[a-f0-9]{64}$'),
  previous_digest text,
  proposal_digest text UNIQUE,
+ archive_digest text,
+ CHECK((revision=0 AND archive_digest IS NULL) OR (revision>0 AND archive_digest IS NOT NULL)),
+ FOREIGN KEY(revision,archive_digest) REFERENCES tw_pin_fixture.publication_archive(revision,digest),
  witness_digest text UNIQUE CHECK(witness_digest~'^[a-f0-9]{64}$'),
  witness_bytes bytea CHECK(octet_length(witness_bytes) BETWEEN 1 AND 8192),
  CHECK((revision=0 AND witness_digest IS NULL AND witness_bytes IS NULL) OR (revision>0 AND witness_digest IS NOT NULL AND witness_bytes IS NOT NULL AND witness_digest=encode(sha256(witness_bytes),'hex'))),
@@ -42,6 +52,8 @@ CREATE TABLE tw_pin_fixture.head(
 CREATE FUNCTION tw_pin_fixture.deny_mutation() RETURNS trigger LANGUAGE plpgsql
  SECURITY INVOKER SET search_path='' AS $deny$
 BEGIN RAISE EXCEPTION 'Immutable pin fixture' USING errcode='42501'; END $deny$;
+CREATE TRIGGER immutable BEFORE UPDATE OR DELETE ON tw_pin_fixture.publication_archive FOR EACH ROW EXECUTE FUNCTION tw_pin_fixture.deny_mutation();
+CREATE TRIGGER no_truncate BEFORE TRUNCATE ON tw_pin_fixture.publication_archive FOR EACH STATEMENT EXECUTE FUNCTION tw_pin_fixture.deny_mutation();
 CREATE TRIGGER immutable BEFORE UPDATE OR DELETE ON tw_pin_fixture.anchor FOR EACH ROW EXECUTE FUNCTION tw_pin_fixture.deny_mutation();
 CREATE TRIGGER no_truncate BEFORE TRUNCATE ON tw_pin_fixture.anchor FOR EACH STATEMENT EXECUTE FUNCTION tw_pin_fixture.deny_mutation();
 CREATE TRIGGER immutable BEFORE UPDATE OR DELETE ON tw_pin_fixture.history FOR EACH ROW EXECUTE FUNCTION tw_pin_fixture.deny_mutation();
@@ -76,7 +88,7 @@ CREATE CONSTRAINT TRIGGER complete AFTER INSERT ON tw_pin_fixture.history DEFERR
 -- Only reference CAS, not a proof that a caller actually performed TypeScript review.
 CREATE FUNCTION tw_pin_fixture.advance(p_revision bigint,p_digest text,p_next_revision bigint,p_next_digest text,p_proposal text,p_count bigint,p_inventory text,p_next_count bigint,p_next_inventory text,p_witness_digest text,p_witness_bytes bytea,p_fault boolean DEFAULT false)
  RETURNS bigint LANGUAGE plpgsql SECURITY INVOKER SET search_path='' AS $advance$
-DECLARE h tw_pin_fixture.head%rowtype;old tw_pin_fixture.history%rowtype;
+DECLARE h tw_pin_fixture.head%rowtype;old tw_pin_fixture.history%rowtype;archive text;
 BEGIN
  SELECT * INTO h FROM tw_pin_fixture.head WHERE singleton FOR UPDATE;
  IF NOT FOUND OR h.revision IS DISTINCT FROM p_revision OR h.digest IS DISTINCT FROM p_digest
@@ -92,7 +104,9 @@ BEGIN
  OR p_next_digest IS NULL OR p_next_digest!~'^[a-f0-9]{64}$' OR p_next_digest=h.digest
  OR p_proposal IS NULL OR p_proposal!~'^[a-f0-9]{64}$'
  THEN RAISE EXCEPTION 'Invalid next pin' USING errcode='22023'; END IF;
- INSERT INTO tw_pin_fixture.history(revision,digest,previous_digest,proposal_digest,inventory_count,inventory_head,witness_digest,witness_bytes) VALUES(p_next_revision,p_next_digest,h.digest,p_proposal,p_next_count,p_next_inventory,p_witness_digest,p_witness_bytes);
+ SELECT digest INTO archive FROM tw_pin_fixture.publication_archive WHERE revision=p_next_revision;
+ IF NOT FOUND THEN RAISE EXCEPTION 'Missing publication archive' USING errcode='23514'; END IF;
+ INSERT INTO tw_pin_fixture.history(revision,digest,previous_digest,proposal_digest,inventory_count,inventory_head,witness_digest,witness_bytes,archive_digest) VALUES(p_next_revision,p_next_digest,h.digest,p_proposal,p_next_count,p_next_inventory,p_witness_digest,p_witness_bytes,archive);
  IF p_fault THEN RAISE EXCEPTION 'Synthetic pin fault'; END IF;
  UPDATE tw_pin_fixture.head SET revision=p_next_revision,digest=p_next_digest WHERE singleton AND revision=h.revision AND digest=h.digest;
  IF NOT FOUND THEN RAISE EXCEPTION 'Stale pin' USING errcode='40001'; END IF;

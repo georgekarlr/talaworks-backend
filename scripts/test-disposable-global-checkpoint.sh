@@ -403,6 +403,14 @@ pin_statement() {
 pin0="$(pin)"
 [[ "$pin0" == "$stream|$issuer|$key|0|$genesis|0|$inventory_genesis|$witness_pin" ]]
 assert_true "SELECT to_regnamespace('tw_signed_fixture') IS NULL"
+# Stage bounded immutable public evidence using COPY (not large SQL argv).
+# A staged row is not a committed checkpoint. CAS binds its digest atomically.
+node --experimental-strip-types scripts/disposable-full-publication-archive.ts pack 1 "$material1" "$digest1" "$work/inventory-first.json" "$first_sid" "$stored_proposal" "$stored_record" "$receipt" >"$work/archive-one.csv"
+node --experimental-strip-types scripts/disposable-full-publication-archive.ts pack 2 "$material2" "$digest2" "$work/inventory.json" "$sid2" "$winner_pp" "$winner_rr" "$winner_evidence" "$sid3" "$loser_pp" "$loser_rr" "$loser_evidence" >"$work/archive-two.csv"
+client -c "COPY tw_pin_fixture.publication_archive(revision,bytes) FROM STDIN WITH (FORMAT csv)" <"$work/archive-one.csv" >/dev/null
+client -c "COPY tw_pin_fixture.publication_archive(revision,bytes) FROM STDIN WITH (FORMAT csv)" <"$work/archive-two.csv" >/dev/null
+expect_failure 42501 "UPDATE tw_pin_fixture.publication_archive SET bytes=decode('00','hex') WHERE revision=1"
+expect_failure 42501 "DELETE FROM tw_pin_fixture.publication_archive WHERE revision=2"
 # Skipping the independently stored genesis pin is not allowed.
 if review_pin "$winner_pp" "$winner_rr" "$winner_evidence" "$sid2" 2 "$pin0" >"$work/pin-skip.log" 2>&1; then echo 'Skipped pin accepted' >&2; exit 1; fi
 step1="$(review_pin "$stored_proposal" "$stored_record" "$receipt" "$first_sid" 1 "$pin0")"
@@ -463,5 +471,10 @@ expect_failure 42501 "UPDATE tw_pin_fixture.history SET witness_bytes=decode('00
 query "SELECT jsonb_agg(jsonb_build_object('revision',revision,'digest',digest,'previousDigest',previous_digest,'proposalDigest',proposal_digest,'inventoryCount',inventory_count,'inventoryHead',inventory_head,'witnessDigest',witness_digest,'witnessBytes',convert_from(witness_bytes,'UTF8')) ORDER BY revision) FROM tw_pin_fixture.history WHERE revision>0" >"$work/witness-archive.json"
 [[ "$(node --experimental-strip-types scripts/disposable-checkpoint-witness-archive.ts "$pin2" "$work/witness-archive.json")" == '2|5|not-established|disabled' ]]
 echo 'PASS historical signed witness archive recovery without original witness bundle'
+# Remove staging/readback inputs; recover only from committed independent history.
+rm -- "$work/archive-one.csv" "$work/archive-two.csv" "$work/inventory-first.json" "$work/inventory.json" "$work/expected-inventory.json"
+query "SELECT jsonb_agg(jsonb_build_object('revision',a.revision,'digest',a.digest,'bytes',convert_from(a.bytes,'UTF8')) ORDER BY a.revision) FROM tw_pin_fixture.history h JOIN tw_pin_fixture.publication_archive a ON a.revision=h.revision AND a.digest=h.archive_digest" >"$work/full-publication-archive.json"
+[[ "$(node --experimental-strip-types scripts/disposable-full-publication-archive.ts recover "$pin2" "$work/witness-archive.json" "$work/full-publication-archive.json")" == '2|5|1|not-established|disabled' ]]
+echo 'PASS full historical publication evidence replay from independent pin archive'
 
 echo 'Synthetic references only; no signature authority, provider I/O or deployment.'
