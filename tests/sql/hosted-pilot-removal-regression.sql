@@ -175,6 +175,17 @@ BEGIN
  THEN RAISE EXCEPTION 'atomic finalization mismatch'; END IF;
  SELECT used_bytes,reserved_bytes INTO STRICT u,h FROM tw_identity.organization_database_quota_v1 WHERE org_id=org;
  PERFORM tw_identity.record_committed_draft_removal_v3(j,op,digest,true);
+ -- A matching acknowledgement is idempotent, but an altered replay is not.
+ BEGIN
+  PERFORM tw_identity.record_committed_draft_removal_v3(j,op,repeat('0',64),true);
+  RAISE EXCEPTION 'conflicting observed replay accepted';
+ EXCEPTION WHEN serialization_failure THEN IF SQLERRM<>'Removal observation unavailable' THEN RAISE; END IF;
+ END;
+ BEGIN
+  PERFORM tw_identity.record_committed_draft_removal_v3(j,gen_random_uuid(),digest,true);
+  RAISE EXCEPTION 'foreign dispatch replay accepted';
+ EXCEPTION WHEN insufficient_privilege THEN IF SQLERRM<>'Removal dispatch mismatch' THEN RAISE; END IF;
+ END;
  IF NOT EXISTS(SELECT 1 FROM tw_identity.organization_database_quota_v1 WHERE org_id=org AND used_bytes=u AND reserved_bytes=h)
  OR (SELECT revision FROM tw_identity.data_submissions WHERE id=a.submission_id) IS DISTINCT FROM revision_before+1
  OR (SELECT count(*) FROM tw_identity.committed_attachments WHERE reservation_id=res)<>1 THEN RAISE EXCEPTION 'finalization replay changed charge or receipt'; END IF;

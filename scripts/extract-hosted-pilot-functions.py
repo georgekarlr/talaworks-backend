@@ -55,6 +55,8 @@ SOURCES = {
         "tw_identity.storage_guard_attempt_v2",
         "tw_identity.storage_retain_attempt_charge_v2",
         "tw_identity.removal_target_v3",
+    ),
+    "docs/sql/review-removal-replay-alias-phase-49d11.sql": (
         "tw_identity.record_committed_draft_removal_v3",
     ),
     "docs/sql/hosted-machine-subject-isolation-13d11a.sql": (
