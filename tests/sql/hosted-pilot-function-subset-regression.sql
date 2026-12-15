@@ -102,5 +102,6 @@ COMMIT;
 \ir hosted-pilot-enrollment-regression.sql
 \ir hosted-pilot-storage-accounting-regression.sql
 \ir hosted-pilot-multipart-regression.sql
+\ir hosted-pilot-publication-regression.sql
 ROLLBACK;
 \endif

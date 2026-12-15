@@ -20,7 +20,17 @@ ALTER TABLE tw_identity.attachment_reservations
  ADD COLUMN released_at timestamptz,
  ADD COLUMN release_reason text,
  ADD COLUMN cleanup_key uuid,
- ADD COLUMN cleanup_requested_at timestamptz;
+ ADD COLUMN cleanup_requested_at timestamptz,
+ ADD COLUMN group_id uuid,
+ ADD COLUMN submission_id uuid,
+ ADD COLUMN applicant_id uuid,
+ ADD COLUMN object_id uuid,
+ ADD COLUMN slot_id uuid,
+ ADD COLUMN rule_version integer,
+ ADD COLUMN expected_bytes bigint,
+ ADD COLUMN expected_sha256 text,
+ ADD COLUMN expected_mime text,
+ ADD COLUMN expires_at timestamptz;
 ALTER TABLE tw_identity.approval_output_drafts ADD COLUMN id uuid PRIMARY KEY;
 CREATE TABLE tw_identity.approval_output_reservations(id uuid PRIMARY KEY);
 create table tw_identity.storage_attempts_v2 (

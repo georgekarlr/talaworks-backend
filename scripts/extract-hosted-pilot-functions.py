@@ -11,6 +11,19 @@ import re
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCES = {
+    "docs/sql/hosted-canonical-publication-13d10i.sql": (
+        "tw_identity.commit_verified_attachment",
+        "tw_identity.storage_publish_multipart_v2",
+        "tw_identity.storage_multipart_live_v2",
+        "tw_identity.storage_receipt_v2",
+    ),
+    "docs/sql/d2-attachment-transfer-candidate.sql": (
+        "tw_identity.attachment_transfer_context",
+        "tw_identity.record_attachment_stored",
+    ),
+    "docs/sql/d2-attachment-planning-candidate.sql": (
+        "tw_identity.require_attachment_planning",
+    ),
     "docs/sql/review-storage-identifier-compatibility-phase-49d8.sql": (
         "tw_identity.storage_observe_v2",
         "tw_identity.multipart_record_started",
@@ -23,6 +36,7 @@ SOURCES = {
     "docs/sql/d2-multipart-ledger-candidate.sql": (
         "tw_identity.multipart_progress",
         "tw_identity.multipart_confirm_part",
+        "tw_identity.require_multipart_ledger",
     ),
     "docs/sql/hosted-organization-database-quota-13d17.sql": (
         "tw_identity.database_quota_row_bytes_v1",
@@ -84,6 +98,17 @@ MULTIPART = {
 
 SPEND = {"tw_identity.storage_spend_v2"}
 
+PUBLICATION = {
+    "tw_identity.commit_verified_attachment",
+    "tw_identity.storage_publish_multipart_v2",
+    "tw_identity.storage_multipart_live_v2",
+    "tw_identity.storage_receipt_v2",
+    "tw_identity.attachment_transfer_context",
+    "tw_identity.record_attachment_stored",
+    "tw_identity.require_attachment_planning",
+    "tw_identity.require_multipart_ledger",
+}
+
 def definitions():
     for path, names in SOURCES.items():
         source = (ROOT / path).read_text(encoding="utf-8")
@@ -115,10 +140,11 @@ def main():
     mode.add_argument("--observation", action="store_true")
     mode.add_argument("--multipart", action="store_true")
     mode.add_argument("--spend", action="store_true")
+    mode.add_argument("--publication", action="store_true")
     args = parser.parse_args()
     selected = list(definitions())
-    if args.fixture or args.quota or args.enrollment or args.observation or args.multipart or args.spend:
-        wanted = FIXTURE if args.fixture else QUOTA if args.quota else ENROLLMENT if args.enrollment else OBSERVATION if args.observation else MULTIPART if args.multipart else SPEND
+    if args.fixture or args.quota or args.enrollment or args.observation or args.multipart or args.spend or args.publication:
+        wanted = FIXTURE if args.fixture else QUOTA if args.quota else ENROLLMENT if args.enrollment else OBSERVATION if args.observation else MULTIPART if args.multipart else SPEND if args.spend else PUBLICATION
         if not wanted <= {name for name, _, _ in selected}:
             raise ValueError("Missing selected function")
         for name, ddl, _ in selected:
@@ -127,7 +153,7 @@ def main():
         return
     rows = []
     for name, _, body in selected:
-        if name in OBSERVATION | MULTIPART | SPEND:
+        if name in OBSERVATION | MULTIPART | SPEND | PUBLICATION:
             continue  # Prospective identifier correction, not hosted baseline.
         if "$reviewbody$" in body:
             raise ValueError("Unexpected catalog quote delimiter")
