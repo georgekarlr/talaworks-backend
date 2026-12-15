@@ -93,4 +93,11 @@ BEGIN
  RAISE NOTICE 'PASS exact bounded completion and revocation classifier';
 END $essential$;
 \ir hosted-pilot-quota-regression.sql
+\if :{?quota_race}
+-- Only the private disposable runner supplies this variable. Normal tests
+-- still roll back. Committed fixture rows are required by separate sessions.
+\ir hosted-pilot-quota-race-setup.sql
+COMMIT;
+\else
 ROLLBACK;
+\endif
