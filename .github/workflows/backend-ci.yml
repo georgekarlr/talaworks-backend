@@ -65,3 +65,17 @@ jobs:
         run: bash scripts/test-disposable-race-hooks.sh
       - name: Exercise closed SQL candidate in a fresh Unix-socket-only database
         run: bash scripts/test-billing-provider-admission.sh
+
+  core-pilot-authorization:
+    name: Disposable core pilot authorization SQL
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Test actual C2 C3 D1 SQL in fresh private PostgreSQL 16 cluster
+        run: |
+          export PATH="/usr/lib/postgresql/16/bin:$PATH"
+          bash scripts/test-disposable-postgres.sh --pilot

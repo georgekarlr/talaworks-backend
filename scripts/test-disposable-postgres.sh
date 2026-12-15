@@ -44,6 +44,7 @@ sql_sequence=(
   tests/sql/data-intake-regression.sql
   docs/sql/d1-data-processing-candidate.sql
   tests/sql/data-processing-regression.sql
+  tests/sql/core-pilot-authorization-regression.sql
   docs/sql/d2-attachment-planning-candidate.sql
   tests/sql/attachment-plan-regression.sql
   docs/sql/d2-attachment-publication-candidate.sql
@@ -134,11 +135,22 @@ sql_sequence=(
   docs/sql/d3-workflow-attachment-reservation-candidate.sql
   tests/sql/workflow-attachment-reservation-regression.sql
 )
-if [[ $# -gt 1 || ($# -eq 1 && "$1" != "--check-only" && "$1" != "--tls" && "$1" != "--tls-node") ]]; then
-  echo "Usage: bash scripts/test-disposable-postgres.sh [--check-only|--tls|--tls-node]" >&2
+if [[ $# -gt 1 || ($# -eq 1 && "$1" != "--check-only" && "$1" != "--pilot" && "$1" != "--tls" && "$1" != "--tls-node") ]]; then
+  echo "Usage: bash scripts/test-disposable-postgres.sh [--check-only|--pilot|--tls|--tls-node]" >&2
   exit 2
 fi
-check_sql_delimiters "${sql_sequence[@]}" tests/sql/restricted-tls-fixture.sql tests/sql/restricted-output-denials.sql tests/sql/multipart-fixture.sql tests/sql/workflow-attachment-race-fixture.sql tests/sql/workflow-object-identity-audit.sql
+if [[ "${1:-}" == "--pilot" ]]; then
+  pilot_sequence=()
+  for file in "${sql_sequence[@]}"; do
+    pilot_sequence+=("$file")
+    [[ "$file" != tests/sql/core-pilot-authorization-regression.sql ]] || break
+  done
+  [[ "${pilot_sequence[-1]}" == tests/sql/core-pilot-authorization-regression.sql ]]
+  sql_sequence=("${pilot_sequence[@]}")
+  check_sql_delimiters "${sql_sequence[@]}"
+else
+  check_sql_delimiters "${sql_sequence[@]}" tests/sql/restricted-tls-fixture.sql tests/sql/restricted-output-denials.sql tests/sql/multipart-fixture.sql tests/sql/workflow-attachment-race-fixture.sql tests/sql/workflow-object-identity-audit.sql
+fi
 if [[ "${1:-}" == "--check-only" ]]; then
   echo "Static delimiter check passed; SQL has NOT been executed."
   exit 0
@@ -211,6 +223,10 @@ for file in "${sql_sequence[@]}"; do
     pg psql -X -v ON_ERROR_STOP=1 -h "$work/socket" -p 55432 -U fixture -d postgres -c "DROP DATABASE workflow_attachment_races"
   fi
 done
+if [[ "${1:-}" == "--pilot" ]]; then
+  echo "PASS disposable core pilot SQL authorization sequence (${#sql_sequence[@]} inputs); hosted verification remains separate."
+  exit 0
+fi
 echo "Disposable SQL sequence and configured reservation races completed; provider verification remains separate."
 
 if $tls; then
