@@ -32,6 +32,17 @@ ALTER TABLE tw_identity.attachment_reservations
  ADD COLUMN expected_mime text,
  ADD COLUMN expires_at timestamptz;
 ALTER TABLE tw_identity.approval_output_drafts ADD COLUMN id uuid PRIMARY KEY;
+create table tw_identity.approval_output_releases(
+ draft_id uuid primary key references tw_identity.approval_output_drafts(id),
+ submission_id uuid not null unique references tw_identity.data_submissions(id),
+ case_revision integer not null check(case_revision>0),
+ draft_revision integer not null check(draft_revision>0),
+ released_by uuid not null references tw_identity.principals(id),
+ released_at timestamptz not null default now()
+);
+ALTER TABLE tw_identity.approval_output_releases ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON tw_identity.approval_output_releases FROM PUBLIC,anon,authenticated;
+CREATE TRIGGER zz_database_quota_v1 AFTER INSERT OR UPDATE OR DELETE ON tw_identity.approval_output_releases FOR EACH ROW EXECUTE FUNCTION tw_identity.account_database_quota_v1();
 CREATE TABLE tw_identity.approval_output_reservations(id uuid PRIMARY KEY);
 create table tw_identity.storage_attempts_v2 (
  attempt_id uuid primary key,
@@ -219,7 +230,7 @@ CREATE FUNCTION pg_temp.assert_storage_meter(p_org uuid,p_offset bigint DEFAULT 
 RETURNS void LANGUAGE plpgsql AS $meter$
 DECLARE tbl text; charge bigint; total bigint:=0; q tw_identity.organization_database_quota_v1%rowtype;
 BEGIN
- FOREACH tbl IN ARRAY ARRAY['organizations','memberships','invitations','audit','groups','group_grants','group_intake_settings','group_applicants','intake_rule_versions','data_submissions','data_case_events','data_case_workflow','attachment_destinations','attachment_reservations','attachment_transfer_attempts','committed_attachments','storage_attempts_v2','storage_dispatch_v2','storage_recovery_jobs_v2','storage_removal_jobs_v3','approval_output_rule_versions','approval_output_drafts','approval_output_reservations'] LOOP
+ FOREACH tbl IN ARRAY ARRAY['organizations','memberships','invitations','audit','groups','group_grants','group_intake_settings','group_applicants','intake_rule_versions','data_submissions','data_case_events','data_case_workflow','attachment_destinations','attachment_reservations','attachment_transfer_attempts','committed_attachments','storage_attempts_v2','storage_dispatch_v2','storage_recovery_jobs_v2','storage_removal_jobs_v3','approval_output_rule_versions','approval_output_drafts','approval_output_reservations','approval_output_releases'] LOOP
   EXECUTE format('SELECT coalesce(sum(octet_length(convert_to(to_jsonb(t)::text,''UTF8''))),0)::bigint FROM tw_identity.%I t WHERE tw_identity.database_quota_scope_v1(%L,to_jsonb(t))=$1',tbl,tbl) INTO charge USING p_org;
   total:=total+charge;
  END LOOP;

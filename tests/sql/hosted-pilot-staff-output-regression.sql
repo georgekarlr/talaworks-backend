@@ -92,7 +92,7 @@ BEGIN
  OR NOT EXISTS(SELECT 1 FROM tw_identity.data_submissions d JOIN tw_identity.data_case_workflow w ON w.submission_id=d.id WHERE d.id=sub AND d.applicant_id=output_applicant AND d.status='submitted' AND w.state='in_review')
  THEN RAISE EXCEPTION 'Independent staff-output case setup failed'; END IF;
  INSERT INTO tw_identity.approval_output_rule_versions(org_id,group_id,rule_version,policy,destination_id,slots)
- VALUES(org,grp,1,'optional_files',dest.id,jsonb_build_array(jsonb_build_object('slotId',slot,'label','Output','required',false,'maxBytes',10485760,'allowedMimeTypes',jsonb_build_array('application/pdf'))));
+ VALUES(org,grp,1,'optional_files',dest.id,jsonb_build_array(jsonb_build_object('slotId',slot,'label','Output','required',false,'minFiles',0,'maxFiles',2,'maxBytes',10485760,'allowedMimeTypes',jsonb_build_array('application/pdf'))));
  response:=tw_identity.create_output_draft(sub,rev);od:=(response->>'draftId')::uuid;
  IF (response->>'revision')::int IS DISTINCT FROM 1 THEN RAISE EXCEPTION 'output draft revision mismatch';END IF;
  -- Pre-admitted output reservation/claim is synthetic. Actual canonical spend,

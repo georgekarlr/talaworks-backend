@@ -11,12 +11,27 @@ import re
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCES = {
+    "docs/sql/d2-output-release-candidate.sql": (
+        "tw_identity.output_draft_context",
+        "tw_identity.output_transfer_context",
+        "tw_identity.lock_output_draft",
+        "tw_identity.guard_released_output",
+        "tw_identity.guard_output_release_immutable",
+        "tw_identity.mark_output_for_cleanup",
+        "tw_identity.output_ready_for_release",
+        "tw_identity.guard_output_release_insert",
+        "tw_identity.approve_and_release_output",
+        "tw_identity.guard_approval_output_decision",
+    ),
+    "docs/sql/d2-output-visibility-candidate.sql": (
+        "tw_identity.released_output_scope",
+        "tw_identity.released_output_rows",
+        "tw_identity.released_output_list",
+    ),
     "docs/sql/d2-output-staging-candidate.sql": (
         "tw_identity.destination_charged_bytes",
         "tw_identity.output_case_context",
         "tw_identity.create_output_draft",
-        "tw_identity.output_draft_context",
-        "tw_identity.output_transfer_context",
         "tw_identity.record_output_stored",
         "tw_identity.commit_verified_output",
     ),
@@ -43,6 +58,8 @@ SOURCES = {
     ),
     "docs/sql/hosted-canonical-publication-13d10i.sql": (
         "tw_identity.commit_verified_attachment",
+        "tw_identity.storage_single_record_v2",
+        "tw_identity.storage_publish_single_v2",
         "tw_identity.storage_publish_multipart_v2",
         "tw_identity.storage_multipart_live_v2",
         "tw_identity.storage_receipt_v2",
@@ -149,6 +166,22 @@ PUBLICATION = {
     "tw_identity.require_multipart_ledger",
 }
 
+OUTPUT_RELEASE = {
+    "tw_identity.lock_output_draft",
+    "tw_identity.guard_released_output",
+    "tw_identity.guard_output_release_immutable",
+    "tw_identity.mark_output_for_cleanup",
+    "tw_identity.output_ready_for_release",
+    "tw_identity.guard_output_release_insert",
+    "tw_identity.approve_and_release_output",
+    "tw_identity.guard_approval_output_decision",
+    "tw_identity.released_output_scope",
+    "tw_identity.released_output_rows",
+    "tw_identity.released_output_list",
+    "tw_identity.storage_single_record_v2",
+    "tw_identity.storage_publish_single_v2",
+}
+
 STAFF_OUTPUT = {
     "tw_identity.destination_charged_bytes",
     "tw_identity.output_case_context",
@@ -219,10 +252,11 @@ def main():
     mode.add_argument("--removal", action="store_true")
     mode.add_argument("--recovery", action="store_true")
     mode.add_argument("--staff-output", action="store_true")
+    mode.add_argument("--output-release", action="store_true")
     args = parser.parse_args()
     selected = list(definitions())
-    if args.fixture or args.quota or args.enrollment or args.observation or args.multipart or args.spend or args.publication or args.removal or args.recovery or args.staff_output:
-        wanted = FIXTURE if args.fixture else QUOTA if args.quota else ENROLLMENT if args.enrollment else OBSERVATION if args.observation else MULTIPART if args.multipart else SPEND if args.spend else PUBLICATION if args.publication else REMOVAL if args.removal else RECOVERY if args.recovery else STAFF_OUTPUT
+    if args.fixture or args.quota or args.enrollment or args.observation or args.multipart or args.spend or args.publication or args.removal or args.recovery or args.staff_output or args.output_release:
+        wanted = FIXTURE if args.fixture else QUOTA if args.quota else ENROLLMENT if args.enrollment else OBSERVATION if args.observation else MULTIPART if args.multipart else SPEND if args.spend else PUBLICATION if args.publication else REMOVAL if args.removal else RECOVERY if args.recovery else STAFF_OUTPUT if args.staff_output else OUTPUT_RELEASE
         if not wanted <= {name for name, _, _ in selected}:
             raise ValueError("Missing selected function")
         for name, ddl, _ in selected:
@@ -231,7 +265,7 @@ def main():
         return
     rows = []
     for name, _, body in selected:
-        if name in OBSERVATION | MULTIPART | SPEND | PUBLICATION | REMOVAL | RECOVERY | STAFF_OUTPUT:
+        if name in OBSERVATION | MULTIPART | SPEND | PUBLICATION | REMOVAL | RECOVERY | STAFF_OUTPUT | OUTPUT_RELEASE:
             continue  # Prospective identifier correction, not hosted baseline.
         if "$reviewbody$" in body:
             raise ValueError("Unexpected catalog quote delimiter")
