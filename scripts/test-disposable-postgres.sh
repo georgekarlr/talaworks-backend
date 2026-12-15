@@ -227,12 +227,12 @@ if [[ "${1:-}" == "--pilot" ]]; then
   echo "PASS disposable core pilot SQL authorization sequence (${#sql_sequence[@]} inputs); hosted verification remains separate."
   # Exercise exact selected later hosted function definitions on explicit
   # minimal fixture dependencies. Never apply full hosted migrations here.
-  check_sql_delimiters tests/sql/hosted-pilot-function-subset-regression.sql tests/sql/hosted-pilot-quota-regression.sql tests/sql/hosted-pilot-quota-meter-assertion.sql tests/sql/hosted-pilot-quota-race-setup.sql tests/sql/hosted-pilot-enrollment-regression.sql
+  check_sql_delimiters tests/sql/hosted-pilot-function-subset-regression.sql tests/sql/hosted-pilot-quota-regression.sql tests/sql/hosted-pilot-quota-meter-assertion.sql tests/sql/hosted-pilot-quota-race-setup.sql tests/sql/hosted-pilot-enrollment-regression.sql tests/sql/hosted-pilot-storage-accounting-regression.sql
   python3 scripts/extract-hosted-pilot-functions.py --fixture > "$work/reviewed-functions.sql"
   python3 scripts/extract-hosted-pilot-functions.py --quota > "$work/quota-functions.sql"
   python3 scripts/extract-hosted-pilot-functions.py --enrollment > "$work/enrollment-functions.sql"
   pg psql -X -v ON_ERROR_STOP=1 -v enrollment_functions="$work/enrollment-functions.sql" -v quota_functions="$work/quota-functions.sql" -v reviewed_functions="$work/reviewed-functions.sql" -h "$work/socket" -p 55432 -U fixture -d postgres -f tests/sql/hosted-pilot-function-subset-regression.sql
-  echo "PASS selected hosted session, paid admission, quota trigger and enrollment regression; full hosted migration replay remains separate."
+  echo "PASS selected hosted session, paid admission, quota, enrollment and storage accounting regression; full hosted migration replay remains separate."
   # The previous invocation rolled back. The following invocation prepares
   # committed synthetic rows only inside this newly initialized private
   # cluster so separate PostgreSQL sessions can observe contention.
