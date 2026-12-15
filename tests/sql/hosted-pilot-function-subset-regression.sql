@@ -108,5 +108,6 @@ COMMIT;
 \ir hosted-pilot-staff-output-regression.sql
 \ir hosted-pilot-output-release-regression.sql
 \i :migration_preflight_check
+\i :removal_correction_check
 ROLLBACK;
 \endif
