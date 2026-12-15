@@ -121,10 +121,20 @@ BEGIN
   - greatest(0,(SELECT octet_length(convert_to(to_jsonb(t)::text,'UTF8')) FROM tw_identity.storage_recovery_jobs_v2 t WHERE job_id=j.job_id)-before_job)
  THEN RAISE EXCEPTION 'inspection reserve not retained or incorrectly charged'; END IF;
  SELECT used_bytes,reserved_bytes INTO STRICT before_used,before_reserved FROM tw_identity.organization_database_quota_v1 WHERE org_id=org;
+ -- Completed jobs remain readable but cannot be locked for update by
+ -- the restricted owner: the actual UPDATE policy excludes them.
+ EXECUTE 'SET LOCAL ROLE tw_attachment_http_cleanup_owner';
+ IF NOT EXISTS(SELECT 1 FROM tw_identity.storage_recovery_jobs_v2 x WHERE x.job_id=j.job_id AND x.completed_at IS NOT NULL)
+ OR EXISTS(SELECT 1 FROM tw_identity.storage_recovery_jobs_v2 x WHERE x.job_id=j.job_id FOR UPDATE)
+ THEN RAISE EXCEPTION 'completed inspection RLS visibility/lock mismatch'; END IF;
+ EXECUTE 'RESET ROLE';
  BEGIN
   PERFORM tw_attachment_http_private.recovery_observe_v2(j.job_id,j.operator_id,j.operator_session,assertion,manifest,d.operation_id,d.intent_digest,a.provider_session,digest);
   RAISE EXCEPTION 'completed inspection reopened';
- EXCEPTION WHEN insufficient_privilege THEN IF SQLERRM<>'Inspection scope denied' THEN RAISE; END IF;
+ EXCEPTION WHEN no_data_found THEN
+  -- SELECT INTO STRICT ... FOR UPDATE cannot see the completed row.
+  -- The earlier direct role assertion verifies the actual RLS boundary.
+  NULL;
  END;
  BEGIN
   UPDATE tw_identity.storage_recovery_jobs_v2 SET evidence='{}'::jsonb WHERE job_id=j.job_id;
@@ -134,7 +144,7 @@ BEGIN
  BEGIN
   PERFORM tw_identity.storage_spend_v2(a.attempt_id,gen_random_uuid(),2,'finish',repeat('d',64),NULL,NULL,NULL,NULL);
   RAISE EXCEPTION 'frozen attempt resumed';
- EXCEPTION WHEN serialization_failure THEN NULL;
+ EXCEPTION WHEN serialization_failure THEN IF SQLERRM<>'Attempt unavailable' THEN RAISE; END IF;
  END;
  IF NOT EXISTS(SELECT 1 FROM tw_identity.organization_database_quota_v1 WHERE org_id=org AND used_bytes=before_used AND reserved_bytes=before_reserved)
  OR (SELECT remaining_bytes FROM tw_identity.database_attempt_completion_v1 WHERE attempt_id=a.attempt_id) IS DISTINCT FROM after_hold THEN RAISE EXCEPTION 'denied replay changed accounting'; END IF;
