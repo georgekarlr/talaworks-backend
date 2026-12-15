@@ -13,9 +13,16 @@ ROOT = Path(__file__).resolve().parents[1]
 SOURCES = {
     "docs/sql/review-storage-identifier-compatibility-phase-49d8.sql": (
         "tw_identity.storage_observe_v2",
+        "tw_identity.multipart_record_started",
+        "tw_identity.multipart_record_evidence",
     ),
     "docs/sql/hosted-canonical-operations-13d10h.sql": (
         "tw_identity.storage_lock_budget_v2",
+        "tw_identity.storage_spend_v2",
+    ),
+    "docs/sql/d2-multipart-ledger-candidate.sql": (
+        "tw_identity.multipart_progress",
+        "tw_identity.multipart_confirm_part",
     ),
     "docs/sql/hosted-organization-database-quota-13d17.sql": (
         "tw_identity.database_quota_row_bytes_v1",
@@ -68,6 +75,15 @@ OBSERVATION = {
     "tw_identity.storage_lock_budget_v2",
 }
 
+MULTIPART = {
+    "tw_identity.multipart_record_started",
+    "tw_identity.multipart_record_evidence",
+    "tw_identity.multipart_progress",
+    "tw_identity.multipart_confirm_part",
+}
+
+SPEND = {"tw_identity.storage_spend_v2"}
+
 def definitions():
     for path, names in SOURCES.items():
         source = (ROOT / path).read_text(encoding="utf-8")
@@ -97,10 +113,12 @@ def main():
     mode.add_argument("--quota", action="store_true")
     mode.add_argument("--enrollment", action="store_true")
     mode.add_argument("--observation", action="store_true")
+    mode.add_argument("--multipart", action="store_true")
+    mode.add_argument("--spend", action="store_true")
     args = parser.parse_args()
     selected = list(definitions())
-    if args.fixture or args.quota or args.enrollment or args.observation:
-        wanted = FIXTURE if args.fixture else QUOTA if args.quota else ENROLLMENT if args.enrollment else OBSERVATION
+    if args.fixture or args.quota or args.enrollment or args.observation or args.multipart or args.spend:
+        wanted = FIXTURE if args.fixture else QUOTA if args.quota else ENROLLMENT if args.enrollment else OBSERVATION if args.observation else MULTIPART if args.multipart else SPEND
         if not wanted <= {name for name, _, _ in selected}:
             raise ValueError("Missing selected function")
         for name, ddl, _ in selected:
@@ -109,7 +127,7 @@ def main():
         return
     rows = []
     for name, _, body in selected:
-        if name in OBSERVATION:
+        if name in OBSERVATION | MULTIPART | SPEND:
             continue  # Prospective identifier correction, not hosted baseline.
         if "$reviewbody$" in body:
             raise ValueError("Unexpected catalog quote delimiter")
