@@ -1,6 +1,9 @@
 name: Workers compatibility review
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - review/phase-49-integrated-verification
 permissions:
   contents: read
 jobs:
