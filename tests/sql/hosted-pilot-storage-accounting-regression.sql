@@ -127,8 +127,26 @@ CREATE TABLE tw_identity.database_attempt_completion_v1(
  remaining_bytes bigint NOT NULL CHECK(remaining_bytes BETWEEN 0 AND initial_bytes)
 );
 CREATE TABLE tw_identity.storage_recovery_jobs_v2(
- attempt_id uuid PRIMARY KEY REFERENCES tw_identity.storage_attempts_v2(attempt_id),
- state text NOT NULL, detail text
+ job_id uuid PRIMARY KEY,
+ attempt_id uuid NOT NULL UNIQUE REFERENCES tw_identity.storage_attempts_v2(attempt_id),
+ operation_id uuid NOT NULL REFERENCES tw_identity.storage_dispatch_v2(operation_id),
+ operator_id uuid NOT NULL REFERENCES tw_identity.principals(id),
+ operator_session uuid NOT NULL,
+ approved_by uuid NOT NULL REFERENCES tw_identity.principals(id),
+ destination_id uuid NOT NULL REFERENCES tw_identity.attachment_destinations(id),
+ fingerprint text NOT NULL CHECK(fingerprint ~ '^[0-9a-f]{64}$'),
+ created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+ expires_at timestamptz NOT NULL,
+ assertion_id uuid UNIQUE,
+ opened_at timestamptz,
+ evidence jsonb,
+ completed_at timestamptz,
+ CHECK(approved_by<>operator_id),
+ CHECK(expires_at>created_at AND expires_at<=created_at+interval '5 minutes'),
+ CHECK((assertion_id IS NULL)=(opened_at IS NULL)),
+ CHECK(opened_at IS NULL OR (opened_at>=created_at AND opened_at<expires_at)),
+ CHECK((evidence IS NULL)=(completed_at IS NULL)),
+ CHECK(completed_at IS NULL OR (opened_at IS NOT NULL AND completed_at>=opened_at AND completed_at<expires_at AND jsonb_typeof(evidence)='object'))
 );
 CREATE TABLE tw_identity.storage_removal_jobs_v3(
  job_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -314,9 +332,14 @@ BEGIN
  PERFORM pg_temp.assert_storage_meter(org);
  -- Synthetic unresolved multipart work retains its hold; expiry is not
  -- evidence of cleanup and no accounting release is inferred.
- UPDATE tw_identity.storage_attempts_v2 SET phase='uncertain',provider_session='fixture-multipart-session' WHERE attempt_id=a2;
+ UPDATE tw_identity.storage_attempts_v2 SET phase='uncertain',provider_session=repeat('q',512) WHERE attempt_id=a2;
+ -- Synthetic unresolved dispatch, not real provider evidence.
+ INSERT INTO tw_identity.storage_dispatch_v2(operation_id,attempt_id,sequence,action,part_number,part_length,part_sha1,part_sha256,intent_digest,state,observed_at)
+ VALUES(gen_random_uuid(),a2,1,'part',1,5000000,repeat('a',40),repeat('b',64),repeat('d',64),'unknown',clock_timestamp()+interval '1 second');
  SELECT remaining_bytes INTO STRICT hold2 FROM tw_identity.database_attempt_completion_v1 WHERE attempt_id=a2;
- INSERT INTO tw_identity.storage_recovery_jobs_v2 VALUES(a2,'pending','synthetic unresolved evidence');
+ INSERT INTO tw_identity.storage_recovery_jobs_v2(job_id,attempt_id,operation_id,operator_id,operator_session,approved_by,destination_id,fingerprint,expires_at)
+ SELECT gen_random_uuid(),a2,operation_id,owner_id,'49900000-0000-4000-8000-000000000001',applicant,dest,repeat('a',64),clock_timestamp()+interval '4 minutes'
+ FROM tw_identity.storage_dispatch_v2 WHERE attempt_id=a2;
  SELECT octet_length(convert_to(to_jsonb(t)::text,'UTF8')) INTO STRICT charge FROM tw_identity.storage_recovery_jobs_v2 t WHERE attempt_id=a2;
  IF (SELECT remaining_bytes FROM tw_identity.database_attempt_completion_v1 WHERE attempt_id=a2) IS DISTINCT FROM hold2-charge THEN RAISE EXCEPTION 'recovery job did not consume exact hold'; END IF;
  SELECT remaining_bytes INTO STRICT hold2 FROM tw_identity.database_attempt_completion_v1 WHERE attempt_id=a2;

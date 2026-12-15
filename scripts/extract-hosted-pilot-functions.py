@@ -11,6 +11,11 @@ import re
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCES = {
+    "docs/sql/hosted-canonical-retention-inspection-13d10k.sql": (
+        "tw_identity.storage_inspection_immutable_v2",
+        "tw_attachment_http_private.inspection_job_v2",
+        "tw_attachment_http_private.recovery_open_v2",
+    ),
     "docs/sql/hosted-closed-removal-authorization-13d20e.sql": (
         "tw_identity.guard_storage_removal_job_v3",
         "tw_identity.request_committed_draft_removal_v3",
@@ -32,6 +37,7 @@ SOURCES = {
     ),
     "docs/sql/review-storage-identifier-compatibility-phase-49d8.sql": (
         "tw_identity.storage_observe_v2",
+        "tw_attachment_http_private.recovery_observe_v2",
         "tw_identity.multipart_record_started",
         "tw_identity.multipart_record_evidence",
     ),
@@ -124,6 +130,13 @@ PUBLICATION = {
     "tw_identity.require_multipart_ledger",
 }
 
+RECOVERY = {
+    "tw_identity.storage_inspection_immutable_v2",
+    "tw_attachment_http_private.inspection_job_v2",
+    "tw_attachment_http_private.recovery_open_v2",
+    "tw_attachment_http_private.recovery_observe_v2",
+}
+
 REMOVAL = {
     "tw_identity.guard_storage_removal_job_v3",
     "tw_identity.request_committed_draft_removal_v3",
@@ -171,10 +184,11 @@ def main():
     mode.add_argument("--spend", action="store_true")
     mode.add_argument("--publication", action="store_true")
     mode.add_argument("--removal", action="store_true")
+    mode.add_argument("--recovery", action="store_true")
     args = parser.parse_args()
     selected = list(definitions())
-    if args.fixture or args.quota or args.enrollment or args.observation or args.multipart or args.spend or args.publication or args.removal:
-        wanted = FIXTURE if args.fixture else QUOTA if args.quota else ENROLLMENT if args.enrollment else OBSERVATION if args.observation else MULTIPART if args.multipart else SPEND if args.spend else PUBLICATION if args.publication else REMOVAL
+    if args.fixture or args.quota or args.enrollment or args.observation or args.multipart or args.spend or args.publication or args.removal or args.recovery:
+        wanted = FIXTURE if args.fixture else QUOTA if args.quota else ENROLLMENT if args.enrollment else OBSERVATION if args.observation else MULTIPART if args.multipart else SPEND if args.spend else PUBLICATION if args.publication else REMOVAL if args.removal else RECOVERY
         if not wanted <= {name for name, _, _ in selected}:
             raise ValueError("Missing selected function")
         for name, ddl, _ in selected:
@@ -183,7 +197,7 @@ def main():
         return
     rows = []
     for name, _, body in selected:
-        if name in OBSERVATION | MULTIPART | SPEND | PUBLICATION | REMOVAL:
+        if name in OBSERVATION | MULTIPART | SPEND | PUBLICATION | REMOVAL | RECOVERY:
             continue  # Prospective identifier correction, not hosted baseline.
         if "$reviewbody$" in body:
             raise ValueError("Unexpected catalog quote delimiter")
