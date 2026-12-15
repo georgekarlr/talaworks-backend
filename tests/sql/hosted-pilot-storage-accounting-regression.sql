@@ -232,11 +232,19 @@ BEGIN
   ) h
  ) THEN RAISE EXCEPTION 'Case/attempt reserve mismatch'; END IF;
 END $meter$;
+-- A separate applicant is needed for the later staff-output case. Keep
+-- the original recovery applicant's open draft and the outsider identity intact.
+INSERT INTO auth.users(id,email,email_confirmed_at)
+VALUES('49800000-0000-4000-8000-000000000004','output-applicant@example.invalid',now());
+INSERT INTO auth.sessions(id,user_id)
+VALUES('49900000-0000-4000-8000-000000000004','49800000-0000-4000-8000-000000000004');
 DO $lifecycle$
 DECLARE
  owner_id uuid:='49800000-0000-4000-8000-000000000001';
  applicant uuid:='49800000-0000-4000-8000-000000000002';
  applicant_session uuid:='49900000-0000-4000-8000-000000000002';
+ output_applicant uuid:='49800000-0000-4000-8000-000000000004';
+ output_claim text:=jsonb_build_object('sub',output_applicant,'session_id','49900000-0000-4000-8000-000000000004')::text;
  owner_claim text:=jsonb_build_object('sub',owner_id,'session_id','49900000-0000-4000-8000-000000000001')::text;
  applicant_claim text:=jsonb_build_object('sub',applicant,'session_id',applicant_session)::text;
  org uuid; grp uuid; dest uuid; invoice uuid; draft uuid; r jsonb; rev int;
@@ -249,10 +257,12 @@ BEGIN
  SELECT org_id,group_id,id INTO STRICT org,grp,dest FROM tw_identity.attachment_destinations WHERE label='Independent BYOS';
  SELECT invoice_id INTO STRICT invoice FROM tw_billing_private.organization_entitlement WHERE org_id=org;
  EXECUTE 'SET LOCAL ROLE authenticated';
+ PERFORM set_config('request.jwt.claims',output_claim,true);
+ PERFORM public.tw_c2_session();
  PERFORM set_config('request.jwt.claims',owner_claim,true);
  r:=public.tw_c3_group_intake_command(org,grp,(public.tw_c3_group_directory_detail(org,grp)->'group'->>'revision')::int,'update_intake',
   '{"instructions":"Storage accounting fixture","metadataFields":[{"id":"49a00000-0000-4000-8000-000000000003","label":"Reference","type":"short_text","required":true}]}'::jsonb);
- r:=public.tw_c3_group_intake_command(org,grp,(r->>'revision')::int,'update_eligibility',jsonb_build_object('mode','allowlist','applicantPrincipalIds',jsonb_build_array(applicant),'confirmScopeChange',true));
+ r:=public.tw_c3_group_intake_command(org,grp,(r->>'revision')::int,'update_eligibility',jsonb_build_object('mode','allowlist','applicantPrincipalIds',jsonb_build_array(applicant,output_applicant),'confirmScopeChange',true));
  r:=public.tw_d1_publish_rules(org,grp,(r->>'revision')::int,'concurrent');
  PERFORM public.tw_d1_set_intake(org,grp,(r->>'revision')::int,'open',true);
  PERFORM set_config('request.jwt.claims',applicant_claim,true);

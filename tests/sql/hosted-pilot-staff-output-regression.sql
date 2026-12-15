@@ -57,6 +57,8 @@ DECLARE j tw_identity.storage_recovery_jobs_v2%rowtype; a tw_identity.storage_at
  org uuid; grp uuid; inv uuid; sub uuid; rev int; od uuid; res uuid:=gen_random_uuid(); aid uuid:=gen_random_uuid(); obj uuid:=gen_random_uuid(); slot uuid:=gen_random_uuid();
  response jsonb; op uuid; action_name text; part_no int; part_size bigint; h1 text; h2 text; i int; expiry timestamptz:=clock_timestamp()+interval '1 hour';
  owner_claim text; applicant_claim text; provider text:=repeat('s',512);
+ output_applicant uuid:='49800000-0000-4000-8000-000000000004';
+ original_draft jsonb;
 BEGIN
  SELECT * INTO STRICT j FROM tw_identity.storage_recovery_jobs_v2;
  SELECT * INTO STRICT a FROM tw_identity.storage_attempts_v2 WHERE attempt_id=j.attempt_id;
@@ -65,8 +67,19 @@ BEGIN
  SELECT invoice_id INTO STRICT inv FROM tw_billing_private.organization_entitlement WHERE org_id=org;
  UPDATE tw_billing_private.organization_invoices SET period_end=clock_timestamp()+interval '1 hour' WHERE invoice_id=inv;
  owner_claim:=jsonb_build_object('sub',j.operator_id,'session_id',j.operator_session)::text;
- applicant_claim:=jsonb_build_object('sub',a.actor_id,'session_id',a.session_id)::text;
+ -- Never submit, discard or reclassify the unresolved recovery case.
+ SELECT to_jsonb(d) INTO STRICT original_draft FROM tw_identity.data_submissions d WHERE id=a.submission_id AND status='draft';
+ IF EXISTS(SELECT 1 FROM tw_identity.data_submissions d WHERE d.org_id=org AND d.group_id=grp AND d.applicant_id=output_applicant AND d.status='draft')
+ OR a.actor_id=output_applicant OR j.operator_id=output_applicant THEN RAISE EXCEPTION 'Expected independent output applicant'; END IF;
+ applicant_claim:=jsonb_build_object('sub',output_applicant,'session_id','49900000-0000-4000-8000-000000000004')::text;
  EXECUTE 'SET LOCAL ROLE authenticated';
+ -- Preserve an explicit regression for the one-open-draft invariant.
+ PERFORM set_config('request.jwt.claims',jsonb_build_object('sub',a.actor_id,'session_id',a.session_id)::text,true);
+ BEGIN
+  PERFORM public.tw_d1_create_draft(org,grp,1,gen_random_uuid());
+  RAISE EXCEPTION 'second recovery draft accepted';
+ EXCEPTION WHEN serialization_failure THEN IF SQLERRM<>'Existing draft' THEN RAISE; END IF;
+ END;
  PERFORM set_config('request.jwt.claims',applicant_claim,true);
  response:=public.tw_d1_create_draft(org,grp,1,gen_random_uuid());sub:=(response->>'submissionId')::uuid;
  response:=public.tw_d1_draft_command(sub,(response->>'revision')::int,'save',jsonb_build_object('49a00000-0000-4000-8000-000000000003','Staff output reference'));
@@ -74,6 +87,10 @@ BEGIN
  PERFORM set_config('request.jwt.claims',owner_claim,true);
  response:=public.tw_d1_staff_command(org,grp,sub,rev,'start_review','');rev:=(response->'submission'->>'revision')::int;
  EXECUTE 'RESET ROLE';
+ IF sub=a.submission_id
+ OR (SELECT to_jsonb(d) FROM tw_identity.data_submissions d WHERE id=a.submission_id) IS DISTINCT FROM original_draft
+ OR NOT EXISTS(SELECT 1 FROM tw_identity.data_submissions d JOIN tw_identity.data_case_workflow w ON w.submission_id=d.id WHERE d.id=sub AND d.applicant_id=output_applicant AND d.status='submitted' AND w.state='in_review')
+ THEN RAISE EXCEPTION 'Independent staff-output case setup failed'; END IF;
  INSERT INTO tw_identity.approval_output_rule_versions(org_id,group_id,rule_version,policy,destination_id,slots)
  VALUES(org,grp,1,'optional_files',dest.id,jsonb_build_array(jsonb_build_object('slotId',slot,'label','Output','required',false,'maxBytes',10485760,'allowedMimeTypes',jsonb_build_array('application/pdf'))));
  response:=tw_identity.create_output_draft(sub,rev);od:=(response->>'draftId')::uuid;
@@ -88,8 +105,10 @@ BEGIN
   op:=gen_random_uuid();action_name:=CASE WHEN i=1 THEN 'start' WHEN i=4 THEN 'finish' ELSE 'part' END;
   part_no:=CASE WHEN action_name='part' THEN i-1 END;part_size:=CASE WHEN part_no IS NOT NULL THEN 5000000 END;
   h1:=CASE WHEN part_no IS NOT NULL THEN repeat('a',40) END;h2:=CASE WHEN part_no IS NOT NULL THEN repeat('b',64) END;
-  IF tw_identity.storage_spend_v2(aid,op,i,action_name,repeat('d',64),part_no,part_size,h1,h2) IS DISTINCT FROM true
-  OR tw_identity.storage_observe_v2(aid,op,repeat('d',64),repeat('e',64),provider) IS DISTINCT FROM true THEN RAISE EXCEPTION 'output operation failed';END IF;
+  -- Execute mutations in separate statements; SQL boolean evaluation order
+  -- is not an ordering contract for spend followed by observation.
+  IF tw_identity.storage_spend_v2(aid,op,i,action_name,repeat('d',64),part_no,part_size,h1,h2) IS DISTINCT FROM true THEN RAISE EXCEPTION 'output spend failed';END IF;
+  IF tw_identity.storage_observe_v2(aid,op,repeat('d',64),repeat('e',64),provider) IS DISTINCT FROM true THEN RAISE EXCEPTION 'output observation failed';END IF;
  END LOOP;
  PERFORM tw_identity.record_output_stored(res,aid,obj,provider);
  PERFORM pg_temp.assert_storage_meter(org);
