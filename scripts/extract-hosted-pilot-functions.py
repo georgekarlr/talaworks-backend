@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+"""Extract exact reviewed definitions, not whole hosted migrations.
+
+--fixture emits a limited subset for the disposable SQL runner.
+--catalog emits a read-only body comparison query for the authorized project.
+Neither mode opens a connection nor reads database records.
+"""
+import argparse
+from pathlib import Path
+import re
+
+ROOT = Path(__file__).resolve().parents[1]
+SOURCES = {
+    "docs/sql/hosted-machine-subject-isolation-13d11a.sql": (
+        "tw_identity.actor",
+        "tw_identity.bootstrap",
+    ),
+    "docs/sql/hosted-paid-data-only-admission-13d20g.sql": (
+        "tw_billing_private.paid_database_term_matches_v2",
+        "tw_identity.data_only_quota_essential_v2",
+    ),
+    "docs/sql/hosted-paid-file-quota-admission-13d20h.sql": (
+        "tw_billing_private.paid_managed_bytes_v3",
+        "tw_identity.file_quota_completion_v3",
+        "tw_identity.require_paid_file_allocation_v3",
+        "tw_identity.account_database_quota_v1",
+        "tw_identity.guard_data_only_quota_activation_v2",
+        "tw_identity.enable_paid_file_quota_v3",
+    ),
+}
+FIXTURE = {
+    "tw_identity.actor",
+    "tw_identity.bootstrap",
+    "tw_billing_private.paid_database_term_matches_v2",
+    "tw_identity.data_only_quota_essential_v2",
+    "tw_billing_private.paid_managed_bytes_v3",
+}
+
+def definitions():
+    for path, names in SOURCES.items():
+        source = (ROOT / path).read_text(encoding="utf-8")
+        for name in names:
+            matches = list(re.finditer(
+                r"^CREATE (?:OR REPLACE )?FUNCTION " + re.escape(name) + r"\(",
+                source, re.I | re.M,
+            ))
+            if len(matches) != 1:
+                raise ValueError(f"Expected one definition: {name} in {path}")
+            tail = source[matches[0].start():]
+            opening = re.search(r"\bAS\s+(\$[A-Za-z_]*\$)", tail, re.I)
+            if not opening:
+                raise ValueError(f"Missing function body: {name}")
+            close = tail.index(opening[1], opening.end())
+            end = close + len(opening[1])
+            suffix = re.match(r"\s*;", tail[end:])
+            if not suffix:
+                raise ValueError(f"Missing definition terminator: {name}")
+            yield name, tail[:end + suffix.end()], tail[opening.end():close]
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--fixture", action="store_true")
+    mode.add_argument("--catalog", action="store_true")
+    args = parser.parse_args()
+    selected = list(definitions())
+    if args.fixture:
+        assert FIXTURE <= {name for name, _, _ in selected}
+        for name, ddl, _ in selected:
+            if name in FIXTURE:
+                print(ddl)
+        return
+    rows = []
+    for name, _, body in selected:
+        if "$reviewbody$" in body:
+            raise ValueError("Unexpected catalog quote delimiter")
+        rows.append(f"('{name}',$reviewbody${body}$reviewbody$)")
+    print("WITH expected(qname,body) AS (VALUES " + ",\n".join(rows) + ")")
+    print("""SELECT e.qname,count(p.oid) AS definitions,
+ coalesce(bool_and(trim(p.prosrc)=trim(e.body)),false) AS body_matches
+ FROM expected e LEFT JOIN pg_namespace n ON n.nspname=split_part(e.qname,'.',1)
+ LEFT JOIN pg_proc p ON p.pronamespace=n.oid AND p.proname=split_part(e.qname,'.',2)
+ GROUP BY e.qname ORDER BY e.qname;""")
+
+if __name__ == "__main__":
+    main()
