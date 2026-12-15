@@ -58,6 +58,52 @@ def inventory():
     return guards, constraints, functions, changes, definitions
 
 
+def restricted_owner_replacement(ddl, admin="postgres", grantor="supabase_admin"):
+    """One owner-context replacement; exact temporary privileges restored.
+    The fixture uses an isolated non-superuser and its actual fixture grantor.
+    """
+    if (admin, grantor) not in (("postgres", "supabase_admin"),
+                                ("pilot_identifier_admin", "fixture")):
+        raise ValueError("Unexpected administrative context")
+    return f""" DECLARE
+  membership_before jsonb; schema_before jsonb;
+  owner_oid oid; admin_oid oid;
+ BEGIN
+  IF session_user<>'{admin}' OR current_user<>'{admin}' THEN
+   RAISE EXCEPTION 'Restricted replacement administrator mismatch' USING errcode='42501';END IF;
+  SELECT oid INTO STRICT admin_oid FROM pg_roles WHERE rolname='{admin}' AND NOT rolsuper;
+  SELECT oid INTO STRICT owner_oid FROM pg_roles WHERE rolname='tw_attachment_http_cleanup_owner'
+   AND NOT rolsuper AND NOT rolcanlogin AND NOT rolinherit AND NOT rolcreaterole AND NOT rolbypassrls;
+  SELECT to_jsonb(n) INTO STRICT schema_before FROM pg_namespace n WHERE n.nspname='tw_attachment_http_private' AND n.nspowner=admin_oid;
+  SELECT coalesce(jsonb_agg(to_jsonb(m) ORDER BY m.member,m.grantor),'[]'::jsonb)
+   INTO membership_before FROM pg_auth_members m WHERE m.roleid=owner_oid;
+  IF jsonb_array_length(membership_before)<>1
+   OR NOT EXISTS(SELECT 1 FROM pg_auth_members m WHERE m.roleid=owner_oid AND m.member=admin_oid
+    AND pg_get_userbyid(m.grantor)='{grantor}' AND m.admin_option AND NOT m.inherit_option AND NOT m.set_option)
+   OR pg_has_role(admin_oid,owner_oid,'SET')
+   OR has_schema_privilege(owner_oid,'tw_attachment_http_private','CREATE')
+   OR NOT has_schema_privilege(owner_oid,'tw_attachment_http_private','USAGE')
+  THEN RAISE EXCEPTION 'Restricted owner baseline mismatch' USING errcode='42501';END IF;
+  -- The established 13D10K owner handoff: separate, non-inheriting,
+  -- SET-only grant by the administrator, never alter the platform grant.
+  GRANT tw_attachment_http_cleanup_owner TO {admin} WITH INHERIT FALSE, SET TRUE, ADMIN FALSE GRANTED BY {admin};
+  GRANT CREATE ON SCHEMA tw_attachment_http_private TO tw_attachment_http_cleanup_owner;
+  SET LOCAL ROLE tw_attachment_http_cleanup_owner;
+  IF current_user<>'tw_attachment_http_cleanup_owner' OR session_user<>'{admin}' THEN
+   RAISE EXCEPTION 'Restricted owner handoff failed' USING errcode='42501';END IF;
+  EXECUTE {quoted(ddl, "owner_review_ddl")};
+  RESET ROLE;
+  REVOKE CREATE ON SCHEMA tw_attachment_http_private FROM tw_attachment_http_cleanup_owner;
+  REVOKE tw_attachment_http_cleanup_owner FROM {admin} GRANTED BY {admin} RESTRICT;
+  IF current_user<>'{admin}'
+   OR (SELECT coalesce(jsonb_agg(to_jsonb(m) ORDER BY m.member,m.grantor),'[]'::jsonb) FROM pg_auth_members m WHERE m.roleid=owner_oid) IS DISTINCT FROM membership_before
+   OR (SELECT to_jsonb(n) FROM pg_namespace n WHERE n.nspname='tw_attachment_http_private') IS DISTINCT FROM schema_before
+   OR pg_has_role(admin_oid,owner_oid,'SET')
+   OR has_schema_privilege(owner_oid,'tw_attachment_http_private','CREATE')
+  THEN RAISE EXCEPTION 'Restricted owner privileges were not restored' USING errcode='40001';END IF;
+ END;"""
+
+
 def guarded():
     guards, constraints, functions, changes, definitions = inventory()
     body_by_name = {name: body for name, body, _ in definitions}
@@ -78,7 +124,12 @@ def guarded():
         "(" + ",".join([literal(table),literal(name)]) + ")"
         for table,name,_ in constraints
     )
-    operations = "\n".join(" EXECUTE "+quoted(ddl,"review_ddl")+";" for ddl in changes+[ddl for _,_,ddl in definitions])
+    owner_name = "tw_attachment_http_private.recovery_observe_v2"
+    operations = "\n".join(
+        [" EXECUTE "+quoted(ddl,"review_ddl")+";" for ddl in changes]
+        + [restricted_owner_replacement(ddl) if name == owner_name
+           else " EXECUTE "+quoted(ddl,"review_ddl")+";" for name,_,ddl in definitions]
+    )
     return f"""DO $identifier_review$
 DECLARE
  expected record; function_row pg_catalog.pg_proc%ROWTYPE;
@@ -144,6 +195,10 @@ END $identifier_review$;"""
 def fixture(command):
     # The existing fixture has corrected canonical constraints and deliberately
     # absent legacy definitions. Never counterfeit the original hosted hashes.
+    _, _, _, _, definitions = inventory()
+    recovery_ddl = next(ddl for name, _, ddl in definitions
+                        if name == "tw_attachment_http_private.recovery_observe_v2")
+    owner_operation = restricted_owner_replacement(recovery_ddl, "pilot_identifier_admin", "fixture")
     return f"""DO $fixture_guard$
 BEGIN
  IF session_user<>'fixture' OR current_user<>'fixture' OR current_database()<>'postgres'
@@ -189,6 +244,32 @@ END $test_identifier$;
 RESET SESSION AUTHORIZATION;
 ROLLBACK TO SAVEPOINT identifier_review_denials;
 RELEASE SAVEPOINT identifier_review_denials;
+-- Separate non-superuser rehearsal. Unlike the earlier admin fixture,
+-- this models a role with ADMIN only, no inherited or SET membership.
+SAVEPOINT identifier_owner_rehearsal;
+CREATE ROLE pilot_identifier_admin NOLOGIN NOINHERIT CREATEROLE NOSUPERUSER NOBYPASSRLS;
+ALTER SCHEMA tw_attachment_http_private OWNER TO pilot_identifier_admin;
+GRANT tw_attachment_http_cleanup_owner TO pilot_identifier_admin WITH ADMIN TRUE, INHERIT FALSE, SET FALSE GRANTED BY fixture;
+SET LOCAL SESSION AUTHORIZATION pilot_identifier_admin;
+DO $test_owner$
+DECLARE before_function jsonb;
+BEGIN
+ SELECT to_jsonb(p) INTO STRICT before_function FROM pg_proc p
+ JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='tw_attachment_http_private' AND p.proname='recovery_observe_v2';
+ BEGIN
+  EXECUTE {quoted(recovery_ddl, "direct_owner_denial")};
+  RAISE EXCEPTION 'Nonowner replaced restricted function directly';
+ EXCEPTION WHEN insufficient_privilege THEN NULL;
+ END;
+{owner_operation}
+ IF (SELECT to_jsonb(p) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+   WHERE n.nspname='tw_attachment_http_private' AND p.proname='recovery_observe_v2') IS DISTINCT FROM before_function
+ THEN RAISE EXCEPTION 'Restricted function identity or metadata changed';END IF;
+ RAISE NOTICE 'PASS non-superuser restricted owner handoff and exact restoration';
+END $test_owner$;
+RESET SESSION AUTHORIZATION;
+ROLLBACK TO SAVEPOINT identifier_owner_rehearsal;
+RELEASE SAVEPOINT identifier_owner_rehearsal;
 """
 
 
