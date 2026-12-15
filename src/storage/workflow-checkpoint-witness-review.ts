@@ -27,19 +27,28 @@ function body(raw:unknown){
 }
 // Canonical domain-separated bytes for independent signers and verification.
 export function checkpointWitnessSigningMessage(raw:unknown){return JSON.stringify(['checkpoint-inventory-witness-v1',body(raw)]);}
-type Args=Parameters<typeof reviewAnchoredCheckpointTrustPinAdvance>;
-export function reviewAuthenticatedCheckpointTrustPinAdvance(rawWitnessPin:unknown,rawAttestation:unknown,rawPin:Args[0],rawReadback:Args[2],
- history:Args[3],now:Args[4],attempt:Args[5],current:Args[6],previous:Args[7],receipt:Args[8]){
+// Historical signature authentication alone does not prove freshness or authorize advancement.
+export function authenticateCheckpointWitness(rawWitnessPin:unknown,rawAttestation:unknown){
  const w=exact(snapshotChronologyData(rawWitnessPin),'witnessId,publicKeySpkiHex');
  const a=exact(snapshotChronologyData(rawAttestation),'body,signature'),b=body(a.body);
  if(!id(w.witnessId)||!key(w.publicKeySpkiHex)||b.witnessId!==w.witnessId||
- typeof a.signature!=='string'||!/^[a-f0-9]{128}$/.test(a.signature)||!time(now)||now<b.issuedAt||now>=b.expiresAt)return fail();
+ typeof a.signature!=='string'||!/^[a-f0-9]{128}$/.test(a.signature))return fail();
  const message=checkpointWitnessSigningMessage(b);
  try{
   const pub=createPublicKey({key:Buffer.from(w.publicKeySpkiHex,'hex'),format:'der',type:'spki'});
   if(pub.asymmetricKeyType!=='ed25519'||pub.export({format:'der',type:'spki'}).toString('hex')!==w.publicKeySpkiHex||
    !verify(null,Buffer.from(message,'utf8'),pub,Buffer.from(a.signature,'hex')))return fail();
  }catch{return fail();}
+ const witnessBytes=JSON.stringify(['checkpoint-inventory-witness-record-v1',message,a.signature]);
+ const witnessDigest=createHash('sha256').update(witnessBytes,'utf8').digest('hex');
+ return Object.freeze({body:b,witnessBytes,witnessDigest});
+}
+type Args=Parameters<typeof reviewAnchoredCheckpointTrustPinAdvance>;
+export function reviewAuthenticatedCheckpointTrustPinAdvance(rawWitnessPin:unknown,rawAttestation:unknown,rawPin:Args[0],rawReadback:Args[2],
+ history:Args[3],now:Args[4],attempt:Args[5],current:Args[6],previous:Args[7],receipt:Args[8]){
+ const w=exact(snapshotChronologyData(rawWitnessPin),'witnessId,publicKeySpkiHex');
+ const authenticated=authenticateCheckpointWitness(w,rawAttestation),b=authenticated.body;
+ if(!time(now)||typeof b.issuedAt!=='number'||typeof b.expiresAt!=='number'||now<b.issuedAt||now>=b.expiresAt)return fail();
  const p=reviewAnchoredCheckpointTrustPinAdvance(rawPin,{count:b.nextInventoryCount,headDigest:b.nextInventoryHead},rawReadback,history,now,attempt,current,previous,receipt);
  const old=p.expectedPin,next=p.nextPin;
  if(w.publicKeySpkiHex===old.checkpoint.publicKeySpkiHex||b.streamId!==old.checkpoint.streamId||b.issuerId!==old.checkpoint.issuerId||
@@ -48,6 +57,5 @@ export function reviewAuthenticatedCheckpointTrustPinAdvance(rawWitnessPin:unkno
  b.nextRevision!==next.checkpoint.expectedRevision||b.nextCheckpointDigest!==next.checkpoint.expectedCheckpointDigest||
  b.nextInventoryCount!==next.inventory.count||b.nextInventoryHead!==next.inventory.headDigest||
  b.proposalDigest!==p.proposalDigest||b.snapshotDigest!==current.digest||b.previousSnapshotDigest!==(previous?.digest??null))return fail();
- const witnessDigest=createHash('sha256').update(JSON.stringify(['checkpoint-inventory-witness-record-v1',message,a.signature]),'utf8').digest('hex');
- return Object.freeze({...p,status:'authenticated-pin-advance-reference-only' as const,witnessDigest});
+ return Object.freeze({...p,status:'authenticated-pin-advance-reference-only' as const,witnessDigest:authenticated.witnessDigest,witnessBytes:authenticated.witnessBytes});
 }

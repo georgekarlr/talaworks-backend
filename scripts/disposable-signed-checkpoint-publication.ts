@@ -125,7 +125,7 @@ function advanceMaterializedPin(pinText:string,attemptId:string,generation:strin
   const p=reviewAuthenticatedCheckpointTrustPinAdvance({witnessId:extra[2],publicKeySpkiHex:extra[3]},witness.attestations[Number(generation)-1],
    {checkpoint,inventory:{count:Number(extra[0]),headDigest:extra[1]}},JSON.parse(readFileSync(inventoryPath,'utf8')),history,Number(clock),attempt,current,prior,receipt);
   const a=p.expectedPin,b=p.nextPin;
-  console.log([a.checkpoint.expectedRevision,a.checkpoint.expectedCheckpointDigest,b.checkpoint.expectedRevision,b.checkpoint.expectedCheckpointDigest,p.proposalDigest,a.inventory.count,a.inventory.headDigest,b.inventory.count,b.inventory.headDigest,p.witnessDigest].join('|'));
+  console.log([a.checkpoint.expectedRevision,a.checkpoint.expectedCheckpointDigest,b.checkpoint.expectedRevision,b.checkpoint.expectedCheckpointDigest,p.proposalDigest,a.inventory.count,a.inventory.headDigest,b.inventory.count,b.inventory.headDigest,p.witnessDigest,hex(p.witnessBytes)].join('|'));
   return;
  }
  if(expectedPath&&inventoryPath){

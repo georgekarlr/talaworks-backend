@@ -24,7 +24,8 @@ CREATE TABLE tw_pin_fixture.history(
  previous_digest text,
  proposal_digest text UNIQUE,
  witness_digest text UNIQUE CHECK(witness_digest~'^[a-f0-9]{64}$'),
- CHECK((revision=0 AND witness_digest IS NULL) OR (revision>0 AND witness_digest IS NOT NULL)),
+ witness_bytes bytea CHECK(octet_length(witness_bytes) BETWEEN 1 AND 8192),
+ CHECK((revision=0 AND witness_digest IS NULL AND witness_bytes IS NULL) OR (revision>0 AND witness_digest IS NOT NULL AND witness_bytes IS NOT NULL AND witness_digest=encode(sha256(witness_bytes),'hex'))),
  inventory_count bigint NOT NULL CHECK(inventory_count BETWEEN 0 AND 512),
  inventory_head text NOT NULL CHECK(inventory_head~'^[a-f0-9]{64}$'),
  CHECK((revision=0 AND inventory_count=0) OR (revision>0 AND inventory_count>=revision*2)),
@@ -73,7 +74,7 @@ END $required$;
 CREATE CONSTRAINT TRIGGER complete AFTER INSERT ON tw_pin_fixture.history DEFERRABLE INITIALLY DEFERRED
  FOR EACH ROW EXECUTE FUNCTION tw_pin_fixture.require_head();
 -- Only reference CAS, not a proof that a caller actually performed TypeScript review.
-CREATE FUNCTION tw_pin_fixture.advance(p_revision bigint,p_digest text,p_next_revision bigint,p_next_digest text,p_proposal text,p_count bigint,p_inventory text,p_next_count bigint,p_next_inventory text,p_witness_digest text,p_fault boolean DEFAULT false)
+CREATE FUNCTION tw_pin_fixture.advance(p_revision bigint,p_digest text,p_next_revision bigint,p_next_digest text,p_proposal text,p_count bigint,p_inventory text,p_next_count bigint,p_next_inventory text,p_witness_digest text,p_witness_bytes bytea,p_fault boolean DEFAULT false)
  RETURNS bigint LANGUAGE plpgsql SECURITY INVOKER SET search_path='' AS $advance$
 DECLARE h tw_pin_fixture.head%rowtype;old tw_pin_fixture.history%rowtype;
 BEGIN
@@ -91,7 +92,7 @@ BEGIN
  OR p_next_digest IS NULL OR p_next_digest!~'^[a-f0-9]{64}$' OR p_next_digest=h.digest
  OR p_proposal IS NULL OR p_proposal!~'^[a-f0-9]{64}$'
  THEN RAISE EXCEPTION 'Invalid next pin' USING errcode='22023'; END IF;
- INSERT INTO tw_pin_fixture.history(revision,digest,previous_digest,proposal_digest,inventory_count,inventory_head,witness_digest) VALUES(p_next_revision,p_next_digest,h.digest,p_proposal,p_next_count,p_next_inventory,p_witness_digest);
+ INSERT INTO tw_pin_fixture.history(revision,digest,previous_digest,proposal_digest,inventory_count,inventory_head,witness_digest,witness_bytes) VALUES(p_next_revision,p_next_digest,h.digest,p_proposal,p_next_count,p_next_inventory,p_witness_digest,p_witness_bytes);
  IF p_fault THEN RAISE EXCEPTION 'Synthetic pin fault'; END IF;
  UPDATE tw_pin_fixture.head SET revision=p_next_revision,digest=p_next_digest WHERE singleton AND revision=h.revision AND digest=h.digest;
  IF NOT FOUND THEN RAISE EXCEPTION 'Stale pin' USING errcode='40001'; END IF;
