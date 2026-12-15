@@ -99,5 +99,6 @@ END $essential$;
 \ir hosted-pilot-quota-race-setup.sql
 COMMIT;
 \else
+\ir hosted-pilot-enrollment-regression.sql
 ROLLBACK;
 \endif

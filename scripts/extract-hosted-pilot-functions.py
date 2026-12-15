@@ -24,6 +24,7 @@ SOURCES = {
     "docs/sql/hosted-paid-data-only-admission-13d20g.sql": (
         "tw_billing_private.paid_database_term_matches_v2",
         "tw_identity.data_only_quota_essential_v2",
+        "tw_identity.enable_paid_data_only_quota_v2",
     ),
     "docs/sql/hosted-paid-file-quota-admission-13d20h.sql": (
         "tw_billing_private.paid_managed_bytes_v3",
@@ -48,6 +49,12 @@ QUOTA = {
     "tw_identity.file_quota_completion_v3",
     "tw_identity.require_paid_file_allocation_v3",
     "tw_identity.account_database_quota_v1",
+}
+
+ENROLLMENT = {
+    "tw_identity.enable_paid_data_only_quota_v2",
+    "tw_identity.guard_data_only_quota_activation_v2",
+    "tw_identity.enable_paid_file_quota_v3",
 }
 
 def definitions():
@@ -77,10 +84,11 @@ def main():
     mode.add_argument("--fixture", action="store_true")
     mode.add_argument("--catalog", action="store_true")
     mode.add_argument("--quota", action="store_true")
+    mode.add_argument("--enrollment", action="store_true")
     args = parser.parse_args()
     selected = list(definitions())
-    if args.fixture or args.quota:
-        wanted = FIXTURE if args.fixture else QUOTA
+    if args.fixture or args.quota or args.enrollment:
+        wanted = FIXTURE if args.fixture else QUOTA if args.quota else ENROLLMENT
         if not wanted <= {name for name, _, _ in selected}:
             raise ValueError("Missing selected function")
         for name, ddl, _ in selected:
