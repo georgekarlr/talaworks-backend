@@ -75,6 +75,28 @@ BEGIN
  OR current_user<>'postgres' OR session_user<>'postgres' THEN
   RAISE EXCEPTION 'Expected nonsuperuser migration owner';END IF;
 END $admin_boundary$;
+-- Deliberately permuted arrays model the observed collation disagreement.
+-- Exact matching must be independent of order and fail for missing, extra,
+-- duplicate and NULL inventories. The included candidate uses the same
+-- bidirectional containment and cardinality condition.
+DO $acl_set$
+DECLARE expected text[]:=ARRAY['service_role','authenticated','postgres','PUBLIC','anon']; trial text[];
+BEGIN
+ trial:=ARRAY['PUBLIC','anon','authenticated','postgres','service_role'];
+ IF (trial @> expected AND trial <@ expected AND cardinality(trial)=cardinality(expected)) IS NOT TRUE
+ THEN RAISE EXCEPTION 'Equivalent unordered ACL rejected';END IF;
+ FOR trial IN SELECT a FROM (VALUES
+  (ARRAY['PUBLIC','anon','authenticated','postgres']),
+  (ARRAY['PUBLIC','anon','authenticated','postgres','service_role','extra']),
+  (ARRAY['PUBLIC','anon','authenticated','postgres','postgres']),
+  (ARRAY['PUBLIC','anon','authenticated','postgres',NULL]::text[]),
+  (NULL::text[])
+ ) AS samples(a) LOOP
+  IF (trial @> expected AND trial <@ expected AND cardinality(trial)=cardinality(expected)) IS TRUE
+  THEN RAISE EXCEPTION 'Incorrect ACL set accepted';END IF;
+ END LOOP;
+ RAISE NOTICE 'PASS exact ACL membership independent of ordering';
+END $acl_set$;
 \ir ../../docs/sql/review-event-trigger-acl-phase-49e1.sql
 DO $after$
 BEGIN

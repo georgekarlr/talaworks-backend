@@ -7,7 +7,7 @@ DECLARE
  helper pg_catalog.pg_proc%ROWTYPE;
  trigger_before jsonb;
  gates_before jsonb;
- expected_acl text[]:=ARRAY['PUBLIC','anon','authenticated','postgres','service_role'];
+ expected_acl text[]:=ARRAY['service_role','authenticated','postgres','PUBLIC','anon'];
  actual_acl text[];
 BEGIN
  IF session_user<>'postgres' OR current_user<>'postgres' THEN
@@ -27,10 +27,13 @@ BEGIN
  OR md5(pg_get_functiondef(helper.oid))<>'846ec2fbff751d24b890656d63c3a9bf'
  OR EXISTS(SELECT 1 FROM pg_depend WHERE classid='pg_proc'::regclass AND objid=helper.oid AND deptype='e')
  THEN RAISE EXCEPTION 'Event helper baseline mismatch' USING errcode='40001';END IF;
- SELECT array_agg(CASE WHEN a.grantee=0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee)::text END ORDER BY CASE WHEN a.grantee=0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee)::text END)
+ SELECT array_agg(CASE WHEN a.grantee=0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee)::text END)
  INTO actual_acl FROM aclexplode(coalesce(helper.proacl,acldefault('f',helper.proowner))) a
  WHERE a.privilege_type='EXECUTE' AND a.grantor=helper.proowner AND NOT a.is_grantable;
- IF actual_acl IS DISTINCT FROM (SELECT array_agg(x ORDER BY x) FROM unnest(expected_acl) x)
+ -- ACL identity is a set, not a locale-dependent ordering. Exact count
+ -- and the grantor/privilege/grant-option filter still reject duplicates,
+ -- missing entries and additional permissions.
+ IF (actual_acl @> expected_acl AND actual_acl <@ expected_acl AND cardinality(actual_acl)=cardinality(expected_acl)) IS NOT TRUE
  OR (SELECT count(*) FROM aclexplode(coalesce(helper.proacl,acldefault('f',helper.proowner))))<>5
  OR NOT has_function_privilege('anon',helper.oid,'EXECUTE') OR NOT has_function_privilege('authenticated',helper.oid,'EXECUTE')
  THEN RAISE EXCEPTION 'Event helper ACL mismatch' USING errcode='40001';END IF;
