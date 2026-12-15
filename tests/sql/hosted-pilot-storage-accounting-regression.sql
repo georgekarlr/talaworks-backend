@@ -131,8 +131,33 @@ CREATE TABLE tw_identity.storage_recovery_jobs_v2(
  state text NOT NULL, detail text
 );
 CREATE TABLE tw_identity.storage_removal_jobs_v3(
- attempt_id uuid PRIMARY KEY REFERENCES tw_identity.storage_attempts_v2(attempt_id),
- state text NOT NULL, detail text
+ job_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+ attempt_id uuid NOT NULL UNIQUE REFERENCES tw_identity.storage_attempts_v2(attempt_id),
+ reservation_id uuid NOT NULL UNIQUE REFERENCES tw_identity.attachment_reservations(id),
+ org_id uuid NOT NULL REFERENCES tw_identity.organizations(id),
+ requester_id uuid NOT NULL REFERENCES tw_identity.principals(id),
+ request_revision integer NOT NULL CHECK(request_revision>0),
+ requested_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+ approved_by uuid REFERENCES tw_identity.principals(id),
+ approved_at timestamptz,
+ approval_expires_at timestamptz,
+ dispatch_id uuid UNIQUE,
+ spent_at timestamptz,
+ writer_assurance_ref text CHECK(writer_assurance_ref~'^[A-Za-z0-9._:-]{1,160}$'),
+ observation_digest text CHECK(observation_digest~'^[a-f0-9]{64}$'),
+ observed_at timestamptz,
+ state text NOT NULL DEFAULT 'requested' CHECK(state IN ('requested','approved','spent','unknown','observed')),
+ CHECK(approved_by IS NULL OR approved_by<>requester_id),
+ CHECK((approved_by IS NULL)=(approved_at IS NULL) AND (approved_at IS NULL)=(approval_expires_at IS NULL)),
+ CHECK(approval_expires_at IS NULL OR approval_expires_at>approved_at),
+ CHECK((dispatch_id IS NULL)=(spent_at IS NULL) AND (spent_at IS NULL)=(writer_assurance_ref IS NULL)),
+ CHECK((observation_digest IS NULL)=(observed_at IS NULL)),
+ CHECK(
+ (state='requested' AND approved_at IS NULL AND spent_at IS NULL AND observed_at IS NULL) OR
+ (state='approved' AND approved_at IS NOT NULL AND spent_at IS NULL AND observed_at IS NULL) OR
+ (state IN ('spent','unknown') AND approved_at IS NOT NULL AND spent_at IS NOT NULL AND observed_at IS NULL) OR
+ (state='observed' AND approved_at IS NOT NULL AND spent_at IS NOT NULL AND observed_at IS NOT NULL)
+ )
 );
 DO $install$
 DECLARE tbl text;
@@ -299,13 +324,14 @@ BEGIN
  -- Cleanup bookkeeping for an already published object must not release
  -- an attempt reserve again. These direct writes do NOT verify actual
  -- removal authorization, evidence, provider deletion or physical usage.
- INSERT INTO tw_identity.storage_removal_jobs_v3 VALUES(a1,'spent',NULL);
+ INSERT INTO tw_identity.storage_removal_jobs_v3(attempt_id,reservation_id,org_id,requester_id,request_revision,approved_by,approved_at,approval_expires_at,dispatch_id,spent_at,writer_assurance_ref,state)
+ VALUES(a1,res1,org,applicant,rev,owner_id,clock_timestamp(),clock_timestamp()+interval '5 minutes',gen_random_uuid(),clock_timestamp(),'fixture-only','spent');
  UPDATE tw_identity.storage_removal_jobs_v3 SET state='unknown' WHERE attempt_id=a1;
  PERFORM pg_temp.assert_storage_meter(org);
  ts:=clock_timestamp();
- UPDATE tw_identity.storage_removal_jobs_v3 SET state='observed',detail='fixture accounting observation' WHERE attempt_id=a1;
+ UPDATE tw_identity.storage_removal_jobs_v3 SET state='observed',observation_digest=repeat('a',64),observed_at=ts WHERE attempt_id=a1;
  UPDATE tw_identity.storage_attempts_v2 SET recovery_frozen_at=ts,cleaned_at=ts WHERE attempt_id=a1;
- UPDATE tw_identity.attachment_reservations SET released_at=ts,release_reason='verified_absent',cleanup_key=gen_random_uuid() WHERE id=res1;
+ UPDATE tw_identity.attachment_reservations SET released_at=ts,release_reason='verified_absent',cleanup_key=(SELECT job_id FROM tw_identity.storage_removal_jobs_v3 WHERE attempt_id=a1),cleanup_requested_at=ts WHERE id=res1;
  IF (SELECT remaining_bytes FROM tw_identity.database_attempt_completion_v1 WHERE attempt_id=a1) IS DISTINCT FROM 0::bigint OR (SELECT remaining_bytes FROM tw_identity.database_attempt_completion_v1 WHERE attempt_id=a2) IS DISTINCT FROM hold2 THEN RAISE EXCEPTION 'cleanup changed unrelated or released hold'; END IF;
  SELECT used_bytes,reserved_bytes INTO STRICT old_used,old_reserved FROM tw_identity.organization_database_quota_v1 WHERE org_id=org;
  UPDATE tw_identity.storage_attempts_v2 SET cleaned_at=ts WHERE attempt_id=a1;
