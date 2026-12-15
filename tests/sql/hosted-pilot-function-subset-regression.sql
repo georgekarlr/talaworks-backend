@@ -92,4 +92,5 @@ BEGIN
  IF tw_identity.data_only_quota_essential_v2('audit','INSERT',NULL,'{"event":"group_created"}',false,100) IS DISTINCT FROM false THEN RAISE EXCEPTION 'unrelated audit exempted'; END IF;
  RAISE NOTICE 'PASS exact bounded completion and revocation classifier';
 END $essential$;
+\ir hosted-pilot-quota-regression.sql
 ROLLBACK;

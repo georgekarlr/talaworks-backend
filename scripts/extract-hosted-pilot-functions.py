@@ -11,6 +11,12 @@ import re
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCES = {
+    "docs/sql/hosted-organization-database-quota-13d17.sql": (
+        "tw_identity.database_quota_row_bytes_v1",
+    ),
+    "docs/sql/hosted-atomic-removal-finalization-13d20f.sql": (
+        "tw_identity.database_quota_scope_v1",
+    ),
     "docs/sql/hosted-machine-subject-isolation-13d11a.sql": (
         "tw_identity.actor",
         "tw_identity.bootstrap",
@@ -34,6 +40,14 @@ FIXTURE = {
     "tw_billing_private.paid_database_term_matches_v2",
     "tw_identity.data_only_quota_essential_v2",
     "tw_billing_private.paid_managed_bytes_v3",
+}
+
+QUOTA = {
+    "tw_identity.database_quota_row_bytes_v1",
+    "tw_identity.database_quota_scope_v1",
+    "tw_identity.file_quota_completion_v3",
+    "tw_identity.require_paid_file_allocation_v3",
+    "tw_identity.account_database_quota_v1",
 }
 
 def definitions():
@@ -62,12 +76,15 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--fixture", action="store_true")
     mode.add_argument("--catalog", action="store_true")
+    mode.add_argument("--quota", action="store_true")
     args = parser.parse_args()
     selected = list(definitions())
-    if args.fixture:
-        assert FIXTURE <= {name for name, _, _ in selected}
+    if args.fixture or args.quota:
+        wanted = FIXTURE if args.fixture else QUOTA
+        if not wanted <= {name for name, _, _ in selected}:
+            raise ValueError("Missing selected function")
         for name, ddl, _ in selected:
-            if name in FIXTURE:
+            if name in wanted:
                 print(ddl)
         return
     rows = []

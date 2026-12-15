@@ -227,10 +227,11 @@ if [[ "${1:-}" == "--pilot" ]]; then
   echo "PASS disposable core pilot SQL authorization sequence (${#sql_sequence[@]} inputs); hosted verification remains separate."
   # Exercise exact selected later hosted function definitions on explicit
   # minimal fixture dependencies. Never apply full hosted migrations here.
-  check_sql_delimiters tests/sql/hosted-pilot-function-subset-regression.sql
+  check_sql_delimiters tests/sql/hosted-pilot-function-subset-regression.sql tests/sql/hosted-pilot-quota-regression.sql
   python3 scripts/extract-hosted-pilot-functions.py --fixture > "$work/reviewed-functions.sql"
-  pg psql -X -v ON_ERROR_STOP=1 -v reviewed_functions="$work/reviewed-functions.sql" -h "$work/socket" -p 55432 -U fixture -d postgres -f tests/sql/hosted-pilot-function-subset-regression.sql
-  echo "PASS selected hosted session and paid admission function regression; full hosted migration replay remains separate."
+  python3 scripts/extract-hosted-pilot-functions.py --quota > "$work/quota-functions.sql"
+  pg psql -X -v ON_ERROR_STOP=1 -v quota_functions="$work/quota-functions.sql" -v reviewed_functions="$work/reviewed-functions.sql" -h "$work/socket" -p 55432 -U fixture -d postgres -f tests/sql/hosted-pilot-function-subset-regression.sql
+  echo "PASS selected hosted session, paid admission and quota trigger regression; full hosted migration replay remains separate."
   exit 0
 fi
 echo "Disposable SQL sequence and configured reservation races completed; provider verification remains separate."
