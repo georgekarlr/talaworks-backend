@@ -47,3 +47,10 @@ test('unknown attempt evidence cannot advance even with exact snapshot bytes',()
  const f=publicationFixture(),a=vector(f.input,1);
  assert.throws(()=>advance(f.input.trust,f.input.history,f.input.now,a.attempt,a.snapshot,null,{...a.readback,evidenceDigest:'unknown'}));
 });
+
+test('materialized fixture rejects coherent nonconsecutive generation even with exact receipt',()=>{
+ const f=publicationFixture(),a=vector(f.input,1),attempt={...a.attempt,snapshotGeneration:7};
+ const p=prepareJoinedCheckpointPublicationAttempt({review:f.input,...attempt}).prepared;
+ const receipt={proposal:JSON.stringify(['checkpoint-publication-attempt-v1',p.request]),canonicalRecord:p.canonicalRecord,evidenceDigest:p.committedEvidenceDigest};
+ assert.throws(()=>advance(f.input.trust,f.input.history,f.input.now,attempt,a.snapshot,null,receipt),/MATERIALIZED_CHECKPOINT_SNAPSHOT_INVALID/);
+});

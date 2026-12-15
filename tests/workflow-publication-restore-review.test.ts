@@ -106,3 +106,10 @@ test('custody rejects reorder, wrong head and cross-stream references',()=>{
  assert.throws(()=>reviewRecoveryCustody({...c.pin,expectedDigest:'f'.repeat(64)},c.records),/RECOVERY_CUSTODY_INVALID/);
  assert.throws(()=>reviewRecoveryCustody({...c.pin,streamId:'10000000-0000-4000-8000-000000000999'},c.records),/RECOVERY_CUSTODY_INVALID/);
 });
+
+test('restore seal rejects getter-backed evidence rather than sealing a second read',()=>{
+ const f=restore(),a=[...f.e.rows];let invoked=false;
+ Object.defineProperty(a,'0',{enumerable:true,get(){invoked=true;return f.e.rows[0];}});
+ assert.throws(()=>derivePublicationRestoreSeal(f.w,f.p,f.r,a),/PUBLICATION_ARCHIVE_INVALID/);
+ assert.equal(invoked,false);
+});

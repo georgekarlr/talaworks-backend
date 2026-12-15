@@ -61,3 +61,25 @@ test('full archive rejects modified committed receipt and canonical bytes',()=>{
  const e=evidence(),b=e.bodies[0];assert.throws(()=>e.review([e.row({...b,attempts:[{...b.attempts[0],evidenceDigest:'a'.repeat(64)}]},0),e.rows[1]]));
  const bytes=e.rows[0].bytes+' ';assert.throws(()=>e.review([{...e.rows[0],bytes,digest:sha(bytes)},e.rows[1]]));
 });
+
+test('archive pack rejects accessor, sparse and overridden attempt arrays without invoking getters',()=>{
+ const e=evidence(),b=e.bodies[0];let invoked=false;
+ const a=[...b.attempts];
+ Object.defineProperty(a,'0',{enumerable:true,get(){invoked=true;return b.attempts[0];}});
+ assert.throws(()=>publicationArchiveBytes({...b,attempts:a}),/PUBLICATION_ARCHIVE_INVALID/);
+ assert.equal(invoked,false);
+ assert.throws(()=>publicationArchiveBytes({...b,attempts:Array(1)}),/PUBLICATION_ARCHIVE_INVALID/);
+ assert.throws(()=>publicationArchiveBytes({...b,attempts:Object.assign([...b.attempts],{map(){invoked=true;return [];}})}),/PUBLICATION_ARCHIVE_INVALID/);
+ assert.equal(invoked,false);
+});
+test('archive pack rejects aggregate oversized payload before serialization',()=>{
+ const e=evidence(),b=e.bodies[0],p=b.attempts[0];
+ const attempts=Array.from({length:64},()=>({...p,proposal:'x'.repeat(262144),canonicalRecord:'y'.repeat(262144)}));
+ assert.throws(()=>publicationArchiveBytes({...b,attempts}),/PUBLICATION_ARCHIVE_INVALID/);
+});
+test('full archive rejects accessor and sparse evidence arrays before replay',()=>{
+ const e=evidence();let invoked=false;const a=[...e.rows];
+ Object.defineProperty(a,'0',{enumerable:true,get(){invoked=true;return e.rows[0];}});
+ assert.throws(()=>e.review(a),/PUBLICATION_ARCHIVE_INVALID/);assert.equal(invoked,false);
+ assert.throws(()=>e.review(Array(2)),/PUBLICATION_ARCHIVE_INVALID/);
+});

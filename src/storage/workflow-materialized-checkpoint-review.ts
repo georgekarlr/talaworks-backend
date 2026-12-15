@@ -46,10 +46,14 @@ export function reviewMaterializedCheckpointTrustPinAdvance(rawPin:unknown,histo
  current:Materialized,previous:Materialized|null,readback:unknown){
  const pin=exact(snapshotChronologyData(rawPin),['streamId','issuerId','publicKeySpkiHex','expectedRevision','expectedCheckpointDigest']);
  if(typeof pin.expectedRevision!=='number'||!Number.isSafeInteger(pin.expectedRevision)||pin.expectedRevision<0||pin.expectedRevision>=128)return fail();
+ // This inactive materialized fixture protocol registers generation n for
+ // checkpoint revision n. Do not generalize to production allocation.
+ const a=exact(snapshotChronologyData(attempt),['attemptId','snapshotGeneration']);
+ if(a.snapshotGeneration!==pin.expectedRevision+1)return fail();
  if((pin.expectedRevision===0)!==(previous===null))return fail();
  const next=readJoinedPublicationSnapshot(current,pin.streamId);
  const prior=previous===null?null:readJoinedPublicationSnapshot(previous,pin.streamId);
  if(prior&&(prior.registry.length>next.registry.length||
   prior.registry.some((entry,i)=>JSON.stringify(entry)!==JSON.stringify(next.registry[i]))))return fail();
- return reviewCheckpointTrustPinAdvance(pin,{registry:next.registry,history,before:prior?.after??[],after:next.after,now},attempt,readback);
+ return reviewCheckpointTrustPinAdvance(pin,{registry:next.registry,history,before:prior?.after??[],after:next.after,now},a,readback);
 }

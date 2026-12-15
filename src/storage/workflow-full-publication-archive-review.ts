@@ -10,6 +10,36 @@ import {snapshotChronologyData} from './workflow-commit-chronology-review.ts';
 const fail=():never=>{throw Error('PUBLICATION_ARCHIVE_INVALID');};
 const sha=(s:string)=>createHash('sha256').update(s,'utf8').digest('hex');
 const max=12*1024*1024;
+const maxTotal=64*1024*1024;
+const hash=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
+const id=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(v);
+// Copy dense ordinary arrays through own data descriptors only. Proxies
+// remain outside the decoded-data contract; no user-supplied array methods.
+function dense(raw:unknown,limit:number){
+ if(!Array.isArray(raw)||Object.getPrototypeOf(raw)!==Array.prototype)return fail();
+ const n=Object.getOwnPropertyDescriptor(raw,'length')?.value;
+ if(!Number.isSafeInteger(n)||n<0||n>limit||Reflect.ownKeys(raw).length!==n+1)return fail();
+ const out:unknown[]=[];
+ for(let i=0;i<n;i++){const d=Object.getOwnPropertyDescriptor(raw,String(i));if(!d?.enumerable||!Object.hasOwn(d,'value'))return fail();out.push(d.value);}
+ return out;
+}
+// Bound aggregate raw UTF-8 size before serialization, not only after
+// allocating a potentially much larger JSON string. Escaping adds overhead,
+// so the exact serialized byte limit is checked as well.
+function budgetString(value:string,remaining:number){
+ const n=Buffer.byteLength(value,'utf8');
+ if(n>remaining)return fail();
+ return remaining-n;
+}
+export function snapshotPublicationArchiveEvidence(raw:unknown){
+ const rows=dense(raw,128);let remaining=maxTotal;
+ return Object.freeze(rows.map((v,i)=>{
+  const r=exact(v,'revision,digest,bytes');
+  if(r.revision!==i+1||!hash(r.digest)||typeof r.bytes!=='string'||r.bytes.length===0||r.bytes.length>max||Buffer.byteLength(r.bytes,'utf8')>max)return fail();
+  remaining=budgetString(r.bytes,remaining);
+  return Object.freeze({revision:r.revision,digest:r.digest,bytes:r.bytes});
+ }));
+}
 function exact(v:unknown,fields:string){
  if(!v||typeof v!=='object'||Array.isArray(v))return fail();
  const proto=Object.getPrototypeOf(v),keys=fields.split(',');
@@ -31,14 +61,20 @@ function record(raw:unknown){
 function bytes(raw:unknown){
  const r=exact(raw,'snapshot,inventory,attempts');
  const s=exact(r.snapshot,'bytes,digest');
- if(typeof s.bytes!=='string'||typeof s.digest!=='string'||s.bytes.length>8*1024*1024)return fail();
- if(!Array.isArray(r.attempts)||r.attempts.length>512)return fail();
- const payloads=r.attempts.map(v=>{
+ if(typeof s.bytes!=='string'||s.bytes.length===0||s.bytes.length>8*1024*1024||Buffer.byteLength(s.bytes,'utf8')>8*1024*1024||!hash(s.digest))return fail();
+ const inventory=snapshotChronologyData(r.inventory);
+ let remaining=budgetString(s.bytes,max);
+ remaining=budgetString(JSON.stringify(inventory),remaining);
+ const payloads=dense(r.attempts,512).map(v=>{
   const a=exact(v,'attemptId,proposal,canonicalRecord,evidenceDigest');
-  if(typeof a.attemptId!=='string'||typeof a.proposal!=='string'||a.proposal.length>262144||typeof a.canonicalRecord!=='string'||a.canonicalRecord.length>262144||typeof a.evidenceDigest!=='string'||a.evidenceDigest.length>64)return fail();
+  if(!id(a.attemptId)||typeof a.proposal!=='string'||a.proposal.length===0||a.proposal.length>262144||
+   typeof a.canonicalRecord!=='string'||a.canonicalRecord.length===0||a.canonicalRecord.length>262144||
+   (a.evidenceDigest!=='unknown'&&!hash(a.evidenceDigest)))return fail();
+  remaining=budgetString(a.proposal,remaining);
+  remaining=budgetString(a.canonicalRecord,remaining);
   return {attemptId:a.attemptId,proposal:a.proposal,canonicalRecord:a.canonicalRecord,evidenceDigest:a.evidenceDigest};
  });
- return {snapshot:{bytes:s.bytes,digest:s.digest},inventory:snapshotChronologyData(r.inventory),attempts:payloads};
+ return {snapshot:{bytes:s.bytes,digest:s.digest},inventory,attempts:payloads};
 }
 export function publicationArchiveBytes(raw:unknown){
  const b=JSON.stringify(['checkpoint-publication-archive-v1',bytes(raw)]);
@@ -57,15 +93,14 @@ export function reviewFullPublicationArchive(witness:unknown,finalPin:unknown,ra
  const summary=reviewCheckpointWitnessArchive(witness,finalPin,rawWitnessRows);
  const rows=snapshotChronologyData(rawWitnessRows) as readonly Record<string,unknown>[];
  const p=exact(snapshotChronologyData(finalPin),'checkpoint,inventory'),cp=exact(p.checkpoint,'streamId,issuerId,publicKeySpkiHex,expectedRevision,expectedCheckpointDigest');
- if(!Array.isArray(rawEvidence)||rawEvidence.length!==summary.revision)return fail();
- let total=0;
+ const evidenceRows=snapshotPublicationArchiveEvidence(rawEvidence);
+ if(evidenceRows.length!==summary.revision)return fail();
  let pin:unknown={checkpoint:{...cp,expectedRevision:0,expectedCheckpointDigest:checkpointGenesis(cp.streamId,cp.issuerId,cp.publicKeySpkiHex)},inventory:{count:0,headDigest:derivePublicationInventory(cp.streamId,[]).headDigest}};
  let previous:ReturnType<typeof bytes>['snapshot']|null=null;
  const history:ReturnType<typeof record>[]=[];
  let unresolved=0;
  for(let i=0;i<rows.length;i++){
-  const r=rows[i],e=exact(rawEvidence[i],'revision,digest,bytes');
-  if(e.revision!==i+1||typeof e.bytes!=='string'||(total+=Buffer.byteLength(e.bytes,'utf8'))>64*1024*1024)return fail();
+  const r=rows[i],e=evidenceRows[i];
   const a=decode(e.bytes,e.digest),w=readArchivedCheckpointWitness(witness,r.witnessBytes,r.witnessDigest),b=w.body;
   const inv=exact(a.inventory,'events,attempts,records');
   const inventory=reviewPublicationInventory(cp.streamId,{count:r.inventoryCount,headDigest:r.inventoryHead},inv.events,inv.attempts,inv.records);
