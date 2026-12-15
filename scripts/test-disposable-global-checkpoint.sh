@@ -8,6 +8,8 @@ check_disposable_postgres_prerequisites
 # The canonical vector/recovery helper uses built-in Node type stripping only.
 command -v node >/dev/null || { echo 'Missing supported Node runtime' >&2; exit 2; }
 node -e 'const [a,b,c]=process.versions.node.split(".").map(Number);if(a<22||(a===22&&b<18))process.exit(2)' || { echo 'Node >=22.18.0 required for canonical vector rehearsal' >&2; exit 2; }
+# Restore is logical and local; require the same major dump version.
+[[ "$(env -i PATH="$PATH" LANG=C pg_dump --version)" =~ ^pg_dump[[:space:]]+\(PostgreSQL\)[[:space:]]+16\. ]] || { echo 'Expected PostgreSQL 16 pg_dump' >&2; exit 2; }
 for cmd in timeout mkfifo mktemp; do command -v "$cmd" >/dev/null || { echo "Missing $cmd" >&2; exit 2; }; done
 node --experimental-strip-types --check scripts/disposable-checkpoint-publication-vector.ts
 umask 077
@@ -430,6 +432,11 @@ client -At -c "BEGIN; $(pin_statement "$step1" false); ROLLBACK;" >/dev/null
 run "$(pin_statement "$step1" false)"
 pin1="$(pin)"
 [[ "$pin1" == "$stream|$issuer|$key|1|$first_rd|2|$inventory_one|$witness_pin" ]]
+# Capture an actually committed but older logical backup in the private cluster.
+dump_pin() {
+ env -i PATH="$PATH" LANG=C timeout --kill-after=5s 30s pg_dump -h "$socket" -p "$port" -U fixture --no-owner --no-acl --format=plain -d tw_pin_fixture >"$1"
+}
+dump_pin "$work/pin-revision-one.sql"
 expect_failure 40001 "$(pin_statement "$step1" false)"
 if review_pin "$loser_pp" "$loser_rr" "$loser_evidence" "$sid3" 2 "$pin1" >"$work/pin-unknown.log" 2>&1; then echo 'Unknown publication accepted' >&2; exit 1; fi
 step2="$(review_pin "$winner_pp" "$winner_rr" "$winner_evidence" "$sid2" 2 "$pin1")"
@@ -476,5 +483,40 @@ rm -- "$work/archive-one.csv" "$work/archive-two.csv" "$work/inventory-first.jso
 query "SELECT jsonb_agg(jsonb_build_object('revision',a.revision,'digest',a.digest,'bytes',convert_from(a.bytes,'UTF8')) ORDER BY a.revision) FROM tw_pin_fixture.history h JOIN tw_pin_fixture.publication_archive a ON a.revision=h.revision AND a.digest=h.archive_digest" >"$work/full-publication-archive.json"
 [[ "$(node --experimental-strip-types scripts/disposable-full-publication-archive.ts recover "$pin2" "$work/witness-archive.json" "$work/full-publication-archive.json")" == '2|5|1|not-established|disabled' ]]
 echo 'PASS full historical publication evidence replay from independent pin archive'
+# Retain a verified expected seal outside both source and restored databases.
+# This is a same-host fixture reference, not independently administered custody.
+node --experimental-strip-types scripts/disposable-publication-restore.ts seal "$pin2" "$work/witness-archive.json" "$work/full-publication-archive.json" >"$work/retained-restore-seal"
+[[ "$(cat "$work/retained-restore-seal")" =~ ^[a-f0-9]{64}$ ]]
+dump_pin "$work/pin-revision-two.sql"
+restore_pin() {
+ local db="$1" dump="$2"
+ [[ "$db" == tw_pin_restore_current || "$db" == tw_pin_restore_stale ]]
+ psql_local -d postgres -c "CREATE DATABASE $db" >/dev/null
+ psql_local -d "$db" -f "$dump" >"$work/restore-$db.log"
+}
+restore_pin tw_pin_restore_current "$work/pin-revision-two.sql"
+restore_pin tw_pin_restore_stale "$work/pin-revision-one.sql"
+# Every readback comes from the selected restored database, not the source.
+restored_readback() {
+ local db="$1"
+ client() { psql_local -d "$restore_db" "$@"; }
+ restore_db="$db"
+ assert_true "SELECT to_regnamespace('tw_signed_fixture') IS NULL"
+ pin >"$work/restored-pin.txt"
+ query "SELECT jsonb_agg(jsonb_build_object('revision',revision,'digest',digest,'previousDigest',previous_digest,'proposalDigest',proposal_digest,'inventoryCount',inventory_count,'inventoryHead',inventory_head,'witnessDigest',witness_digest,'witnessBytes',convert_from(witness_bytes,'UTF8')) ORDER BY revision) FROM tw_pin_fixture.history WHERE revision>0" >"$work/restored-witness.json"
+ query "SELECT jsonb_agg(jsonb_build_object('revision',a.revision,'digest',a.digest,'bytes',convert_from(a.bytes,'UTF8')) ORDER BY a.revision) FROM tw_pin_fixture.history h JOIN tw_pin_fixture.publication_archive a ON a.revision=h.revision AND a.digest=h.archive_digest" >"$work/restored-evidence.json"
+}
+restored_readback tw_pin_restore_current
+[[ "$(cat "$work/restored-pin.txt")" == "$pin2" ]]
+[[ "$(node --experimental-strip-types scripts/disposable-publication-restore.ts review "$(cat "$work/restored-pin.txt")" "$work/restored-witness.json" "$work/restored-evidence.json" "$work/retained-restore-seal")" == '2|5|1|not-established|disabled' ]]
+expect_failure 42501 "DELETE FROM tw_pin_fixture.history WHERE revision=1"
+echo 'PASS current logical restore against separately retained recovery seal'
+restored_readback tw_pin_restore_stale
+[[ "$(cat "$work/restored-pin.txt")" == "$pin1" ]]
+# The old backup is internally valid, even though its staged successor is not committed.
+[[ "$(node --experimental-strip-types scripts/disposable-full-publication-archive.ts recover "$(cat "$work/restored-pin.txt")" "$work/restored-witness.json" "$work/restored-evidence.json")" == '1|2|0|not-established|disabled' ]]
+if node --experimental-strip-types scripts/disposable-publication-restore.ts review "$(cat "$work/restored-pin.txt")" "$work/restored-witness.json" "$work/restored-evidence.json" "$work/retained-restore-seal" >"$work/stale-restore.log" 2>&1; then echo 'Stale restore accepted' >&2; exit 1; fi
+grep -q 'PUBLICATION_RESTORE_INVALID' "$work/stale-restore.log"
+echo 'PASS internally valid stale logical restore rejected against separately retained recovery seal'
 
 echo 'Synthetic references only; no signature authority, provider I/O or deployment.'
