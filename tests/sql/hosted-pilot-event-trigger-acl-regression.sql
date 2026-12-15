@@ -8,13 +8,22 @@ BEGIN
  OR EXISTS(SELECT 1 FROM pg_event_trigger WHERE evtname='ensure_rls') THEN
   RAISE EXCEPTION 'Private event-trigger fixture required';END IF;
  IF NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname='service_role') THEN CREATE ROLE service_role NOLOGIN;END IF;
+ -- initdb -U fixture does not implicitly create a postgres role.
+ IF NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname='postgres') THEN
+  CREATE ROLE postgres NOLOGIN NOSUPERUSER INHERIT;
+ END IF;
 END $fixture_guard$;
 -- This superuser capability is only needed to create the disposable event trigger,
 -- not to apply the production REVOKE. The enclosing transaction rolls it back.
-ALTER ROLE postgres SUPERUSER;
+ALTER ROLE postgres SUPERUSER INHERIT;
 CREATE ROLE pilot_rls_creator NOLOGIN NOINHERIT NOSUPERUSER;
 GRANT USAGE,CREATE ON SCHEMA public TO pilot_rls_creator;
 GRANT USAGE,CREATE ON SCHEMA public TO postgres;
+GRANT USAGE ON SCHEMA tw_identity TO postgres;
+-- The helper must have table-owner rights to enable RLS. This fixture-only
+-- membership models DDL by a creator whose tables the helper may administer.
+-- It does not grant the creator any of the administrator's privileges.
+GRANT pilot_rls_creator TO postgres WITH INHERIT TRUE, SET FALSE, ADMIN FALSE;
 ALTER TABLE tw_identity.data_intake_gate OWNER TO postgres;
 SET LOCAL SESSION AUTHORIZATION postgres;
 DO $close_fixture$
@@ -57,6 +66,15 @@ END;
 $function$;
 GRANT EXECUTE ON FUNCTION public.rls_auto_enable() TO PUBLIC,anon,authenticated,service_role;
 CREATE EVENT TRIGGER ensure_rls ON ddl_command_end WHEN TAG IN ('CREATE TABLE','CREATE TABLE AS','SELECT INTO') EXECUTE FUNCTION public.rls_auto_enable();
+RESET SESSION AUTHORIZATION;
+ALTER ROLE postgres NOSUPERUSER;
+SET LOCAL SESSION AUTHORIZATION postgres;
+DO $admin_boundary$
+BEGIN
+ IF (SELECT rolsuper FROM pg_roles WHERE rolname=current_user)
+ OR current_user<>'postgres' OR session_user<>'postgres' THEN
+  RAISE EXCEPTION 'Expected nonsuperuser migration owner';END IF;
+END $admin_boundary$;
 \ir ../../docs/sql/review-event-trigger-acl-phase-49e1.sql
 DO $after$
 BEGIN
