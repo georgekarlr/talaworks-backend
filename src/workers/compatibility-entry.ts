@@ -4,6 +4,7 @@ import {httpServerHandler} from 'cloudflare:node';
 import {env} from 'cloudflare:workers';
 import {createApp} from '../http/app.ts';
 import {readWorkerApiConfig} from './api-config.ts';
+import {deviceAction} from './device-session.mjs';
 import {emailAccountRoute} from './email-account-routes.ts';
 import {dispatchDirectApi} from './direct-api-policy.ts';
 import {organizationMethods} from './organization-routes.ts';
@@ -41,7 +42,7 @@ const response=(status:number,error:string)=>Response.json({error},{status,heade
 export default {
  async fetch(request:Request,bindings:unknown,ctx:unknown):Promise<Response>{
   const url=new URL(request.url),path=url.pathname;
-  if(request.headers.has('expect')||request.headers.has('content-encoding')||(request.headers.has('transfer-encoding')&&!(active&&config&&request.method==='POST'&&(['/api/v1/auth/sign-in','/api/v1/auth/sign-out'].includes(path)||emailAccountRoute(path,bindings as Record<string,unknown>)||organizationMethods(path)?.includes('POST')||groupRoute(path)?.methods.includes('POST')||dataRoute(path)?.methods.includes('POST')||attachmentPlanningMethods(path)?.includes('POST')))))return response(400,'INVALID_REQUEST');
+  if(request.headers.has('expect')||request.headers.has('content-encoding')||(request.headers.has('transfer-encoding')&&!(active&&config&&request.method==='POST'&&(['/api/v1/auth/sign-in','/api/v1/auth/sign-out'].includes(path)||deviceAction(path)||emailAccountRoute(path,bindings as Record<string,unknown>)||organizationMethods(path)?.includes('POST')||groupRoute(path)?.methods.includes('POST')||dataRoute(path)?.methods.includes('POST')||attachmentPlanningMethods(path)?.includes('POST')))))return response(400,'INVALID_REQUEST');
   if(path!=='/health'&&path!=='/ready'&&path!=='/api/v1'&&!path.startsWith('/api/v1/'))return response(404,'NOT_FOUND');
   // This boundary applies even if the base runtime is unconfigured. Never
   // forward private storage requests to the compatibility handler.
@@ -54,7 +55,7 @@ export default {
   if(path==='/api/v1/_operator/worker-check'&&runtimeBindings.TALAWORKS_WORKER_API_REVIEWED==='true'){
    return dispatchDirectApi(request,runtimeBindings,'https://talaworks.ceintelly.com',base,path=>nativeIdentityProbe(path,identity,initialization));
   }
-  if(active&&config)return dispatchDirectApi(request,runtimeBindings,config.allowedOrigin!,base);
+  if(active&&config)return dispatchDirectApi(request,runtimeBindings,config.allowedOrigin!,base,undefined,identity);
   return base(request);
  }
 };

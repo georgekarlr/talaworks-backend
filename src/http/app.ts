@@ -102,7 +102,7 @@ export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch, 
       }
       if(!path.startsWith('/api/v1/')) throw new ApiError(404,'NOT_FOUND');
       if(!gateway) throw new ApiError(503,'SERVICE_UNAVAILABLE');
-      if(path==='/api/v1/auth/options' && method==='GET') return json(res,200,{registrationAvailable:Boolean(credentials && config?.registrationEnabled),...(credentials&&config?.recoveryEnabled===true?{recoveryAvailable:true}:{})});
+      if(path==='/api/v1/auth/options' && method==='GET') return json(res,200,{registrationAvailable:Boolean(credentials && config?.registrationEnabled),...(credentials&&config?.deviceSessionsEnabled===true?{deviceSessionsAvailable:true}:{}),...(credentials&&config?.recoveryEnabled===true?{recoveryAvailable:true}:{})});
       if(path==='/api/v1/auth/refresh') {
         if(method!=='POST') throw new ApiError(405,'METHOD_NOT_ALLOWED');
         if(!credentials || config?.renewalEnabled!==true) throw new ApiError(503,'SERVICE_UNAVAILABLE');

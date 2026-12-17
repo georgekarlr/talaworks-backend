@@ -13,7 +13,7 @@ const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const algorithm = 'RSA-OAEP-256';
 const encryption = 'A256GCM';
 export const CREDENTIAL_AUDIENCE = 'talaworks:auth:v1';
-export type CredentialPurpose = 'sign-in' | 'register' | 'verify-email' | 'resend-confirmation' | 'request-recovery' | 'reset-password';
+export type CredentialPurpose = 'device-sign-in' | 'sign-in' | 'register' | 'verify-email' | 'resend-confirmation' | 'request-recovery' | 'reset-password';
 export interface CredentialPayload { email: string; password?: string; code?: string }
 
 export const credentialInitializationStages=['credentialConfig','privateKeyFormat','privateKeyParse','privateKeyPolicy','publicKeyExport','publicKeyPolicy'] as const;
@@ -66,7 +66,7 @@ export function createCredentialService(config: CredentialConfig, gateway: Onlin
       });
       payload = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(result.plaintext));
       const needsCode = purpose === 'verify-email' || purpose === 'reset-password';
-      const needsPassword = purpose === 'sign-in' || purpose === 'register' || purpose === 'reset-password';
+      const needsPassword = purpose === 'device-sign-in' || purpose === 'sign-in' || purpose === 'register' || purpose === 'reset-password';
       const expected = ['audience', 'challenge', 'email', 'purpose', ...(needsCode ? ['code'] : []), ...(needsPassword ? ['password'] : [])].sort().join(',');
       if (!payload || Object.keys(payload).sort().join(',') !== expected ||
           payload.audience !== CREDENTIAL_AUDIENCE || payload.purpose !== purpose ||

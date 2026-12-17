@@ -1,4 +1,6 @@
 // Direct production API policy; no generic proxy, no secret in a URL.
+import {deviceAction,serveDevice} from './device-session.mjs';
+import type {createIdentityRuntime} from '../http/identity-runtime.ts';
 import {emailAccountRoute} from './email-account-routes.ts';
 import {normalizeIdentityPost} from './json-request.ts';
 import {organizationMethods} from './organization-routes.ts';
@@ -66,7 +68,7 @@ async function emptyProbeBody(request:Request):Promise<boolean>{
   reader.releaseLock();
  }
 }
-export async function dispatchDirectApi(request:Request,env:Bindings,frontend:string,dispatch:Dispatch,probe?:Probe):Promise<Response>{
+export async function dispatchDirectApi(request:Request,env:Bindings,frontend:string,dispatch:Dispatch,probe?:Probe,identity?:ReturnType<typeof createIdentityRuntime>):Promise<Response>{
  const url=new URL(request.url),path=url.pathname;
  const unavailable=()=>error(request,frontend,503,'SERVICE_UNAVAILABLE');
  try{
@@ -117,6 +119,8 @@ export async function dispatchDirectApi(request:Request,env:Bindings,frontend:st
   if(acceptanceOn){
    if((!acceptanceRoutes.has(path)&&!scoped)||origin!==null||request.method==='OPTIONS'||!acceptanceWindow(env.TALAWORKS_WORKER_ACCEPTANCE_UNTIL)||!await proofMatches(request.headers.get('x-talaworks-operator-proof'),env.TALAWORKS_API_PROBE_SECRET))return unavailable();
   }
+  const device=deviceAction(path);
+  if(publicOn&&device)return await serveDevice(request,env,frontend,identity,device,limit,normalizeIdentityPost);
   const emailAccount=emailAccountRoute(path,env);
   const identityMethod=emailAccount?'POST':routes.get(path);
   const methods=scoped??(identityMethod?[identityMethod]:undefined);

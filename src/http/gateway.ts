@@ -6,7 +6,7 @@ export class ApiError extends Error {
     super(code); this.status = status; this.code = code;
   }
 }
-export interface OnlineConfig { organizationRoutesReviewed?: boolean; url: string; publishableKey: string; allowedOrigin?: string; credentialConfig?: import('./credentials.ts').CredentialConfig; registrationEnabled?: boolean; renewalEnabled?: boolean; recoveryEnabled?: boolean; groupDirectoryEnabled?: boolean; groupIntakeSettingsEnabled?: boolean; dataIntakeEnabled?: boolean; dataProcessingEnabled?: boolean; attachmentPlanningEnabled?: boolean; attachmentPagesEnabled?: boolean; draftAttachmentPagesEnabled?: boolean; multipartHttpEnabled?: boolean; staffMultipartHttpEnabled?: boolean }
+export interface OnlineConfig { deviceSessionsEnabled?:boolean; organizationRoutesReviewed?: boolean; url: string; publishableKey: string; allowedOrigin?: string; credentialConfig?: import('./credentials.ts').CredentialConfig; registrationEnabled?: boolean; renewalEnabled?: boolean; recoveryEnabled?: boolean; groupDirectoryEnabled?: boolean; groupIntakeSettingsEnabled?: boolean; dataIntakeEnabled?: boolean; dataProcessingEnabled?: boolean; attachmentPlanningEnabled?: boolean; attachmentPagesEnabled?: boolean; draftAttachmentPagesEnabled?: boolean; multipartHttpEnabled?: boolean; staffMultipartHttpEnabled?: boolean }
 export interface SessionUser { id: string; email: string }
 type Fetch = typeof fetch;
 const validRefreshToken = (token: unknown): token is string =>
@@ -80,7 +80,25 @@ export function createGateway(config: OnlineConfig, fetcher: Fetch = fetch) {
   // Local concurrency protection only; provider rotation and future distributed controls
   // remain necessary. Never store refresh tokens in this set.
   const renewing = new Set<string>();
+  // Only canonical access-token bindings or authenticated device cookies reach this function.
+  async function rotateBoundSession(expected:CanonicalBinding,refreshToken:string){
+      if(config.renewalEnabled!==true||!validRefreshToken(refreshToken)) throw new ApiError(401,'SIGN_IN_REQUIRED');
+      if (renewing.has(expected.sessionId)) throw new ApiError(409,'CONFLICT_REFRESH_AND_RETRY');
+      if (renewing.size >= 1024) throw new ApiError(429,'TRY_AGAIN_LATER');
+      renewing.add(expected.sessionId);
+      try {
+        let value: any;
+        try {
+          value = await request('/auth/v1/token?grant_type=refresh_token', undefined, {refresh_token:refreshToken});
+        } catch (e) {
+          if (e instanceof ApiError && e.status < 500 && e.status !== 429) throw new ApiError(401,'SIGN_IN_REQUIRED');
+          throw e;
+        }
+        return await finishSession(value,true,expected,refreshToken);
+      } finally { renewing.delete(expected.sessionId); }
+  }
   return {
+    rotateBoundSession,
     verify,
     async verifiedTransferActor(token:string){return binding(await canonical(token));},
     async signIn(email: string, password: string, requestRenewal = false) {
@@ -96,19 +114,7 @@ export function createGateway(config: OnlineConfig, fetcher: Fetch = fetch) {
       // Derive binding from the still-valid old access token and authoritative database
       // session, not from client-supplied principal/session IDs or unverified JWT claims.
       const expected = binding(await canonical(accessToken));
-      if (renewing.has(expected.sessionId)) throw new ApiError(409,'CONFLICT_REFRESH_AND_RETRY');
-      if (renewing.size >= 1024) throw new ApiError(429,'TRY_AGAIN_LATER');
-      renewing.add(expected.sessionId);
-      try {
-        let value: any;
-        try {
-          value = await request('/auth/v1/token?grant_type=refresh_token', undefined, {refresh_token:refreshToken});
-        } catch (e) {
-          if (e instanceof ApiError && e.status < 500 && e.status !== 429) throw new ApiError(401,'SIGN_IN_REQUIRED');
-          throw e;
-        }
-        return await finishSession(value,true,expected,refreshToken);
-      } finally { renewing.delete(expected.sessionId); }
+      return rotateBoundSession(expected,refreshToken);
     },
     async requestRecovery(email: string) {
       if (config.recoveryEnabled !== true) throw new ApiError(503,'SERVICE_UNAVAILABLE');
