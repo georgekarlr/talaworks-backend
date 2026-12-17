@@ -119,7 +119,7 @@ export function createGateway(config: OnlineConfig, fetcher: Fetch = fetch) {
     async resetPassword(email: string, code: string, password: string) {
       if (config.recoveryEnabled !== true) throw new ApiError(503,'SERVICE_UNAVAILABLE');
       if (password.length < 12 || Buffer.byteLength(password,'utf8') > 72) throw new ApiError(400,'PASSWORD_POLICY');
-      if (!/^\d{6}$/.test(code)) throw new ApiError(400,'RECOVERY_FAILED');
+      if (!/^\d{6,10}$/.test(code)) throw new ApiError(400,'RECOVERY_FAILED');
       let result: any;
       try { result = await request('/auth/v1/verify', undefined, {type:'recovery',email,token:code}); }
       catch(e) {

@@ -1,4 +1,5 @@
 // Direct production API policy; no generic proxy, no secret in a URL.
+import {emailAccountRoute} from './email-account-routes.ts';
 import {normalizeIdentityPost} from './json-request.ts';
 import {organizationMethods} from './organization-routes.ts';
 import {attachmentPlanningMethods,attachmentPlanningReviewed} from './attachment-planning-routes.ts';
@@ -116,7 +117,8 @@ export async function dispatchDirectApi(request:Request,env:Bindings,frontend:st
   if(acceptanceOn){
    if((!acceptanceRoutes.has(path)&&!scoped)||origin!==null||request.method==='OPTIONS'||!acceptanceWindow(env.TALAWORKS_WORKER_ACCEPTANCE_UNTIL)||!await proofMatches(request.headers.get('x-talaworks-operator-proof'),env.TALAWORKS_API_PROBE_SECRET))return unavailable();
   }
-  const identityMethod=routes.get(path);
+  const emailAccount=emailAccountRoute(path,env);
+  const identityMethod=emailAccount?'POST':routes.get(path);
   const methods=scoped??(identityMethod?[identityMethod]:undefined);
   if(!methods)return unavailable();
   if(request.method==='OPTIONS'){
@@ -128,7 +130,7 @@ export async function dispatchDirectApi(request:Request,env:Bindings,frontend:st
   }
   const method=request.method;
   if(!methods.includes(method))return error(request,frontend,405,'METHOD_NOT_ALLOWED');
-  if(acceptanceOn||scoped||credentialRoutes.has(path)){
+  if(emailAccount||acceptanceOn||scoped||credentialRoutes.has(path)){
    const allowed=await limit(request,env,acceptanceOn?'acceptance':planning?'attachment-plan':data?'data':group?'group':organization?'organization':'auth');
    if(allowed!=='allowed')return allowed==='limited'?error(request,frontend,429,'RATE_LIMITED'):unavailable();
   }

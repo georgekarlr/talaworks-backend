@@ -57,3 +57,11 @@ test('D2 planning requires full data processing review and explicit planning rev
  assert.equal(readWorkerApiConfig({...fixture,...review,...planning,TALAWORKS_WORKER_DATA_PROCESSING_REVIEWED:'false'})?.attachmentPlanningEnabled,false);
  assert.equal(readWorkerApiConfig({...fixture,...review,...planning,TALAWORKS_ATTACHMENT_TRANSFER_ENABLED:'true'}),undefined);
 });
+
+test('email flows require separate explicit review',()=>{
+ for(const [registration,recovery] of [['true','false'],['false','true'],['true','true'],['1','yes']]){
+  const result=readWorkerApiConfig({...fixture,TALAWORKS_WORKER_REGISTRATION_REVIEWED:registration,TALAWORKS_WORKER_RECOVERY_REVIEWED:recovery});
+  assert.equal(result?.registrationEnabled,registration==='true');
+  assert.equal(result?.recoveryEnabled,recovery==='true');
+ }
+});

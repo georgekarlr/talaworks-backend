@@ -203,3 +203,25 @@ test('D2 planning is independently gated and excludes file transfer',async()=>{
  assert.deepEqual(f.keys,Array(3).fill('attachment-plan:'+ip));
  assert.equal(f.calls.length,3);
 });
+
+test('account email routes are exact, independent, POST-only and share the sign-in limiter',async()=>{
+ for(const name of ['register','verify-email','resend-confirmation','request-recovery','reset-password']){
+  const path='/api/v1/auth/'+name,f=fixture();
+  const registration=['register','verify-email','resend-confirmation'].includes(name);
+  const env={TALAWORKS_WORKER_PUBLIC_API_REVIEWED:'true',TALAWORKS_AUTH_RATE_LIMITER:f.binding};
+  const enable=(reg:boolean)=>({...env,TALAWORKS_WORKER_REGISTRATION_REVIEWED:String(reg),TALAWORKS_WORKER_RECOVERY_REVIEWED:String(!reg)});
+  const active=enable(registration);
+  const post={method:'POST',headers:{'cf-connecting-ip':ip,origin:frontend,'content-type':'application/json'},body:'{}'};
+  for(const closed of [env,enable(!registration),{...active,TALAWORKS_AUTH_RATE_LIMITER:undefined}]){
+   assert.equal((await dispatchDirectApi(request(path,post),closed,frontend,f.dispatch)).status,503);
+  }
+  assert.equal((await dispatchDirectApi(request(path+'/',post),active,frontend,f.dispatch)).status,503);
+  assert.equal((await dispatchDirectApi(request(path),active,frontend,f.dispatch)).status,405);
+  const preflight={method:'OPTIONS',headers:{origin:frontend,'access-control-request-method':'POST','access-control-request-headers':'content-type,x-talaworks-contract'}};
+  assert.equal((await dispatchDirectApi(request(path,preflight),active,frontend,f.dispatch)).status,204);
+  assert.equal((await dispatchDirectApi(request(path,post),{...active,TALAWORKS_AUTH_RATE_LIMITER:fixture(false).binding},frontend,f.dispatch)).status,429);
+  assert.equal(f.calls.length,0);
+  assert.equal((await dispatchDirectApi(request(path,post),active,frontend,f.dispatch)).status,200);
+  assert.deepEqual(f.keys,['auth:'+ip]);assert.equal(f.calls.length,1);
+ }
+});

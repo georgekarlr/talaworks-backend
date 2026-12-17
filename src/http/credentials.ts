@@ -73,7 +73,7 @@ export function createCredentialService(config: CredentialConfig, gateway: Onlin
           typeof payload.challenge !== 'string' || !uuid.test(payload.challenge) ||
           typeof payload.email !== 'string' || payload.email.length > 254 || !/^[^\s@]+@[^\s@]+$/.test(payload.email) ||
           (needsPassword && (typeof payload.password !== 'string' || payload.password.length < 1 || payload.password.length > 1024)) ||
-          (needsCode && (typeof payload.code !== 'string' || !/^\d{6}$/.test(payload.code)))) throw new Error();
+          (needsCode && (typeof payload.code !== 'string' || !/^\d{6,10}$/.test(payload.code)))) throw new Error();
     } catch { throw new ApiError(400, 'INVALID_CREDENTIAL_ENVELOPE'); }
     const consumed = await gateway.publicRpc('tw_c2_consume_challenge', {
       p_proof: config.challengeSecret, p_id: payload.challenge, p_kid: config.keyId,
