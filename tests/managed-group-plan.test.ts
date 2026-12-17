@@ -9,7 +9,7 @@ const input={accountId:'fixture',bucketId:'test'};
 const planFor=(groups:unknown)=>planManagedGroups(input.accountId,input.bucketId,groups);
 const group=(n:number,org=1)=>{
  const orgId=uid(org),destinationId=uid(200+n),prefix='org-'+orgId+'/';
- return {orgId,groupId:uid(100+n),destinationId,quotaBytes:'1024',allocatedBytes:'2048',allowanceBytes:'2048',
+ return {orgId,prefix,groupId:uid(100+n),destinationId,quotaBytes:'1024',allocatedBytes:'2048',allowanceBytes:'2048',
   fingerprint:destinationFingerprint('talaworks_managed',{...input,destinationId,prefix})};
 };
 

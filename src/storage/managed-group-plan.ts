@@ -23,8 +23,9 @@ export function planManagedGroups(accountId:string,bucketId:string,groups:unknow
  const seen=new Set<string>();
  const organizations=new Map<string,string>();
  const scopes=groups.map(value=>{
-  const row=fields(value,'allocatedBytes,allowanceBytes,destinationId,fingerprint,groupId,orgId,quotaBytes');
+  const row=fields(value,'allocatedBytes,allowanceBytes,destinationId,fingerprint,groupId,orgId,prefix,quotaBytes');
   const orgId=id(row.orgId),groupId=id(row.groupId),prefix='org-'+orgId+'/';
+  if(row.prefix!==prefix)return denied();
   const allowance=row.allowanceBytes===null?null:bytes(row.allowanceBytes);
   const allocated=bytes(row.allocatedBytes);
   const totals=JSON.stringify([row.allowanceBytes,row.allocatedBytes]);
