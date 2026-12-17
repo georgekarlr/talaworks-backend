@@ -1,4 +1,4 @@
-import {createCanonicalDestinationProvisioningPlan} from './canonical-destination-provisioning.ts';
+import {destinationFingerprint} from './destination-manifest.ts';
 
 const denied=():never=>{throw Error('MANAGED_GROUP_PLAN_DENIED');};
 function fields(raw:unknown,keys:string):Record<string,unknown>{
@@ -10,24 +10,39 @@ function id(raw:unknown){
  return raw;
 }
 
-// No organization names, credentials or caller-supplied paths. Use the same
-// binding and disabled-registration operation as the runtime's manifest.
-export function planManagedGroups(input:unknown){
- const top=fields(input,'accountId,bucketId,globalBudget,groups,projectRef');
- const {accountId,bucketId,projectRef,globalBudget,groups}=top;
- if(!Array.isArray(groups)||groups.length===0||groups.length>32)return denied();
+function bytes(value:unknown){
+ if(typeof value!=='string'||! /^(0|[1-9][0-9]{0,29})$/.test(value))return denied();
+ return BigInt(value);
+}
+
+// Read-only inventory from managed-group-allowances.sql. Never use a
+// snapshot as a grant. Live registration and admission remain database-owned.
+export function planManagedGroups(accountId:string,bucketId:string,groups:unknown){
+ const opaque=/^[A-Za-z0-9._-]{1,512}$/;
+ if(![accountId,bucketId].every(x=>typeof x==='string'&&opaque.test(x))||!Array.isArray(groups))return denied();
  const seen=new Set<string>();
- const destinations=groups.map(value=>{
-  const row=fields(value,'budget,destinationId,groupId,orgId,quotaBytes');
-  const orgId=id(row.orgId),groupId=id(row.groupId),destinationId=id(row.destinationId);
-  if(seen.has(groupId))return denied();
-  seen.add(groupId);
-  return {orgId,groupId,destinationId,accountId,bucketId,prefix:'org-'+orgId+'/',
-   mode:'talaworks_managed',label:'TalaWorks Storage',quotaBytes:row.quotaBytes,budget:row.budget};
+ const organizations=new Map<string,string>();
+ const scopes=groups.map(value=>{
+  const row=fields(value,'allocatedBytes,allowanceBytes,destinationId,fingerprint,groupId,orgId,quotaBytes');
+  const orgId=id(row.orgId),groupId=id(row.groupId),prefix='org-'+orgId+'/';
+  const allowance=row.allowanceBytes===null?null:bytes(row.allowanceBytes);
+  const allocated=bytes(row.allocatedBytes);
+  const totals=JSON.stringify([row.allowanceBytes,row.allocatedBytes]);
+  if(organizations.has(orgId)&&organizations.get(orgId)!==totals)return denied();
+  organizations.set(orgId,totals);
+  const policy=allowance===null||allowance===0n?'no-current-allowance':
+   allocated>allowance?'over-allocated':null;
+  if(row.destinationId===null){
+   if(row.quotaBytes!==null||row.fingerprint!==null)return denied();
+   return {orgId,groupId,prefix,status:policy??'awaiting-allocation'};
+  }
+  const destinationId=id(row.destinationId),quota=bytes(row.quotaBytes);
+  if(seen.has(destinationId)||quota===0n||quota>allocated)return denied();
+  seen.add(destinationId);
+  const expected=destinationFingerprint('talaworks_managed',{accountId,bucketId,destinationId,prefix});
+  const status=policy??(row.fingerprint===expected?'binding-matches':'binding-mismatch');
+  if(status!=='binding-matches')return {orgId,groupId,destinationId,prefix,status};
+  return {orgId,groupId,destinationId,prefix,status,namePrefix:prefix+destinationId+'/'};
  });
- const plan=createCanonicalDestinationProvisioningPlan({projectRef,globalBudget,destinations});
- const scopes=destinations.map(({orgId,groupId,destinationId,prefix})=>({
-  orgId,groupId,destinationId,prefix,namePrefix:prefix+destinationId+'/'
- }));
- return {...plan,scopes};
+ return {readOnly:true,scopes};
 }

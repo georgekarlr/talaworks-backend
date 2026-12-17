@@ -5,21 +5,24 @@ import {verifyManagedDestination} from '../src/storage/b2-private-store.ts';
 import {destinationFingerprint} from '../src/storage/destination-manifest.ts';
 
 const uid=(n:number)=>'aaaaaaaa-1111-4000-8000-'+String(n).padStart(12,'0');
-const budget={maxHeldAttempts:1,maxHeldBytes:1024};
-const group=(n:number,org=1)=>({orgId:uid(org),groupId:uid(n+100),destinationId:uid(n+200),quotaBytes:2048,budget});
-const input={projectRef:'x'.repeat(20),accountId:'fixture',bucketId:'test',globalBudget:budget,groups:[group(1),group(2),group(3,2)]};
+const input={accountId:'fixture',bucketId:'test'};
+const planFor=(groups:unknown)=>planManagedGroups(input.accountId,input.bucketId,groups);
+const group=(n:number,org=1)=>{
+ const orgId=uid(org),destinationId=uid(200+n),prefix='org-'+orgId+'/';
+ return {orgId,groupId:uid(100+n),destinationId,quotaBytes:'1024',allocatedBytes:'2048',allowanceBytes:'2048',
+  fingerprint:destinationFingerprint('talaworks_managed',{...input,destinationId,prefix})};
+};
 
 test('one private bucket, one stable organization prefix and distinct group scopes',async()=>{
- const plan=planManagedGroups(input);
+ const plan=planFor([group(1),group(2),group(3,2)]);
  const [one,two,three]=plan.scopes;
  assert.equal(one.prefix,'org-'+uid(1)+'/');
  assert.equal(one.prefix,two.prefix);
  assert.notEqual(one.namePrefix,two.namePrefix);
  assert.notEqual(one.prefix,three.prefix);
- assert.ok(plan.offlineOnly&&plan.destinations.every(d=>!d.enabled&&d.verifiedAt===null));
- assert.equal(plan.initialRegistrationSql.match(/register_canonical_destination_v3/g)?.length,3);
+ assert.ok(plan.readOnly&&plan.scopes.every(s=>s.status==='binding-matches'));
+ if(!one.namePrefix||!two.namePrefix||!three.namePrefix)assert.fail();
  const binding={accountId:input.accountId,bucketId:input.bucketId,destinationId:one.destinationId,prefix:one.prefix};
- assert.equal(plan.manifest[0].fingerprint,destinationFingerprint('talaworks_managed',binding));
  const config={...binding,expectedAccountId:input.accountId,keyId:'fixture',applicationKey:'fixture-only'};
  const verify=(namePrefix:string)=>verifyManagedDestination(config,AbortSignal.timeout(3000),async url=>{
   if(String(url).endsWith('/b2_list_buckets'))return Response.json({buckets:[{bucketId:input.bucketId,bucketType:'allPrivate'}]});
@@ -31,11 +34,26 @@ test('one private bucket, one stable organization prefix and distinct group scop
  for(const other of [one.prefix,two.namePrefix,three.namePrefix,''])await assert.rejects(verify(other));
 });
 
-test('reject ambiguous groups, path overrides, unauthorized fields and absent limits',()=>{
- for(const groups of [[],[group(1),{...group(2),groupId:group(1).groupId}],[group(1),{...group(2),destinationId:group(1).destinationId}],
-  [{...group(1),orgId:'../escape'}],[{...group(1),prefix:'other/'}],[{...group(1),quotaBytes:0}],
-  [{...group(1),quotaBytes:10}],[{...group(1),budget:undefined}],Array.from({length:33},(_,i)=>group(i))]){
-  assert.throws(()=>planManagedGroups({...input,groups}));
+test('missing, exhausted or mismatched database allowances never yield key scopes',()=>{
+ assert.deepEqual(planFor([]).scopes,[]);
+ const pending={...group(1),destinationId:null,quotaBytes:null,fingerprint:null};
+ for(const [row,status] of [
+  [pending,'awaiting-allocation'],[{...pending,allowanceBytes:null},'no-current-allowance'],
+  [{...group(1),allowanceBytes:'0'},'no-current-allowance'],
+  [{...group(1),allowanceBytes:'2047'},'over-allocated'],
+  [{...group(1),fingerprint:group(2).fingerprint},'binding-mismatch']
+ ] as const){
+  const [scope]=planFor([row]).scopes;
+  assert.equal(scope.status,status);
+  assert.equal(scope.namePrefix,undefined);
  }
- assert.throws(()=>planManagedGroups({...input,applicationKey:'forbidden'}));
+ assert.equal(planFor([{...group(1),allowanceBytes:'9007199254740992',allocatedBytes:'9007199254740993'}]).scopes[0].status,'over-allocated');
+});
+
+test('reject duplicate destinations, mismatched snapshots, overrides and unknown fields',()=>{
+ for(const groups of [[group(1),group(1)],[group(1),{...group(2),allowanceBytes:'10'}],
+  [{...group(1),orgId:'../escape'}],[{...group(1),prefix:'other/'}],[{...group(1),quotaBytes:'0'}],
+  [{...group(1),quotaBytes:'9999'}],[{...group(1),applicationKey:'forbidden'}]]){
+  assert.throws(()=>planFor(groups));
+ }
 });
