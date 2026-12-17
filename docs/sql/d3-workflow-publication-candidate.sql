@@ -26,12 +26,12 @@ create trigger workflow_route_acceptance_immutable before update or delete on tw
 -- rather than alphabetical order. Reject null/duplicate expected keys,
 -- missing or extra input fields, and non-object inputs.
 create function tw_identity.workflow_exact_keys(p jsonb,k text[]) returns boolean
-language sql immutable set search_path='' as $
+language sql immutable set search_path='' as $$
  select case when jsonb_typeof(p)='object' and k is not null and coalesce(array_ndims(k),1)=1 then
   coalesce((select array_agg(x order by x) from jsonb_object_keys(p) x),'{}'::text[])
   =coalesce((select array_agg(x order by x) from unnest(k) x),'{}'::text[])
  else false end
-$;
+$$;
 -- Candidate-application assertion, not a live test or gate change.
 do $exact_keys_check$
 begin

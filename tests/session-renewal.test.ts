@@ -35,7 +35,12 @@ function provider(scenario='normal') {
     if(url.endsWith('/rpc/tw_c2_session')) {
       if(scenario==='revoked'&&token===oldAccess)return Response.json({code:'42501'}, {status:403});
       const id=token===newAccess&&scenario==='wrong_principal'?'other-user':uid;
-      return Response.json({principal:{principalId:id},session:{principalId:id,sessionId:token===newAccess&&scenario==='wrong_session'?'other-session':sid,authMethod:'native_tala'},identities:[{principalId:id}]});
+      const identityId=token===newAccess&&scenario==='wrong_identity'?'other':'native';
+      const issuer=token===newAccess&&scenario==='wrong_issuer'?'other':'talaworks://auth';
+      return Response.json({principal:{principalId:id,accountState:'active'},
+        session:{principalId:id,sessionId:token===newAccess&&scenario==='wrong_session'?'other-session':sid,
+          authMethod:'native_tala',activeIdentityId:identityId,providerIssuer:issuer},
+        identities:[{principalId:id,identityId,issuer,providerKind:'native_tala',status:'active'}]});
     }
     if(url.endsWith('/auth/v1/logout?scope=local')){logouts++;return Response.json({});}
     throw new Error('Unexpected provider endpoint');
@@ -63,7 +68,7 @@ test('expired or revoked original sessions and malformed tokens do not rotate',a
   }
 });
 test('mismatched identities/sessions and nonrotating tokens fail closed with cleanup',async()=>{
-  for(const scenario of ['wrong_principal','wrong_session','unchanged']){
+  for(const scenario of ['wrong_principal','wrong_session','wrong_identity','wrong_issuer','unchanged']){
     const p=provider(scenario),g=createGateway({...config,renewalEnabled:true},p.fake);
     await assert.rejects(g.refresh(oldAccess,oldRefresh),(e:unknown)=>e instanceof ApiError&&e.status===401);
     assert.equal(p.logouts(),1);

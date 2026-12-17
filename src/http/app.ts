@@ -1,3 +1,4 @@
+import {standardPricing} from '../domain/standard-pricing.ts';
 import {projectOrganizationDetail} from './organization-detail.ts';
 import {staffPageRequest,staffPageProjection,staffCommandInput,staffCommandReceipt} from './staff-output-page.ts';
 import {parseOutputCommand} from '../storage/output-management-repository.ts';
@@ -102,6 +103,14 @@ export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch, 
       }
       if(!path.startsWith('/api/v1/')) throw new ApiError(404,'NOT_FOUND');
       if(!gateway) throw new ApiError(503,'SERVICE_UNAVAILABLE');
+      if (path === '/api/v1/pricing/standard') {
+        if (method !== 'GET') throw new ApiError(405,'METHOD_NOT_ALLOWED');
+        if (req.url !== path || req.headers.authorization !== undefined || req.headers.cookie !== undefined ||
+            req.headers['transfer-encoding'] !== undefined || (req.headers['content-length'] ?? '0') !== '0') {
+          throw new ApiError(400,'INVALID_REQUEST');
+        }
+        return json(res,200,standardPricing);
+      }
       if(path==='/api/v1/auth/options' && method==='GET') return json(res,200,{registrationAvailable:Boolean(credentials && config?.registrationEnabled),...(credentials&&config?.recoveryEnabled===true?{recoveryAvailable:true}:{})});
       if(path==='/api/v1/auth/refresh') {
         if(method!=='POST') throw new ApiError(405,'METHOD_NOT_ALLOWED');

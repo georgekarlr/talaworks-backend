@@ -10,7 +10,7 @@ export interface SessionUser { id: string; email: string }
 type Fetch = typeof fetch;
 const validRefreshToken = (token: unknown): token is string =>
   typeof token === 'string' && /^[!-~]{1,2048}$/.test(token);
-type CanonicalBinding = { principalId: string; sessionId: string };
+type CanonicalBinding = { principalId: string; sessionId: string; identityId: string; issuer: string };
 export function createGateway(config: OnlineConfig, fetcher: Fetch = fetch) {
   const url = new URL(config.url);
   if (url.protocol !== 'https:' && !(url.protocol === 'http:' && ['127.0.0.1','localhost'].includes(url.hostname))) throw new Error('Invalid auth service URL');
@@ -68,7 +68,19 @@ export function createGateway(config: OnlineConfig, fetcher: Fetch = fetch) {
   function binding(details: Awaited<ReturnType<typeof canonical>>): CanonicalBinding {
     if (typeof details.session?.sessionId !== 'string' || !details.session.sessionId ||
         details.session.authMethod !== 'native_tala') throw new ApiError(503,'SERVICE_UNAVAILABLE');
-    return {principalId:details.user.id,sessionId:details.session.sessionId};
+    const {activeIdentityId, providerIssuer} = details.session;
+    const matches = details.identities.filter((i: unknown) =>
+      i && typeof i === 'object' && 'identityId' in i && i.identityId === activeIdentityId);
+    const identity = matches[0];
+    if (typeof activeIdentityId !== 'string' || !activeIdentityId ||
+        typeof providerIssuer !== 'string' || !providerIssuer ||
+        matches.length !== 1 || identity.principalId !== details.user.id ||
+        identity.issuer !== providerIssuer || identity.providerKind !== 'native_tala' ||
+        identity.status !== 'active' || details.principal.accountState !== 'active') {
+      throw new ApiError(503,'SERVICE_UNAVAILABLE');
+    }
+    return {principalId:details.user.id, sessionId:details.session.sessionId,
+      identityId:activeIdentityId, issuer:providerIssuer};
   }
   async function finishSession(value: any, renewal: boolean, expected?: CanonicalBinding, oldRefresh?: string) {
     const accessToken = value?.access_token;
@@ -78,7 +90,8 @@ export function createGateway(config: OnlineConfig, fetcher: Fetch = fetch) {
       if (!Number.isFinite(value.expires_in) || value.expires_in <= 0) throw new ApiError(503,'SERVICE_UNAVAILABLE');
       if (renewal) {
         const next = binding(details);
-        if (expected && (next.principalId !== expected.principalId || next.sessionId !== expected.sessionId)) {
+        if (expected && (next.principalId !== expected.principalId || next.sessionId !== expected.sessionId ||
+            next.identityId !== expected.identityId || next.issuer !== expected.issuer)) {
           throw new ApiError(401,'SIGN_IN_REQUIRED');
         }
         if (!validRefreshToken(value.refresh_token) || value.refresh_token === oldRefresh) {
@@ -97,7 +110,10 @@ export function createGateway(config: OnlineConfig, fetcher: Fetch = fetch) {
   const renewing = new Set<string>();
   return {
     verify,
-    async verifiedTransferActor(token:string){return binding(await canonical(token));},
+    async verifiedTransferActor(token:string){
+      const {principalId,sessionId}=binding(await canonical(token));
+      return {principalId,sessionId};
+    },
     async signIn(email: string, password: string, requestRenewal = false) {
       let value: any;
       try { value = await request('/auth/v1/token?grant_type=password', undefined, { email, password }); }
