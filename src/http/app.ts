@@ -393,10 +393,20 @@ export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch, 
         if(Object.keys(await body(req)).length!==0)throw new ApiError(400,'INVALID_REQUEST');
         return json(res,200,await gateway.rpc('tw_c2_accept_invite',token,{p_invite:id(accept[1])}));
       }
-      const org=path.match(/^\/api\/v1\/organizations\/([^/]+)(?:\/(invitations|members)(?:\/([^/]+))?)?$/);
+      const org=path.match(/^\/api\/v1\/organizations\/([^/]+)(?:\/(invitations|members|seat-priority)(?:\/([^/]+))?)?$/);
       if(org) {
         const oid=id(org[1]);
         if(!org[2] && method==='GET') return json(res,200,await gateway.rpc('tw_c2_org_detail',token,{p_org:oid}));
+        if(org[2]==='seat-priority' && !org[3] && method==='POST') {
+          const data=await body(req);
+          if(!data||Object.keys(data).sort().join(',')!=='priority,revision'||
+             typeof data.revision!=='number'||!Number.isSafeInteger(data.revision)||data.revision<0||data.revision>=2147483647||
+             !Array.isArray(data.priority)||data.priority.length>500||data.priority.some(x=>typeof x!=='string')||
+             new Set(data.priority).size!==data.priority.length)throw new ApiError(400,'INVALID_REQUEST');
+          return json(res,200,await gateway.rpc('tw_c2_seat_priority',token,{
+            p_org:oid,p_revision:data.revision,p_priority:data.priority.map(x=>id(x))
+          }));
+        }
         if(org[2]==='invitations' && !org[3] && method==='POST') {
           const b=await body(req);
           if(Object.keys(b).some(k=>!['email','createGroups'].includes(k)) || (b.createGroups!==undefined && typeof b.createGroups!=='boolean')) throw new ApiError(400,'INVALID_REQUEST');

@@ -2,7 +2,7 @@
 // No generic dynamic proxy and no percent-encoded or non-UUID path IDs.
 const uuid='[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}';
 const detail=new RegExp('^/api/v1/organizations/'+uuid+'$');
-const invite=new RegExp('^/api/v1/organizations/'+uuid+'/invitations$');
+const invite=new RegExp('^/api/v1/organizations/'+uuid+'/(?:invitations|seat-priority)$');
 const accept=new RegExp('^/api/v1/invitations/'+uuid+'/accept$');
 const revoke=new RegExp('^/api/v1/organizations/'+uuid+'/members/'+uuid+'$');
 const read=['GET'] as const,write=['POST'] as const,remove=['DELETE'] as const,readWrite=['GET','POST'] as const;
