@@ -56,7 +56,7 @@ export function createPaymongoEventAuthenticator(config:Readonly<{webhookSecret:
   const payment=paid[0],p=obj(payment.attributes);
   if(strict&&(p.disputed!==false||!Array.isArray(p.refunds)||p.refunds.length!==0))return fail();
   if(!id(payment.id,'pay_')||payment.type!==undefined&&payment.type!=='payment'||!int(p.amount,1)||p.currency!=='PHP'||
-   p.livemode!==undefined&&p.livemode!==live||p.disputed===true||p.refunds!==undefined&&(!Array.isArray(p.refunds)||p.refunds.length!==0)||
+   p.livemode!==undefined&&p.livemode!==live||p.refunded===true||p.disputed===true||p.refunds!==undefined&&(!Array.isArray(p.refunds)||p.refunds.length!==0)||
    !int(p.paid_at,1)||p.paid_at*1000>now)return fail();
   return Object.freeze({invoiceId:reference.slice(3),merchantReference:merchant,checkoutId:session.id,
    paymentId:payment.id,eventId:event.id,paidMinor:p.amount,currency:'PHP',paidAt:new Date(p.paid_at*1000).toISOString()});

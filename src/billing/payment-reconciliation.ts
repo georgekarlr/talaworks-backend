@@ -51,7 +51,7 @@ function project(raw:unknown,expected:ApprovedCheckout,now:number):ReadbackEvide
   if(attrs.status==='failed')continue;
   if(attrs.status!=='paid'){uncertain=true;continue;}
   if(evidence||attrs.amount!==expected.payableMinor||attrs.currency!=='PHP'||
-  attrs.disputed!==false||!Array.isArray(attrs.refunds)||attrs.refunds.length!==0||
+  attrs.refunded===true||attrs.disputed!==false||!Array.isArray(attrs.refunds)||attrs.refunds.length!==0||
   !positive(attrs.paid_at)||!positive(now))return fail();
   const paidMs=attrs.paid_at*1000;
   if(!Number.isSafeInteger(paidMs)||paidMs<expected.createdAt||paidMs>now)return fail();

@@ -1,3 +1,4 @@
+import {annualPaymentFlow} from '../src/billing/annual-payment-flow.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {allowedRpcPath} from '../src/http/rpc-policy.ts';
@@ -49,7 +50,7 @@ test('a reviewed price must match the retrieved session before handoff. Resume n
 test('mismatched amounts, disputes, refunds or duplicate payments cannot settle',async()=>{
  let count=0;
  const read=(items:unknown[])=>createPaymentReconciliation(cfg,{target:async()=>target,settle:async()=>{count++;return invoiceId;}},async()=>Response.json(session(items)),()=>now)(invoiceId,payerId,signal);
- for(const changes of [{amount:1},{currency:'USD'},{disputed:true},{refunds:[{}]},{livemode:false}]){
+ for(const changes of [{amount:1},{currency:'USD'},{disputed:true},{refunded:true},{refunds:[{}]},{livemode:false}]){
   await assert.rejects(read([{...payment,attributes:{...payment.attributes,...changes}}]));
  }
  await assert.rejects(read([payment,payment]));
@@ -68,4 +69,48 @@ test('verify exact signed bytes, mode, timestamp, bound session and paid amount'
  assert.throws(()=>verify(bytes,signed,{...target,checkoutId:'cs_different'}));
  assert.throws(()=>verify(bytes,signed,{...target,payableMinor:1}));
  assert.throws(()=>verify(bytes,signed.replace('te=,li=','li=,te='),target));
+});
+
+test('signed payment, server record and current provider response must all agree',async()=>{
+ const webhookSecret=randomUUID(),org=randomUUID();
+ const bytes=Buffer.from(JSON.stringify({data:{id:'evt_fixture',type:'event',attributes:{type:'checkout_session.payment.paid',livemode:true,data:session([payment]).data}}}));
+ const header='t='+now/1000+',te=,li='+createHmac('sha256',webhookSecret).update(now/1000+'.').update(bytes).digest('hex');
+ let calls=0,settlements=0,posts=0,mode='ok';
+ const db=async(sql:string,args:readonly unknown[])=>{
+  calls++;
+  if(sql.includes('annual_checkout_step_v1')){
+   assert.equal(args[1],org);assert.equal(args[2],payerId);assert.equal(args[3],3);assert.equal(args[4],1);
+   if(args[0]==='claim')return {rows:[{value:{...claim,invoiceId:args[5]}}]};
+   if(args[0]==='resume')return {rows:[{value:target}]};
+   assert.equal(args[7],claimId);assert.equal(args[8],checkoutId);
+   return {rows:[{value:args[0]==='observe'?checkoutId:args[5]}]};
+  }
+  if(sql.includes('settle_annual_checkout_v1')){
+   assert.deepEqual(args,[invoiceId,merchantReference,payment.id,checkoutId,'evt_fixture',amount,'PHP',new Date(now-2000).toISOString()]);
+   settlements++;return {rows:[{value:invoiceId}]};
+  }
+  assert.deepEqual(args,[invoiceId,merchantReference,checkoutId]);
+  return {rows:mode==='unbound'?[]:[{value:{...target,ownerId:payerId}}]};
+ };
+ let ref='tw-'+invoiceId;
+ const provider:typeof fetch=async(_url,init)=>{
+  if(init?.method==='POST'){posts++;ref=JSON.parse(String(init.body)).data.attributes.reference_number;}
+  const json=session(mode==='checkout'?[]:mode==='absent'?[]:[{...payment,id:mode==='other'?'pay_other':payment.id}]);
+  json.data.attributes.reference_number=ref;
+  return Response.json(json);
+ };
+ const flow=annualPaymentFlow({...cfg,webhookSecret},db,provider,()=>now);
+ await assert.rejects(flow.confirm(bytes,'invalid',signal));
+ assert.equal(calls,0);
+ for(mode of ['unbound','other','absent'])await assert.rejects(flow.confirm(bytes,header,signal));
+ assert.equal(settlements,0);
+ mode='ok';
+ assert.equal((await flow.confirm(bytes,header,signal)).status,'fulfilled');
+ assert.equal(settlements,1);
+ mode='checkout';
+ const actor={organizationId:org,principalId:payerId},plan={version:1,revision:3};
+ await flow.begin(actor,plan,signal,invoiceId);
+ assert.equal(posts,0);
+ await flow.begin(actor,plan,signal);
+ assert.equal(posts,1);
 });

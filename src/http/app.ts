@@ -394,10 +394,11 @@ export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch, 
         if(Object.keys(await body(req)).length!==0)throw new ApiError(400,'INVALID_REQUEST');
         return json(res,200,await gateway.rpc('tw_c2_accept_invite',token,{p_invite:id(accept[1])}));
       }
-      const org=path.match(/^\/api\/v1\/organizations\/([^/]+)(?:\/(invitations|members|seat-priority|annual-review)(?:\/([^/]+))?)?$/);
+      const org=path.match(/^\/api\/v1\/organizations\/([^/]+)(?:\/(invitations|members|seat-priority|annual-review|annual-payment)(?:\/([^/]+))?)?$/);
       if(org) {
         const oid=id(org[1]);
         if(!org[2] && method==='GET') return json(res,200,await gateway.rpc('tw_c2_org_detail',token,{p_org:oid}));
+        if(org[2]==='annual-payment' && !org[3] && method==='GET') return json(res,200,await gateway.rpc('tw_c2_annual_payment_status',token,{p_org:oid}));
         if(org[2]==='annual-review' && !org[3] && (method==='GET'||method==='POST')) {
           const data=method==='POST'?await body(req):null;
           if(method==='POST'&&(!data||Object.keys(data).sort().join(',')!=='additionalDatabaseGb,managedStorageTb,revision,staffSeats,version'||
