@@ -198,7 +198,7 @@ export function createGateway(config: OnlineConfig, fetcher: Fetch = fetch) {
     },
     async signOut(token: string) { await request('/auth/v1/logout?scope=local', token, {}); },
     async ready() { return await request('/rest/v1/rpc/tw_c2_version', undefined, {}) === 'c2.1'; },
-    async publicRpc(name: 'tw_c2_issue_challenge' | 'tw_c2_consume_challenge', input: Record<string, unknown>) {
+    async publicRpc(name: 'tw_c2_annual_prices' | 'tw_c2_issue_challenge' | 'tw_c2_consume_challenge', input: Record<string, unknown>) {
       return request('/rest/v1/rpc/' + name, undefined, input);
     },
     async rpc(name: string, token: string, input: Record<string, unknown> = {}) {

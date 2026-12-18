@@ -135,6 +135,7 @@ export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch, 
       }
       // External identity reauthentication is not yet implemented.
       if(path==='/api/v1/auth/identities/disconnect') throw new ApiError(503,'SERVICE_UNAVAILABLE');
+      if(path==='/api/v1/pricing/annual'&&method==='GET')return json(res,200,await gateway.publicRpc('tw_c2_annual_prices',{}));
       const token=bearer(req);
       const admitted=storageAdmission?.(req,token);
       const verifyActor=async()=>{
@@ -378,7 +379,7 @@ export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch, 
         }
         throw new ApiError(405,'METHOD_NOT_ALLOWED');
       }
-      if(path==='/api/v1/organizations') {
+      if(path==='/api/v1/organizations'||review.test(path)) {
         if(method==='GET') return json(res,200,await gateway.rpc('tw_c2_orgs',token));
         if(method==='POST') {
           const b=await body(req);
@@ -393,10 +394,21 @@ export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch, 
         if(Object.keys(await body(req)).length!==0)throw new ApiError(400,'INVALID_REQUEST');
         return json(res,200,await gateway.rpc('tw_c2_accept_invite',token,{p_invite:id(accept[1])}));
       }
-      const org=path.match(/^\/api\/v1\/organizations\/([^/]+)(?:\/(invitations|members|seat-priority)(?:\/([^/]+))?)?$/);
+      const org=path.match(/^\/api\/v1\/organizations\/([^/]+)(?:\/(invitations|members|seat-priority|annual-review)(?:\/([^/]+))?)?$/);
       if(org) {
         const oid=id(org[1]);
         if(!org[2] && method==='GET') return json(res,200,await gateway.rpc('tw_c2_org_detail',token,{p_org:oid}));
+        if(org[2]==='annual-review' && !org[3] && (method==='GET'||method==='POST')) {
+          const data=method==='POST'?await body(req):null;
+          if(method==='POST'&&(!data||Object.keys(data).sort().join(',')!=='additionalDatabaseGb,managedStorageTb,revision,staffSeats,version'||
+             ![data.revision,data.version,data.staffSeats,data.additionalDatabaseGb,data.managedStorageTb].every(x=>typeof x==='number'&&Number.isSafeInteger(x)&&x>=0)||
+             Number(data.version)>2147483647||Number(data.revision)>2147483645||Number(data.staffSeats)>999999999||Number(data.additionalDatabaseGb)>100000||Number(data.managedStorageTb)>1000))
+            throw new ApiError(400,'INVALID_REQUEST');
+          return json(res,200,await gateway.rpc('tw_c2_php_review',token,{
+            p_org:oid,p_version:data?.version??null,p_revision:data?.revision??null,p_staff:data?.staffSeats??null,
+            p_db:data?.additionalDatabaseGb??null,p_tb:data?.managedStorageTb??null
+          }));
+        }
         if(org[2]==='seat-priority' && !org[3] && method==='POST') {
           const data=await body(req);
           if(!data||Object.keys(data).sort().join(',')!=='priority,revision'||
