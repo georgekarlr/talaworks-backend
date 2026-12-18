@@ -114,3 +114,49 @@ test('signed payment, server record and current provider response must all agree
  await flow.begin(actor,plan,signal);
  assert.equal(posts,1);
 });
+
+async function rejectForeign(flow:ReturnType<typeof annualPaymentFlow>,secret:string,type:string,data:unknown){
+ const bytes=Buffer.from(JSON.stringify({data:{id:'evt_other_app',type:'event',
+  attributes:{type,livemode:true,data}}}));
+ const timestamp=now/1000;
+ const mac=createHmac('sha256',secret).update(timestamp+'.').update(bytes).digest('hex');
+ await assert.rejects(flow.confirm(bytes,'t='+timestamp+',te=,li='+mac,signal),/ANNUAL_PAYMENT_UNCONFIRMED/);
+}
+
+test('other apps on the same merchant cannot unlock a TalaWorks organization',async()=>{
+ const webhookSecret=randomUUID();
+ let queries=0,network=0;
+ const flow=annualPaymentFlow({...cfg,webhookSecret},async()=>{
+  queries++;
+  return {rows:[]};
+ },async()=>{
+  network++;
+  throw Error('Unexpected provider call');
+ },()=>now);
+ // Even authenticated events for exactly the same amount must be scoped to this product.
+ const otherPayment={...payment,attributes:{...payment.attributes,payment_intent_id:'pi_external',source:{type:'qrph'}}};
+ await rejectForeign(flow,webhookSecret,'payment.paid',otherPayment);
+ await rejectForeign(flow,webhookSecret,'payment_intent.succeeded',{type:'payment_intent',id:'pi_external',
+  attributes:{status:'succeeded',amount,currency:'PHP',payments:[otherPayment]}});
+ const checkout=session([payment]).data;
+ for(const prefix of ['studyverse-','cpos-','']){
+  await rejectForeign(flow,webhookSecret,'checkout_session.payment.paid',{...checkout,
+   attributes:{...checkout.attributes,reference_number:prefix+invoiceId}});
+ }
+ await rejectForeign(flow,randomUUID(),'checkout_session.payment.paid',checkout);
+ assert.equal(queries,0);
+ assert.equal(network,0);
+});
+
+test('a matching reference and amount alone cannot authorize a different checkout',async()=>{
+ const webhookSecret=randomUUID();
+ let reads=0,writes=0,network=0;
+ const flow=annualPaymentFlow({...cfg,webhookSecret},async(sql)=>{
+  if(sql.includes('from tw_billing_private.annual_checkout_claims_v1'))reads++;
+  else writes++;
+  return {rows:[{value:{...target,ownerId:payerId}}]};
+ },async()=>{network++;throw Error('Unexpected provider call');},()=>now);
+ const other={...session([payment]).data,id:'cs_other_app'};
+ await rejectForeign(flow,webhookSecret,'checkout_session.payment.paid',other);
+ assert.deepEqual({reads,writes,network},{reads:1,writes:0,network:0});
+});
