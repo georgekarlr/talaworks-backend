@@ -14,10 +14,11 @@ const fingerprint=destinationFingerprint('talaworks_managed',config);
 const snapshot={...scope,fingerprint,quota:'600000000',allowance:'1000000000',revision:'455',observedAt:'2027-05-12T09:12:30+00:00'};
 const denied={message:'MANAGED_DESTINATION_NOT_CONFIRMED'};
 
-function fixture(problem='',record=true){
+function fixture(problem='',record:boolean|'activate'=true){
  const calls:string[]=[],dbCalls:boolean[]=[];
  const abort=new AbortController();
- const db=async(target:ManagedScope,before:ManagedSnapshot|null,save:boolean)=>{
+ const db=async(target:ManagedScope,before:ManagedSnapshot|null,save:boolean,activation:boolean)=>{
+  assert.equal(activation,record==='activate');
   assert.deepEqual(target,scope);
   dbCalls.push(save);
   if(!before){
@@ -29,7 +30,7 @@ function fixture(problem='',record=true){
   }
   assert.deepEqual(before,snapshot);
   if(problem==='expired')throw Error('changed');
-  return {enabled:problem==='enabled',recorded:save};
+  return {enabled:activation?problem!=='disabled':problem==='enabled',recorded:save};
  };
  const http:typeof fetch=async(url,init)=>{
   const method=String(url).split('/').pop()!;
@@ -96,4 +97,22 @@ test('operator command rejects malformed secrets without echoing input',()=>{
  assert.equal(r.status,1);
  assert.equal(r.stdout,'');
  assert.equal(r.stderr.trim(),'MANAGED_DESTINATION_NOT_CONFIRMED');
+});
+
+test('activation requires a second provider check and explicit confirmation from the database',async()=>{
+ const f=fixture('','activate');
+ assert.deepEqual(await f.run(),{status:'activated',enabled:true});
+ assert.deepEqual(f.dbCalls,[false,true]);
+ assert.deepEqual(f.calls,['b2_authorize_account','b2_list_buckets','b2_list_file_versions','b2_list_unfinished_large_files']);
+ for(const problem of ['unpaid','wrong-prefix','existing','unfinished','expired','disabled']){
+  const blocked=fixture(problem,'activate');
+  await assert.rejects(blocked.run(),denied);
+  if(!['expired','disabled'].includes(problem))assert.deepEqual(blocked.dbCalls,[false]);
+ }
+});
+test('unknown modes cannot reach the operator database',async()=>{
+ const f=fixture('','unexpected' as 'activate');
+ await assert.rejects(f.run(),denied);
+ assert.deepEqual(f.dbCalls,[]);
+ assert.deepEqual(f.calls,[]);
 });

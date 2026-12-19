@@ -5,7 +5,7 @@ import {checkManagedDestination} from '../src/storage/managed-preflight.ts';
 
 async function run(){
  const [orgId,groupId,destinationId,mode]=process.argv.slice(2);
- if(process.argv.length!==6||!['--check','--record'].includes(mode)||!process.env.PGSERVICE||process.stdin.isTTY)throw Error();
+ if(process.argv.length!==6||!['--check','--record','--activate'].includes(mode)||!process.env.PGSERVICE||process.stdin.isTTY)throw Error();
  const chunks:Buffer[]=[];
  let size=0;
  for await(const chunk of process.stdin){
@@ -18,7 +18,10 @@ async function run(){
   if(process.env[k])env[k]=process.env[k];
  }
  const signal=AbortSignal.timeout(60000);
- return checkManagedDestination({orgId,groupId,destinationId},config,mode==='--record',async(target,before,record)=>{
+ return checkManagedDestination({orgId,groupId,destinationId},config,mode==='--activate'?'activate':mode==='--record',async(target,before,record,activation)=>{
+  const query=activation
+   ? "SELECT tw_identity.activate_managed_group_v1(:'org'::uuid,:'grp'::uuid,:'dest'::uuid,NULLIF(:'before'::jsonb,'null'::jsonb));"
+   : "SELECT tw_identity.managed_preflight_v1(:'org'::uuid,:'grp'::uuid,:'dest'::uuid,NULLIF(:'before'::jsonb,'null'::jsonb),:'record'::boolean);";
   const response=spawnSync('psql',['-X','-qAt','-w','-v','ON_ERROR_STOP=1',
    '-v','org='+target.orgId,'-v','grp='+target.groupId,'-v','dest='+target.destinationId,
    '-v','before='+JSON.stringify(before),'-v','record='+String(record)],{
@@ -26,8 +29,7 @@ async function run(){
     input:`BEGIN;
 SET LOCAL lock_timeout='4s';
 SET LOCAL statement_timeout='8s';
-SELECT tw_identity.managed_preflight_v1(:'org'::uuid,:'grp'::uuid,:'dest'::uuid,
- NULLIF(:'before'::jsonb,'null'::jsonb),:'record'::boolean);
+${query}
 COMMIT;
 `});
   if(response.status!==0||response.error)throw Error();
