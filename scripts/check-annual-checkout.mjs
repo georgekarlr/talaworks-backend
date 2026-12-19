@@ -7,6 +7,7 @@ const capacity=readFileSync(new URL('../docs/sql/effective-database-capacity.sql
 const capacityCases=readFileSync(new URL('../tests/organization-capacity.sql',import.meta.url),'utf8');
 const storageCases=readFileSync(new URL('../tests/independent-storage.sql',import.meta.url),'utf8');
 const managed=readFileSync(new URL('../docs/sql/managed-file-capacity.sql',import.meta.url),'utf8');
+const preflight=readFileSync(new URL('../docs/sql/managed-preflight.sql',import.meta.url),'utf8');
 const managedCases=readFileSync(new URL('../tests/managed-file-capacity.sql',import.meta.url),'utf8');
 const cases=readFileSync(new URL('../tests/annual-checkout-cases.sql',import.meta.url),'utf8');
 const schema=`begin;
@@ -49,7 +50,7 @@ create function pg_temp.org_projection(uuid,uuid) returns jsonb language sql as 
  select jsonb_build_object('ownerPrincipalId',o.owner_id,'status',o.status) from pg_temp.organizations o
  join pg_temp.memberships m on m.org_id=o.id and m.principal_id=$2 and m.status='active' where o.id=$1
 $t$;
-create temp table storage_attempts_v2(submission_id uuid);
+create temp table storage_attempts_v2(submission_id uuid,destination_id uuid);
 create temp table annual_php_prices_v1(version integer primary key,base_minor bigint,seat_minor bigint,database_minor bigint,file_minor bigint);
 create temp table annual_reviews_v1(org_id uuid,owner_id uuid,revision integer,staff integer,extra_db integer,extra_tb integer,price_version integer);
 create function pg_temp.actor() returns uuid language sql stable as $$select current_setting('test.actor')::uuid$$;
@@ -65,7 +66,7 @@ BEGIN
   EXECUTE replace(replace(d,'tw_billing_private.','pg_temp.'),'tw_identity.','pg_temp.');
  END LOOP;
 END $deps$;`;
-const src=(sql.split('CREATE FUNCTION public.tw_c2_')[0]+'\n'+renewals+'\n'+storage+'\n'+capacity+'\n'+managed).replaceAll('tw_attachment_http_private.','pg_temp.').replaceAll('tw_billing_private.','pg_temp.').replaceAll('tw_identity.','pg_temp.').replaceAll('CREATE TABLE pg_temp.','CREATE TEMP TABLE pg_temp.').replaceAll("TG_TABLE_SCHEMA<>'tw_identity'","TG_TABLE_SCHEMA NOT LIKE 'pg_temp_%'").replaceAll('clock_timestamp()','pg_temp.simulated_time()').replaceAll('statement_timestamp()','pg_temp.simulated_time()').replace(/^REVOKE ALL[^;]+;/gm,'');
+const src=(sql.split('CREATE FUNCTION public.tw_c2_')[0]+'\n'+renewals+'\n'+storage+'\n'+capacity+'\n'+managed+'\n'+preflight).replaceAll('tw_attachment_http_private.','pg_temp.').replaceAll('tw_billing_private.','pg_temp.').replaceAll('tw_identity.','pg_temp.').replaceAll('CREATE TABLE pg_temp.','CREATE TEMP TABLE pg_temp.').replaceAll("TG_TABLE_SCHEMA<>'tw_identity'","TG_TABLE_SCHEMA NOT LIKE 'pg_temp_%'").replaceAll('clock_timestamp()','pg_temp.simulated_time()').replaceAll('statement_timestamp()','pg_temp.simulated_time()').replace(/^REVOKE ALL[^;]+;/gm,'');
 if(/tw_billing_private|tw_identity|tw_attachment_http_private|public[.]/.test(src+cases+renewalCases+storageCases+capacityCases+managedCases))throw Error('Unexpected test schema');
 const at=src.indexOf('CREATE OR REPLACE FUNCTION pg_temp.subscription_summary_v1');
 if(at<0)throw Error('Summary not found');

@@ -8,7 +8,7 @@ DO $managed$
 DECLARE org uuid:='aedf2001-22aa-4a22-9828-000000000001'; dest uuid:='aedf2001-22aa-4a22-9828-000000000002';
  other uuid:=gen_random_uuid(); who uuid:=gen_random_uuid(); staff uuid:=gen_random_uuid();
  group1 uuid:=gen_random_uuid(); group2 uuid:=gen_random_uuid(); extra uuid:=gen_random_uuid();
- inv uuid:=gen_random_uuid(); start_at timestamptz:='2027-01-01 00:00Z'; meter jsonb;
+ inv uuid:=gen_random_uuid(); start_at timestamptz:='2027-01-01 00:00Z'; meter jsonb; before_check jsonb;
 BEGIN
  PERFORM set_config('test.actor',who::text,true);
  PERFORM set_config('test.at',start_at::text,true);
@@ -57,14 +57,59 @@ BEGIN
   RAISE EXCEPTION 'Disabled allocation ignored';
  EXCEPTION WHEN check_violation THEN NULL;END;
  PERFORM pg_temp.stage_fixture(org,group2,gen_random_uuid(),400000000);
+ BEGIN
+  PERFORM pg_temp.managed_preflight_v1(org,group1,dest);
+  RAISE EXCEPTION 'Missing file enforcement';
+ EXCEPTION WHEN insufficient_privilege THEN NULL; END;
  UPDATE pg_temp.organization_database_quota_v1 SET policy_mode='files',enforcement_enabled=true WHERE org_id=org;
+ before_check:=pg_temp.managed_preflight_v1(org,group1,dest);
+ IF pg_temp.managed_preflight_v1(org,group1,dest,before_check,false) IS DISTINCT FROM '{"enabled":false,"recorded":false}'::jsonb
+  OR EXISTS(SELECT FROM pg_temp.attachment_destinations WHERE id=dest AND verified_at IS NOT NULL)
+ THEN RAISE EXCEPTION 'Dry run changed destination'; END IF;
+ BEGIN
+  PERFORM pg_temp.managed_preflight_v1(org,group2,dest);
+  RAISE EXCEPTION 'Wrong group';
+ EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+ BEGIN
+  UPDATE pg_temp.attachment_destinations SET quota_bytes=quota_bytes-1 WHERE id=dest;
+  PERFORM pg_temp.managed_preflight_v1(org,group1,dest,before_check,true);
+  RAISE EXCEPTION 'Changed quota';
+ EXCEPTION WHEN serialization_failure THEN NULL; END;
+ BEGIN
+  PERFORM set_config('test.at',(start_at+interval '91 seconds')::text,true);
+  PERFORM pg_temp.managed_preflight_v1(org,group1,dest,before_check,true);
+  RAISE EXCEPTION 'Stale evidence';
+ EXCEPTION WHEN serialization_failure THEN NULL; END;
+ BEGIN
+  INSERT INTO pg_temp.storage_attempts_v2(destination_id) VALUES(dest);
+  PERFORM pg_temp.managed_preflight_v1(org,group1,dest,before_check,true);
+  RAISE EXCEPTION 'Transfer history';
+ EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+ BEGIN
+  UPDATE pg_temp.data_intake_gate SET attachment_transfers_enabled=true;
+  PERFORM pg_temp.managed_preflight_v1(org,group1,dest,before_check,true);
+  RAISE EXCEPTION 'Live transfers';
+ EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+ BEGIN
+  PERFORM set_config('test.at','2028-01-01 00:00Z',true);
+  PERFORM pg_temp.managed_preflight_v1(org,group1,dest);
+  RAISE EXCEPTION 'Expired term';
+ EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+ meter:=pg_temp.managed_preflight_v1(org,group1,dest,before_check,true);
+ IF meter IS DISTINCT FROM '{"enabled":false,"recorded":true}'::jsonb
+  OR NOT EXISTS(SELECT FROM pg_temp.attachment_destinations WHERE id=dest AND NOT enabled AND verified_at=start_at)
+ THEN RAISE EXCEPTION 'Recording changed access'; END IF;
  INSERT INTO pg_temp.attachment_destinations(id,org_id,group_id,mode,quota_bytes)
  VALUES(extra,org,group2,'byos',50000),(gen_random_uuid(),other,extra,'talaworks_managed',90000);
  INSERT INTO pg_temp.attachment_reservations VALUES(org,dest,40,NULL),(org,dest,100,start_at),(org,extra,100,NULL);
  INSERT INTO pg_temp.approval_output_reservations VALUES(dest,20,NULL),(dest,80,start_at);
+ BEGIN
+  PERFORM pg_temp.managed_preflight_v1(org,group1,dest);
+  RAISE EXCEPTION 'Reservation history';
+ EXCEPTION WHEN insufficient_privilege THEN NULL; END;
  meter:=pg_temp.org_detail(org)->'managedFiles';
  IF meter IS NULL OR meter IS DISTINCT FROM jsonb_build_object('organizationId',org,'limitBytes',1000000000,
- 'chargedBytes','60','allocatedBytes','1000000000','verifiedGroups',0,'filePolicy',true,'assignedGroups',2,'activeGroups',2,'pausedGroups',0)
+ 'chargedBytes','60','allocatedBytes','1000000000','verifiedGroups',0,'checkedGroups',1,'filePolicy',true,'assignedGroups',2,'activeGroups',2,'pausedGroups',0)
  THEN RAISE EXCEPTION 'Owner totals';END IF;
  PERFORM set_config('test.actor',staff::text,true);
  IF pg_temp.org_detail(org)?'managedFiles' THEN RAISE EXCEPTION 'Staff received owner summary';END IF;
