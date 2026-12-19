@@ -8,6 +8,7 @@ const capacityCases=readFileSync(new URL('../tests/organization-capacity.sql',im
 const storageCases=readFileSync(new URL('../tests/independent-storage.sql',import.meta.url),'utf8');
 const managed=readFileSync(new URL('../docs/sql/managed-file-capacity.sql',import.meta.url),'utf8');
 const preflight=readFileSync(new URL('../docs/sql/managed-preflight.sql',import.meta.url),'utf8');
+const activation=readFileSync(new URL('../docs/sql/managed-activation.sql',import.meta.url),'utf8');
 const managedCases=readFileSync(new URL('../tests/managed-file-capacity.sql',import.meta.url),'utf8');
 const cases=readFileSync(new URL('../tests/annual-checkout-cases.sql',import.meta.url),'utf8');
 const schema=`begin;
@@ -40,10 +41,11 @@ create temp table byos_destination_bindings(destination_id uuid);
 create temp table attachment_reservations(org_id uuid,destination_id uuid,expected_bytes bigint,released_at timestamptz);
 create temp table approval_output_reservations(destination_id uuid,expected_bytes bigint,released_at timestamptz);
 alter table pg_temp.memberships add column can_create_groups boolean default false;
-alter table pg_temp.groups add column status text default 'active';
+alter table pg_temp.groups add column status text default 'active',add column name text default 'Example',add column owner_id uuid;
+create temp table group_grants(org_id uuid,group_id uuid,principal_id uuid,preset text,primary key(group_id,principal_id));
 alter table pg_temp.attachment_destinations add column group_id uuid,add column label text,add column enabled boolean default false,add column verified_at timestamptz;
 create temp table storage_attempt_budget_v2(singleton boolean primary key,max_held_attempts integer,max_held_bytes bigint);
-create temp table data_intake_gate(enabled boolean,processing_enabled boolean,attachment_planning_enabled boolean,attachment_transfers_enabled boolean);
+create temp table data_intake_gate(enabled boolean,processing_enabled boolean,attachment_planning_enabled boolean,attachment_transfers_enabled boolean,singleton boolean default true,byos_enabled boolean default false);
 create temp table storage_retained_capacity_v2(enabled boolean);
 create temp table registry(enabled boolean);
 create function pg_temp.org_projection(uuid,uuid) returns jsonb language sql as $t$
@@ -60,13 +62,14 @@ DECLARE d text;
 BEGIN
  FOR d IN SELECT pg_get_functiondef(p.oid) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
  WHERE (n.nspname='tw_billing_private' AND p.proname IN ('deny_invoice_history_change','bind_approved_checkout','roster_v1','access_v1'))
-    OR (n.nspname='tw_identity' AND p.proname IN ('require_paid_file_allocation_v3','destination_charged_bytes'))
+    OR (n.nspname='tw_identity' AND p.proname IN ('require_paid_file_allocation_v3','destination_charged_bytes','enable_paid_file_quota_v3',
+     'runtime_destination_registered','file_quota_completion_v3','guard_byos_destination'))
  ORDER BY CASE p.proname WHEN 'access_v1' THEN 1 ELSE 0 END
  LOOP
   EXECUTE replace(replace(d,'tw_billing_private.','pg_temp.'),'tw_identity.','pg_temp.');
  END LOOP;
 END $deps$;`;
-const src=(sql.split('CREATE FUNCTION public.tw_c2_')[0]+'\n'+renewals+'\n'+storage+'\n'+capacity+'\n'+managed+'\n'+preflight).replaceAll('tw_attachment_http_private.','pg_temp.').replaceAll('tw_billing_private.','pg_temp.').replaceAll('tw_identity.','pg_temp.').replaceAll('CREATE TABLE pg_temp.','CREATE TEMP TABLE pg_temp.').replaceAll("TG_TABLE_SCHEMA<>'tw_identity'","TG_TABLE_SCHEMA NOT LIKE 'pg_temp_%'").replaceAll('clock_timestamp()','pg_temp.simulated_time()').replaceAll('statement_timestamp()','pg_temp.simulated_time()').replace(/^REVOKE ALL[^;]+;/gm,'');
+const src=(sql.split('CREATE FUNCTION public.tw_c2_')[0]+'\n'+renewals+'\n'+storage+'\n'+capacity+'\n'+managed+'\n'+preflight+'\n'+activation).replaceAll('tw_attachment_http_private.','pg_temp.').replaceAll('tw_billing_private.','pg_temp.').replaceAll('tw_identity.','pg_temp.').replaceAll('CREATE TABLE pg_temp.','CREATE TEMP TABLE pg_temp.').replaceAll("TG_TABLE_SCHEMA<>'tw_identity'","TG_TABLE_SCHEMA NOT LIKE 'pg_temp_%'").replaceAll('clock_timestamp()','pg_temp.simulated_time()').replaceAll('statement_timestamp()','pg_temp.simulated_time()').replace(/^REVOKE ALL[^;]+;/gm,'');
 if(/tw_billing_private|tw_identity|tw_attachment_http_private|public[.]/.test(src+cases+renewalCases+storageCases+capacityCases+managedCases))throw Error('Unexpected test schema');
 const at=src.indexOf('CREATE OR REPLACE FUNCTION pg_temp.subscription_summary_v1');
 if(at<0)throw Error('Summary not found');
