@@ -1,5 +1,6 @@
 // The only connection is to a dedicated non-administrative Hyperdrive pool.
 import {Client} from 'pg';
+import {recoverAnnualNotifications} from '../billing/annual-notification-recovery.ts';
 import {monitorAnnualClaims} from '../billing/annual-monitor.ts';
 
 export async function runAnnualMonitor(env){
@@ -26,6 +27,11 @@ export async function runAnnualMonitor(env){
     state='batch_failed';
     const batch=await monitorAnnualClaims(journal,(sql,args)=>client.query(sql,args),reader);
     state=batch.state==='busy'?'busy':'connected';
+    if(batch.state==='complete'&&env.TALAWORKS_ANNUAL_RECOVERY_REVIEWED==='true'){
+      const recovered=await recoverAnnualNotifications(journal,(sql,args)=>client.query(sql,args),reader);
+      if(recovered.state==='complete')return {...batch,checked:batch.checked+recovered.checked,
+        unresolved:batch.unresolved+recovered.unresolved,more:batch.more||recovered.more};
+    }
     return batch;
   }catch{throw Error('ANNUAL_MONITOR_UNAVAILABLE');}
   finally{

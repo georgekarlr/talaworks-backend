@@ -59,6 +59,7 @@ export async function annualTestStore(monitor=false){
   await prepare(db);
   const sqlite=new DatabaseSync(':memory:');
   sqlite.exec(sql('paymongo-notifications.d1'));
+  sqlite.exec(sql('annual-notification-links.d1'));
   sqlite.exec(sql('annual-reconciliation.d1'));
   const inbox={
     prepare:statement=>({bind:(...values)=>({
@@ -129,13 +130,13 @@ export async function fixture(enabled=true,monitor=false){
     attempts=attempts.filter(p=>p.id!==payment.id).concat(payment);
     return payment;
   }
-  async function notify(payment,live=true,hosted=false){
+  async function notify(payment,live=true,hosted=false,options={}){
     const t=Math.floor(Date.now()/1000);
-    const data=hosted?{id:checkoutId,type:'checkout_session',attributes:{
-      reference_number:reference,livemode:live,payment_method_types:['qrph'],
+    const data=hosted?{id:options.checkoutId??checkoutId,type:'checkout_session',attributes:{
+      reference_number:options.reference??reference,livemode:live,payment_method_types:['qrph'],
       payments:attempts.map(p=>({...p,attributes:{...p.attributes,livemode:live}}))}}:
       {...payment,attributes:{...payment.attributes,livemode:live}};
-    const body=JSON.stringify({data:{id:(hosted?'evt_session_':'evt_')+(live?'':'test_')+payment.id,type:'event',
+    const body=JSON.stringify({data:{id:options.eventId??(hosted?'evt_session_':'evt_')+(live?'':'test_')+payment.id,type:'event',
       attributes:{type:hosted?'checkout_session.payment.paid':'payment.'+payment.attributes.status,
         created_at:payment.attributes.paid_at,livemode:live,data}}});
     const mac=createHmac('sha256',key).update(t+'.'+body).digest('hex');
@@ -146,7 +147,7 @@ export async function fixture(enabled=true,monitor=false){
       PAYMONGO_WEBHOOK_SECRET:key,PAYMONGO_NOTIFICATIONS:inbox});
     assert.equal(result.status,204);
   }
-  return {org,user,origin,base,billing,scheduled,attempt,notify,...monitor?{db,inbox,provider,sql,query,auth}:{},posts:()=>posts,amount:()=>amount,expire:()=>{state='expired';},
+  return {org,user,origin,base,billing,scheduled,attempt,notify,...monitor?{db,inbox,provider,sql,query,auth,notificationKey:key}:{},posts:()=>posts,amount:()=>amount,expire:()=>{state='expired';},
     access:()=>value('select (select to_jsonb(t) from tw_billing_private.annual_term_v1($1) t) as value',[org]),
     close:async()=>{await new Promise(resolve=>app.close(resolve));await close();}};
 }

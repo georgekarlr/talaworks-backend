@@ -1,5 +1,5 @@
 import {createHmac} from 'node:crypto';
-import {readCheckoutEvidence} from './payment-reconciliation.ts';
+import {readCheckoutEvidence,type ReadbackEvidence} from './payment-reconciliation.ts';
 import {paidEvent} from './annual-checkout-service.ts';
 import {annualMerchant,checkedTarget,type Target,type Review} from './annual-monitor.ts';
 
@@ -18,9 +18,15 @@ export async function reviewAnnualCheckout(env:Bindings,input:Target,http=fetch,
     env.PAYMONGO_SECRET_KEY,http,AbortSignal.timeout(15000),clock,'qrph');
   if(typeof proof==='string')return {status:proof};
   const event=await paidEvent(env.PAYMONGO_NOTIFICATIONS,proof.paymentId);
-  const envelope=JSON.stringify({type:'talaworks.annual.paid.v1',merchant:annualMerchant,
+  return signAnnualProof(proof,event,signingKey,clock);
+}
+
+type ArchiveConflict=Omit<ReadbackEvidence,'source'>&{source:'archive-review'};
+export function signAnnualProof(proof:ReadbackEvidence|ArchiveConflict,event:string,signingKey:string,clock:()=>number){
+  const type=proof.source==='archive-review'?'talaworks.annual.archived-payment.v1':'talaworks.annual.paid.v1';
+  const envelope=JSON.stringify({type,merchant:annualMerchant,
     invoice:proof.invoiceId,checkout:proof.checkoutId,payment:proof.paymentId,event,
     amount:proof.paidMinor,currency:proof.currency,paid:Date.parse(proof.paidAt)/1000,issued:Math.floor(clock()/1000)});
   const mac=createHmac('sha256',Buffer.from(signingKey,'hex')).update(envelope).digest('hex');
-  return {status:'verified',envelope,mac};
+  return {status:'verified' as const,envelope,mac};
 }

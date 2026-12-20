@@ -6,9 +6,11 @@ import {DatabaseSync} from 'node:sqlite';
 import {paymongoPath,receivePaymongo} from '../src/workers/paymongo-webhook.mjs';
 
 const origin='https://talaworks-api.ceintelly.com';
-function fixture(){
+function fixture(legacy=false){
   const db=new DatabaseSync(':memory:');
   db.exec(readFileSync(new URL('../docs/sql/paymongo-notifications.d1.sql',import.meta.url),'utf8'));
+  if(legacy)db.exec("INSERT INTO paymongo_notifications(live,event_id,payment_id,kind,created_at) VALUES(1,'evt_1','pay_1','payment.paid',1700000000)");
+  db.exec(readFileSync(new URL('../docs/sql/annual-notification-links.d1.sql',import.meta.url),'utf8'));
   const secret:string=randomUUID();
   const store={
     prepare:(sql:string)=>({bind:(...args:(string|number)[])=>()=>({success:true,results:db.prepare(sql).all(...args)})}),
@@ -127,4 +129,42 @@ test('signed checkouts outside TalaWorks are acknowledged without storage, inclu
     for(let i=0;i<2;i++)assert.equal(await post(body,signature(body,true)),204);
   }
   assert.equal(rows().length,0);
+});
+
+test('only live hosted deliveries carry a recoverable exact order link and retries cannot rewrite it',async()=>{
+ const {event,post,signature,rows}=fixture();
+ const invoice=randomUUID();
+ async function send(live:boolean,checkout:string,amount:number,id:string){
+  const {data}=event(live,'paid',id);
+  const paid=data.attributes.data;
+  const raw=JSON.stringify({data:{...data,attributes:{...data.attributes,type:'checkout_session.payment.paid',
+   data:{type:'checkout_session',id:checkout,attributes:{livemode:live,reference_number:'tw-'+invoice,
+    payment_method_types:['qrph'],payments:[{...paid,attributes:{...paid.attributes,amount,livemode:live,
+     source:{type:'qrph'},paid_at:1700000000,disputed:false,refunds:[]}}]}}}}});
+  return post(raw,signature(raw,live));
+ }
+ assert.equal(await send(false,'cs_other',10000,'evt_1'),204);
+ assert.equal(await send(true,'cs_paid',10000,'evt_1'),204);
+ assert.equal(await send(true,'cs_paid',10000,'evt_1'),204);
+ assert.equal(await send(true,'cs_other',10000,'evt_1'),409);
+ assert.equal(await send(true,'cs_paid',10100,'evt_1'),409);
+ const live=rows().filter(row=>row.live===1);
+ assert.equal(live.length,1);
+ assert.equal(live[0].annual_invoice,invoice);
+ assert.equal(live[0].annual_checkout,'cs_paid');
+ assert.match(String(live[0].annual_match),/^[a-f0-9]{64}$/);
+ assert.equal(rows().find(row=>row.live===0)?.annual_invoice,null);
+ assert.doesNotMatch(JSON.stringify(rows()),/private@example|billing|amount|source/);
+});
+
+test('matching pre-upgrade delivery retries are acknowledged without reconstructing an old link',async()=>{
+ const {event,post,signature,rows}=fixture(true);
+ const {data}=event(true);
+ const raw=JSON.stringify({data:{...data,attributes:{...data.attributes,type:'checkout_session.payment.paid',
+  data:{type:'checkout_session',id:'cs_legacy',attributes:{reference_number:'tw-'+randomUUID(),payments:[data.attributes.data]}}}}});
+ assert.equal(await post(raw,signature(raw,true)),204);
+ assert.equal(rows().length,1);
+ assert.equal(rows()[0].annual_invoice,null);
+ const changed=raw.replace('pay_1','pay_changed');
+ assert.equal(await post(changed,signature(changed,true)),409);
 });

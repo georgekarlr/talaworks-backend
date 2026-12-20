@@ -5,6 +5,7 @@ import {fixture} from './annual-checkout-fixture.mjs';
 import {annualOwnerEdge} from '../src/workers/annual-owner-edge.ts';
 import {monitorAnnualClaims} from '../src/billing/annual-monitor.ts';
 import {reviewExpiredAnnualCheckout} from '../src/billing/annual-expiry-review.ts';
+import {recoverAnnualNotifications,reviewAnnualNotification} from '../src/billing/annual-notification-recovery.ts';
 import {reviewAnnualCheckout} from '../src/billing/annual-evidence.ts';
 import {ownerOperation} from '../src/workers/annual-owner-db.mjs';
 
@@ -70,8 +71,19 @@ const ok=async(body)=>{
      });
    }finally{await connection.end();}
  };
+ const recover=async(change=proof=>proof,read=http)=>{
+   const connection=client();
+   await connection.connect();
+   try{
+    return await recoverAnnualNotifications(inbox,connection.query,{
+     async reviewAnnualNotification(target){
+      return change(await reviewAnnualNotification({...env,PAYMONGO_WEBHOOK_SECRET:f.notificationKey},target,read));
+     }
+    });
+   }finally{await connection.end();}
+ };
  const process=()=>db.exec('select tw_annual_monitoring.process_v1()');
  const reviewExpiry=(target,review,clock=Date.now,read=http)=>reviewExpiredAnnualCheckout(env,target,review,read,clock);
  const edge=request=>annualOwnerEdge(request,env,http);
- return {...f,headers,sign,step,privateEnv,call,ok,enable,monitor,process,edge,reviewExpiry,reviewPayment};
+ return {...f,headers,sign,step,privateEnv,call,ok,enable,monitor,recover,process,edge,reviewExpiry,reviewPayment};
 }

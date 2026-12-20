@@ -35,6 +35,12 @@ function readTarget(value:unknown,invoiceId:string,merchantReference:string):App
 // session. The session can remain active even after payment; status alone
 // is not payment evidence. Missing or ambiguous payment arrays fail closed.
 function project(raw:unknown,expected:ApprovedCheckout,now:number,method?:'qrph'):ReadbackEvidence|'waiting'|'retry'|'resume'|'expired'{
+ const result=inspectCheckout(raw,expected,now,method);
+ if(typeof result!=='string'&&result.source==='expired-conflict')return fail();
+ return result;
+}
+
+function inspectCheckout(raw:unknown,expected:ApprovedCheckout,now:number,method?:'qrph'){
  const data=obj(obj(raw).data),a=obj(data.attributes);
  if(method==='qrph'&&!isQrPhOnly(a.payment_method_types))return fail();
  if(data.type!=='checkout_session'||data.id!==expected.checkoutId||a.livemode!==true||
@@ -44,7 +50,8 @@ function project(raw:unknown,expected:ApprovedCheckout,now:number,method?:'qrph'
  const line=obj(a.line_items[0]);
  if(line.amount!==expected.payableMinor||line.currency!=='PHP'||line.quantity!==1)return fail();
  const seen=new Set<string>();
- let evidence:ReadbackEvidence|null=null,uncertain=false;
+ const payments:ReadbackEvidence[]=[];
+ let uncertain=false;
  for(const entry of a.payments){
   const p=obj(entry),attrs=obj(p.attributes);
   if(p.type!=='payment'||typeof p.id!=='string'||!paymentId.test(p.id)||seen.has(p.id)||
@@ -53,18 +60,20 @@ function project(raw:unknown,expected:ApprovedCheckout,now:number,method?:'qrph'
   if(attrs.status==='failed')continue;
   if(attrs.status!=='paid'){uncertain=true;continue;}
   if(method==='qrph'&&!isQrPhSource(attrs.source))return fail();
-  if(evidence||attrs.amount!==expected.payableMinor||attrs.currency!=='PHP'||
+  if(payments.length||attrs.amount!==expected.payableMinor||attrs.currency!=='PHP'||
   (attrs.refunded!==undefined&&attrs.refunded!==false)||attrs.disputed!==false||!Array.isArray(attrs.refunds)||attrs.refunds.length!==0||
   !positive(attrs.paid_at)||!positive(now))return fail();
   const paidMs=attrs.paid_at*1000;
   if(!Number.isSafeInteger(paidMs)||paidMs<expected.createdAt||paidMs>now)return fail();
-  evidence=Object.freeze({invoiceId:expected.invoiceId,merchantReference:expected.merchantReference,
+  payments.push(Object.freeze({invoiceId:expected.invoiceId,merchantReference:expected.merchantReference,
   checkoutId:expected.checkoutId,paymentId:p.id,paidMinor:expected.payableMinor,currency:'PHP',
-  paidAt:new Date(paidMs).toISOString(),source:'provider-readback'});
+  paidAt:new Date(paidMs).toISOString(),source:'provider-readback'}));
  }
  // Do not infer settlement from intent status, redirect or an uncertain
  // concurrent attempt. A paid record on an expired session is inconsistent.
- if(evidence&&(uncertain||a.status!=='active'))return fail();
+ const [evidence]=payments;
+ if(evidence&&uncertain)return fail();
+ if(evidence&&a.status==='expired')return {...evidence,source:'expired-conflict' as const};
  if(evidence)return evidence;
  if(uncertain)return 'waiting';
  if(a.status==='expired')return 'expired';
@@ -107,6 +116,14 @@ async function retrieve(expected:ApprovedCheckout,key:string,http:typeof fetch,s
 export async function readCheckoutEvidence(expected:ApprovedCheckout,key:string,http:typeof fetch,signal:AbortSignal,clock=Date.now,method?:'qrph'){
  const raw=await retrieve(expected,key,http,signal);
  return project(raw,expected,clock(),method);
+}
+
+// Never return a settlement credential for a retired order. Even conflicting
+// paid details on an expired session can be matched for a review hold only.
+export async function readArchivedConflict(expected:ApprovedCheckout,key:string,http:typeof fetch,signal:AbortSignal,clock=Date.now){
+ const result=inspectCheckout(await retrieve(expected,key,http,signal),expected,clock(),'qrph');
+ if(typeof result==='string')return fail();
+ return {...result,source:'archive-review' as const};
 }
 
 // A separate, fresh authenticated lookup for a reviewed release. A failed
