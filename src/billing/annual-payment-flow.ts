@@ -1,5 +1,6 @@
 // Server-only composition. No registration on the public Worker or direct browser calls.
 // Each query must be parameterized, committed and return one row before resolving.
+import {isQrPhOnly} from './qrph.ts';
 import {randomUUID} from 'node:crypto';
 import {checkedCheckoutConfig,createCheckoutCreation} from './checkout-creation.ts';
 import {createPaymentReconciliation} from './payment-reconciliation.ts';
@@ -17,9 +18,15 @@ const lookupSql=`select jsonb_build_object('merchantReference',merchant,'invoice
  where invoice_id=$1 and merchant=$2 and checkout_id=$3 and bound`;
 const fail=():never=>{throw Error('ANNUAL_PAYMENT_UNCONFIRMED');};
 
+function annualConfig(input:Parameters<typeof checkedCheckoutConfig>[0]){
+ const config=checkedCheckoutConfig(input);
+ if(!isQrPhOnly(config.paymentMethods))return fail();
+ return config;
+}
+
 function prepare(input:Config,clock:()=>number){
  try{
-  const config=checkedCheckoutConfig(input);
+  const config=annualConfig(input);
   const {merchantReference,secretKey}=config;
   const {webhookSecret}=input;
   // The merchant reference is written to the database. It must never be a key.
@@ -42,7 +49,7 @@ function committed(query:Query){
 // With an authenticated notification inbox the private worker needs only the
 // API credential. Webhook signing material stays with the receiver.
 export function annualCheckoutStart(input:Parameters<typeof checkedCheckoutConfig>[0],query:Query,http:typeof fetch){
- const config=checkedCheckoutConfig(input);
+ const config=annualConfig(input);
  const merchant=config.merchantReference;
  if(/^(?:sk|pk)_(?:test|live)_/.test(merchant)||typeof query!=='function'||typeof http!=='function')return fail();
  const one=committed(query);

@@ -12,11 +12,13 @@ try{
    invoice:randomUUID(),issued:Math.floor(Date.now()/1000)};
  assert.equal(call(start,{TALAWORKS_ANNUAL_CHECKOUT_REVIEWED:'false'}),undefined);
  assert.equal(call(start,{TALAWORKS_ANNUAL_BILLING:undefined}),undefined);
- assert.equal(call(undefined,{PAYMONGO_METHODS:''}),undefined);
+ for(const value of ['',undefined,'card','gcash','qrph,card','qrph,qrph','QRPH'])
+   assert.equal(call(undefined,{PAYMONGO_METHODS:value}),undefined);
  assert.equal((await call(start,{}, {origin:'https://example.org'})).status,403);
  assert.equal((await call(start,{}, {authorization:''})).status,401);
  assert.equal((await call({...start,owner:f.user})).status,400);
- assert.equal((await call({...start,amount:1})).status,409);
+ assert.equal((await call({...start,amount:99})).status,400);
+ assert.equal((await call({...start,amount:start.amount+1})).status,409);
  assert.equal((await call(start)).status,503); // installation grants no privileges
  await f.enable();
  await assert.rejects(step(sign(fields),{...privateEnv,TALAWORKS_ANNUAL_CHECKOUT_REVIEWED:'false'}));

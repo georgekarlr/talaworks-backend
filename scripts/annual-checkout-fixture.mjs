@@ -94,19 +94,20 @@ export async function fixture(enabled=true,monitor=false){
       attempts=[];
       state='active';
       const attrs=JSON.parse(init.body).data.attributes;
+      assert.deepEqual(attrs.payment_method_types,['qrph']);
       assert.equal(attrs.success_url,'https://talaworks.ceintelly.com/app/settings?tab=billing');
       reference=attrs.reference_number;
       amount=attrs.line_items[0].amount;
     }else assert.equal(url,'https://api.paymongo.com/v1/checkout_sessions/'+checkoutId);
     return Response.json({data:{id:checkoutId,type:'checkout_session',attributes:{
       reference_number:reference,status:state,checkout_url:'https://checkout.paymongo.com/fixture',
-      livemode:true,line_items:[{amount,quantity:1,currency:'PHP'}],payments:attempts}}});
+      livemode:true,payment_method_types:['qrph'],line_items:[{amount,quantity:1,currency:'PHP'}],payments:attempts}}});
   };
   const billing=createAnnualCheckoutService({merchantReference:merchant,secretKey:'sk_live_'+'offline_fixture',
-    paymentMethods:['card']},query,inbox,provider);
+    paymentMethods:['qrph']},query,inbox,provider);
   const runtime={
     TALAWORKS_ANNUAL_STORE:annualStore(merchant,query),PAYMONGO_NOTIFICATIONS:inbox,
-    PAYMONGO_MERCHANT_REFERENCE:merchant,PAYMONGO_METHODS:'card',PAYMONGO_SECRET_KEY:'sk_live_'+'offline_fixture',
+    PAYMONGO_MERCHANT_REFERENCE:merchant,PAYMONGO_METHODS:'qrph',PAYMONGO_SECRET_KEY:'sk_live_'+'offline_fixture',
     TALAWORKS_RECONCILIATION_REVIEWED:'true',TALAWORKS_ANNUAL_CHECKOUT_REVIEWED:enabled?'true':'false'
   };
   const scheduled=()=>scheduledReconciliation({...runtime,TALAWORKS_ANNUAL_CHECKOUT_REVIEWED:'false'},provider);
@@ -117,16 +118,18 @@ export async function fixture(enabled=true,monitor=false){
   app.listen(0,'127.0.0.1');await once(app,'listening');
   const base='http://127.0.0.1:'+app.address().port+'/api/v1/organizations/'+org;
   function attempt(status,patch={}){
-    const attrs={amount,currency:'PHP',status,livemode:true,paid_at:Math.floor(Date.now()/1000),disputed:false,refunds:[],...patch};
+    const attrs={source:{type:'qrph'},amount,currency:'PHP',status,livemode:true,paid_at:Math.floor(Date.now()/1000),disputed:false,refunds:[],...patch};
     const payment={id:'pay_'+posts+'_'+status,type:'payment',attributes:attrs};
     attempts=attempts.filter(p=>p.id!==payment.id).concat(payment);
     return payment;
   }
   async function notify(payment,live=true,hosted=false){
     const t=Math.floor(Date.now()/1000);
-    const data=hosted?{id:checkoutId,type:'checkout_session',attributes:{reference_number:reference,payments:attempts}}:
+    const data=hosted?{id:checkoutId,type:'checkout_session',attributes:{
+      reference_number:reference,livemode:live,payment_method_types:['qrph'],
+      payments:attempts.map(p=>({...p,attributes:{...p.attributes,livemode:live}}))}}:
       {...payment,attributes:{...payment.attributes,livemode:live}};
-    const body=JSON.stringify({data:{id:(hosted?'evt_session_':'evt_')+payment.id,type:'event',
+    const body=JSON.stringify({data:{id:(hosted?'evt_session_':'evt_')+(live?'':'test_')+payment.id,type:'event',
       attributes:{type:hosted?'checkout_session.payment.paid':'payment.'+payment.attributes.status,
         created_at:payment.attributes.paid_at,livemode:live,data}}});
     const mac=createHmac('sha256',key).update(t+'.'+body).digest('hex');

@@ -52,6 +52,11 @@ await scenario('GET',async(f,command)=>{
  await stillPending(f);
  await f.notify(paid,true,true);
  await f.notify(paid,true,true);
+ // A signed event alone cannot override the independent QR Ph source check.
+ f.attempt('paid',{source:{type:'card'},paid_at:paid.attributes.paid_at});
+ assert.equal((await f.monitor()).unresolved,1);
+ await stillPending(f);
+ f.attempt('paid',{paid_at:paid.attributes.paid_at});
  for(let i=0;i<2;i++)assert.equal((await f.monitor()).unresolved,0);
  await f.process();
  const settled=await f.ok();

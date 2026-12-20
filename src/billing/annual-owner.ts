@@ -1,4 +1,5 @@
 import {createHmac} from 'node:crypto';
+import {annualMethods} from './qrph.ts';
 import {checkedCheckoutConfig} from './checkout-creation.ts';
 import {annualCheckoutStart,stepSql} from './annual-payment-flow.ts';
 import {annualMerchant,checkedTarget,type Target} from './annual-monitor.ts';
@@ -25,7 +26,7 @@ export function ownerService(env:Env,http=fetch):OwnerCheckout{
  if(!store||typeof store.ownerStep!=='function'||typeof store.submitEvidence!=='function'||
     !env.PAYMONGO_NOTIFICATIONS||!/^[0-9a-f]{64}$/.test(key))return denied();
  const config=checkedCheckoutConfig({merchantReference:annualMerchant,secretKey:env.PAYMONGO_SECRET_KEY,
-   paymentMethods:env.PAYMONGO_METHODS.split(',') as Parameters<typeof checkedCheckoutConfig>[0]['paymentMethods']});
+   paymentMethods:annualMethods(env.PAYMONGO_METHODS)});
  return {async execute(owner,command,signal){
    const {organizationId,principalId}=owner;
    const send=async(fields:Record<string,unknown>)=>{

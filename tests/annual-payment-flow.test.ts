@@ -11,18 +11,18 @@ const claim='44444444-4444-4444-8444-444444444444';
 const now=1800000000000, seconds=now/1000, amount=186180;
 const merchant='fixture', hook='synthetic-hook-for-offline-tests';
 const settings=()=>({merchantReference:merchant,secretKey:'sk_live_'+'synthetic_fixture',
- webhookSecret:hook,paymentMethods:['card'] as ('card'|'gcash')[]});
+ webhookSecret:hook,paymentMethods:['qrph'] as ('qrph'|'card'|'gcash')[]});
 const failure={message:'ANNUAL_PAYMENT_UNCONFIRMED'};
 const expected={invoiceId:invoice,ownerId:owner,merchantReference:merchant,checkoutId:'cs_one',
  currency:'PHP',payableMinor:amount,createdAt:now-5000};
 const item={amount,currency:'PHP',quantity:1};
 function payment(status='paid',id='pay_one',changes={}){
- return {id,type:'payment',attributes:{status,amount,currency:'PHP',livemode:true,
+ return {id,type:'payment',attributes:{source:{type:'qrph'},status,amount,currency:'PHP',livemode:true,
   paid_at:seconds-1,disputed:false,refunds:[],...changes}};
 }
 function session(changes={}){
  return {id:'cs_one',type:'checkout_session',attributes:{
-  reference_number:'tw-'+invoice,status:'active',livemode:true,payments:[payment()],
+  reference_number:'tw-'+invoice,status:'active',livemode:true,payment_method_types:['qrph'],payments:[payment()],
   line_items:[item],checkout_url:'https://checkout.paymongo.com/fixture',...changes}};
 }
 function notice(changes={},time=seconds){
@@ -62,7 +62,7 @@ test('invalid or reused configuration fails before I/O without leaking input',()
  for(const patch of [
   {webhookSecret:settings().secretKey},{webhookSecret:'too-short'},{webhookSecret:'sk_test_synthetic_key'},
   {merchantReference:hook},{merchantReference:settings().secretKey},{secretKey:'invalid'},
-  {paymentMethods:[]},{paymentMethods:['card','card']},{paymentMethods:Array(1)}
+  {paymentMethods:[]},{paymentMethods:['card']},{paymentMethods:['qrph','gcash']},{paymentMethods:['qrph','qrph']},{paymentMethods:Array(1)}
  ]){
   assert.throws(()=>annualPaymentFlow({...settings(),...patch} as ReturnType<typeof settings>,unexpected,unexpected),failure);
  }
@@ -84,7 +84,7 @@ test('checkout uses the original validated settings and binds only after observa
   return result(action==='observe'?cs:id);
  },async(_url,init)=>{
   trace.push(String(init?.method));
-  if(init?.method==='POST')assert.deepEqual(JSON.parse(String(init.body)).data.attributes.payment_method_types,['card']);
+  if(init?.method==='POST')assert.deepEqual(JSON.parse(String(init.body)).data.attributes.payment_method_types,['qrph']);
   return Response.json({data:session({payments:[],reference_number:'tw-'+id})});
  });
  config.paymentMethods[0]='gcash';config.merchantReference='changed';config.secretKey='changed';
@@ -126,7 +126,9 @@ test('claim mismatches fail before a provider request',async()=>{
 });
 
 test('inconsistent readback or cancellation cannot settle',async()=>{
- for(const readback of [{payments:[]},{payments:[payment('paid','pay_other')]},
+ for(const readback of [{payment_method_types:undefined},{payment_method_types:['qrph','card']},
+  {payments:[payment('paid','pay_one',{source:{type:'card'}})]},{payments:[payment('paid','pay_one',{source:undefined})]},
+  {payments:[]},{payments:[payment('paid','pay_other')]},
   {payments:[payment('paid','pay_one',{paid_at:seconds-2})]},
   {payments:[payment('paid','pay_one',{refunded:1})]},
   {payments:[payment('paid','pay_one',{refunds:[{}]})]},
@@ -158,6 +160,22 @@ test('a lost provider response never retries the creation request',async()=>{
  await assert.rejects(flow.begin({organizationId:org,principalId:owner},{version:1,revision:2},
   new AbortController().signal),failure);
  assert.deepEqual(trace,['claim','POST']);
+});
+
+test('a missing or changed QR Ph method blocks reopening the saved checkout',async()=>{
+ for(const payment_method_types of [undefined,[],['card'],['qrph','gcash']]){
+  const trace:string[]=[];
+  const flow=annualPaymentFlow(settings(),async(_sql,args)=>{
+   trace.push(String(args[0]));
+   return result({...expected,claimId:claim});
+  },async(_url,init)=>{
+   trace.push(String(init?.method));
+   return Response.json({data:session({payments:[],payment_method_types})});
+  });
+  await assert.rejects(flow.begin({organizationId:org,principalId:owner},{version:1,revision:2},
+   new AbortController().signal,invoice),failure);
+  assert.deepEqual(trace,['resume','GET']);
+ }
 });
 
 test('resuming an existing claim cannot issue another creation request',async()=>{

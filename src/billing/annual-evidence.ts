@@ -15,7 +15,7 @@ export async function reviewAnnualCheckout(env:Bindings,input:Target,http=fetch,
   const signingKey=env.TALAWORKS_ANNUAL_PROOF_KEY;
   if(typeof signingKey!=='string'||!/^[a-f0-9]{64}$/.test(signingKey))throw Error('ANNUAL_PROOF_UNAVAILABLE');
   const proof=await readCheckoutEvidence({...target,merchantReference:annualMerchant,currency:'PHP'},
-    env.PAYMONGO_SECRET_KEY,http,AbortSignal.timeout(15000),clock);
+    env.PAYMONGO_SECRET_KEY,http,AbortSignal.timeout(15000),clock,'qrph');
   if(typeof proof==='string')return {status:proof};
   const event=await paidEvent(env.PAYMONGO_NOTIFICATIONS,proof.paymentId);
   const envelope=JSON.stringify({type:'talaworks.annual.paid.v1',merchant:annualMerchant,

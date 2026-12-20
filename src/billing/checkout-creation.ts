@@ -1,6 +1,7 @@
 // Inactive server-only checkout creation candidate.
 // No route, merchant configuration, database grants or provider call on import.
 // A durable administrator-owned claim must commit before the one POST.
+import {isQrPhOnly} from './qrph.ts';
 import {machineJsonRequest} from '../storage/machine-json-response.ts';
 
 const fail=():never=>{throw Error('CHECKOUT_CREATION_UNCONFIRMED');};
@@ -39,8 +40,9 @@ function readIdentity(value:unknown):string{
  if(data.type!=='checkout_session'||typeof data.id!=='string'||!checkoutId.test(data.id)||a.livemode!==true)return fail();
  return data.id;
 }
-function readCheckout(value:unknown,claim:Claim,expectedId:string):Created{
+function readCheckout(value:unknown,claim:Claim,expectedId:string,qrPhOnly:boolean):Created{
  const data=obj(obj(value).data),a=obj(data.attributes);
+ if(qrPhOnly&&!isQrPhOnly(a.payment_method_types))return fail();
  if(readIdentity(value)!==expectedId||data.id!==expectedId||
  a.status!=='active'||a.reference_number!=='tw-'+claim.invoiceId||
  !Array.isArray(a.line_items)||a.line_items.length!==1)return fail();
@@ -91,7 +93,7 @@ function createPaymongoCheckoutAdapter(config:Config,http:typeof fetch){
   if(signal.aborted||claim.merchantReference!==merchantRef||!checkoutId.test(id))return fail();
   const result=await machineJsonRequest(http,retrieveEndpoint+encodeURIComponent(id),{method:'GET',headers:{authorization,'accept':'application/json'}},131072,AbortSignal.any([signal,AbortSignal.timeout(15000)]));
   if(signal.aborted)return fail();
-  return readCheckout(result,claim,id);
+  return readCheckout(result,claim,id,isQrPhOnly(selected));
  };
  return Object.freeze({create,retrieve});
 }

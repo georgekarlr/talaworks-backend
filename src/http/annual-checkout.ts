@@ -1,3 +1,4 @@
+import {qrPhMinimumCentavos} from '../billing/qrph.ts';
 import {ApiError} from './gateway.ts';
 import type {OnlineGateway} from './gateway.ts';
 import type {OwnerCheckout} from '../billing/annual-checkout-service.ts';
@@ -7,7 +8,7 @@ export async function checkoutCommand(service:OwnerCheckout,gateway:OnlineGatewa
   organizationId:string,body:Record<string,unknown>,signal:AbortSignal){
   const {action,amount,version,revision,started,lastInvoice}=body;
   const keys=Object.keys(body).sort().join(',');
-  if(!valid(amount))throw new ApiError(400,'INVALID_REQUEST');
+  if(!valid(amount)||(action==='start'&&amount<qrPhMinimumCentavos))throw new ApiError(400,'INVALID_REQUEST');
   const command=action==='start'&&keys==='action,amount,lastInvoice,revision,version'&&
     (lastInvoice===null||typeof lastInvoice==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(lastInvoice))&&valid(version)&&valid(revision)&&
     version<=2147483647&&revision<=2147483646?{action,amount,revision,version,lastInvoice} as const:

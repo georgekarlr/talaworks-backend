@@ -1,6 +1,7 @@
 // Server-only authenticated checkout readback.
 // No public route, database transport, live request on import or synthetic
 // webhook event ID. Ports must be trusted and transactionally committed.
+import {isQrPhOnly,isQrPhSource} from './qrph.ts';
 import {machineJsonRequest} from '../storage/machine-json-response.ts';
 import type {ApprovedCheckout} from './paymongo-paid-event.ts';
 
@@ -10,7 +11,7 @@ const checkoutId=/^cs_[A-Za-z0-9_-]{1,150}$/;
 const paymentId=/^pay_[A-Za-z0-9_-]{1,150}$/;
 const merchant=/^[A-Za-z0-9._:-]{1,160}$/;
 const endpoint='https://api.paymongo.com/v1/checkout_sessions/';
-type Config=Readonly<{merchantReference:string;secretKey:string}>;
+type Config=Readonly<{merchantReference:string;secretKey:string;paymentMethods?:readonly string[]}>;
 export type ReadbackEvidence=Readonly<{
  invoiceId:string;merchantReference:string;checkoutId:string;paymentId:string;
  paidMinor:number;currency:'PHP';paidAt:string;source:'provider-readback';
@@ -33,8 +34,9 @@ function readTarget(value:unknown,invoiceId:string,merchantReference:string):App
 // Only called on a successful authenticated server GET of the exact stored
 // session. The session can remain active even after payment; status alone
 // is not payment evidence. Missing or ambiguous payment arrays fail closed.
-function project(raw:unknown,expected:ApprovedCheckout,now:number):ReadbackEvidence|'waiting'|'retry'|'resume'|'expired'{
+function project(raw:unknown,expected:ApprovedCheckout,now:number,method?:'qrph'):ReadbackEvidence|'waiting'|'retry'|'resume'|'expired'{
  const data=obj(obj(raw).data),a=obj(data.attributes);
+ if(method==='qrph'&&!isQrPhOnly(a.payment_method_types))return fail();
  if(data.type!=='checkout_session'||data.id!==expected.checkoutId||a.livemode!==true||
  a.reference_number!=='tw-'+expected.invoiceId||(a.status!=='active'&&a.status!=='expired')||
  !Array.isArray(a.line_items)||a.line_items.length!==1||!Array.isArray(a.payments)||a.payments.length>100||
@@ -50,6 +52,7 @@ function project(raw:unknown,expected:ApprovedCheckout,now:number):ReadbackEvide
   seen.add(p.id);
   if(attrs.status==='failed')continue;
   if(attrs.status!=='paid'){uncertain=true;continue;}
+  if(method==='qrph'&&!isQrPhSource(attrs.source))return fail();
   if(evidence||attrs.amount!==expected.payableMinor||attrs.currency!=='PHP'||
   (attrs.refunded!==undefined&&attrs.refunded!==false)||attrs.disputed!==false||!Array.isArray(attrs.refunds)||attrs.refunds.length!==0||
   !positive(attrs.paid_at)||!positive(now))return fail();
@@ -73,13 +76,14 @@ export function createPaymentReconciliation(config:Config,ports:Ports,http:typeo
  typeof config.secretKey!=='string'||!/^sk_live_[A-Za-z0-9_-]{8,256}$/.test(config.secretKey)||
  !ports||typeof ports.target!=='function'||typeof ports.settle!=='function'||typeof http!=='function'||typeof clock!=='function')return fail();
  const merchantRef=config.merchantReference,configKey=config.secretKey;
+ const method=isQrPhOnly(config.paymentMethods)?'qrph':undefined;
  const {target,settle}=ports;
  return async(invoiceId:string,payerId:string,signal:AbortSignal)=>{
   try{
    if(!uuid.test(invoiceId)||!uuid.test(payerId)||signal.aborted)return fail();
    const expected=readTarget(await target(invoiceId,payerId,merchantRef),invoiceId,merchantRef);
    if(signal.aborted)return fail();
-   const evidence=await readCheckoutEvidence(expected,configKey,http,signal,clock);
+   const evidence=await readCheckoutEvidence(expected,configKey,http,signal,clock,method);
    if(typeof evidence==='string')return Object.freeze({invoiceId,status:'payment-unconfirmed' as const,next:evidence});
    if(signal.aborted)return fail();
    // A lost acknowledgement requires another independent read-back or
@@ -90,12 +94,12 @@ export function createPaymentReconciliation(config:Config,ports:Ports,http:typeo
  };
 }
 
-export async function readCheckoutEvidence(expected:ApprovedCheckout,key:string,http:typeof fetch,signal:AbortSignal,clock=Date.now){
+export async function readCheckoutEvidence(expected:ApprovedCheckout,key:string,http:typeof fetch,signal:AbortSignal,clock=Date.now,method?:'qrph'){
    if(typeof key!=='string'||!/^sk_live_[A-Za-z0-9_-]{8,256}$/.test(key)||!checkoutId.test(expected.checkoutId))return fail();
    const authorization='Basic '+btoa(key+':');
    const raw=await machineJsonRequest(http,endpoint+encodeURIComponent(expected.checkoutId),
    {method:'GET',headers:{authorization,accept:'application/json'}},131072,
    AbortSignal.any([signal,AbortSignal.timeout(15000)]));
    if(signal.aborted)return fail();
-   return project(raw,expected,clock());
+   return project(raw,expected,clock(),method);
 }

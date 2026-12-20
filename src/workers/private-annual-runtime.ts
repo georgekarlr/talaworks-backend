@@ -1,3 +1,4 @@
+import {annualMethods} from '../billing/qrph.ts';
 import {createAnnualCheckoutService} from '../billing/annual-checkout-service.ts';
 import {privateAnnualQuery,type AnnualStore} from '../billing/annual-store.ts';
 import {reconcileAnnualBatch} from '../billing/annual-reconciliation.ts';
@@ -21,7 +22,7 @@ function billing(env:Bindings,http:typeof fetch){
   if(env.TALAWORKS_RECONCILIATION_REVIEWED!=='true'||!db||!store||typeof store.annualOperation!=='function'||
      !secretKey||!merchantReference||!env.PAYMONGO_METHODS)return unavailable();
   // The service constructor validates each method, key and merchant before I/O.
-  const paymentMethods=env.PAYMONGO_METHODS.split(',').map(v=>v.trim()) as Create[0]['paymentMethods'];
+  const paymentMethods=annualMethods(env.PAYMONGO_METHODS);
   const service=createAnnualCheckoutService({merchantReference,secretKey,paymentMethods},privateAnnualQuery(store),db,http);
   return {service,db,merchantReference};
 }

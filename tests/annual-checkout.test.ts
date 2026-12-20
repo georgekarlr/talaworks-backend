@@ -30,6 +30,16 @@ test('the private binding can return only the requested organization and a safe 
  result={...checkout,checkoutUrl:'https://checkout.paymongo.com.example.test/session'};
  await assert.rejects(client.execute(owner,start,signal));
 });
+test('below-minimum QR Ph totals cannot reserve an annual checkout',async()=>{
+ const {organizationId}=owner;
+ let calls=0;
+ const gateway={verifiedTransferActor:async()=>{calls++;return owner;}} as unknown as OnlineGateway;
+ const service={async execute(){calls++;return {organizationId,status:'waiting' as const};}};
+ await assert.rejects(checkoutCommand(service,gateway,'token',organizationId,
+  {...start,lastInvoice:null,amount:99},signal),{status:400});
+ assert.equal(calls,0);
+});
+
 test('stale receipts and denied owner reads block payment before private dispatch',async()=>{
  const allowed=reviewedAnnualCheckout({...enabled,TALAWORKS_ANNUAL_BILLING:{annualCheckout:async()=>{throw Error('unexpected');}}})!;
  const gateway={verifiedTransferActor:async()=>owner,rpc:async(name:string)=>name==='tw_c2_annual_payment_status'?

@@ -29,7 +29,7 @@ const env={
   TALAWORKS_ANNUAL_CHECKOUT_REVIEWED:'true',TALAWORKS_ANNUAL_BILLING:binding,
   TALAWORKS_AUTH_PRIVATE_KEY_PEM:'fixture',TALAWORKS_AUTH_KEY_ID:'fixture',TALAWORKS_AUTH_CHALLENGE_SECRET:randomBytes(32).toString('hex'),
   TALAWORKS_AUTH_RATE_LIMITER:{limit:async()=>({success:true})},TALAWORKS_ANNUAL_PROOF_KEY:secret.toString('hex'),
-  PAYMONGO_NOTIFICATIONS:inbox,PAYMONGO_METHODS:'card',PAYMONGO_SECRET_KEY:'sk_live_'+'offline_fixture'
+  PAYMONGO_NOTIFICATIONS:inbox,PAYMONGO_METHODS:'qrph',PAYMONGO_SECRET_KEY:'sk_live_'+'offline_fixture'
 };
 const headers={origin,'content-type':'application/json',authorization:'Bearer synthetic-access-token-owner',
   'x-talaworks-contract':'2026-11-30.v1','cf-connecting-ip':'192.0.2.2'};

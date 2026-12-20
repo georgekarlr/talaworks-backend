@@ -19,7 +19,8 @@ try{
   assert.equal(saved.annualMinor,4083120);
   const start={action:'start',lastInvoice:null,revision:1,version:1,amount:saved.annualMinor};
   await command({...start,principalId:f.user},400);
-  await command({...start,amount:1},409);
+  await command({...start,amount:99},400);
+  await command({...start,amount:start.amount+1},409);
   await command({...start,version:2},409);
   assert.equal(f.posts(),0);
   assert.equal((await command(start)).status,'checkout');
@@ -38,6 +39,7 @@ try{
   assert.equal(f.posts(),1);
   const paid=f.attempt('paid');
   await f.notify(paid,false);
+  await f.notify(paid,false,true);
   await command(check,503);
   assert.equal((await f.scheduled()).unresolved,1);
   assert.equal((await status()).receipts.length,0);
