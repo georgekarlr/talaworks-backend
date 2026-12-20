@@ -8,10 +8,39 @@ CREATE TRIGGER destination_update BEFORE UPDATE ON pg_temp.attachment_destinatio
  FOR EACH ROW EXECUTE FUNCTION pg_temp.guard_byos_destination();
 CREATE TRIGGER destination_accounting AFTER UPDATE ON pg_temp.attachment_destinations
  FOR EACH ROW EXECUTE FUNCTION pg_temp.account_database_quota_v1();
+ALTER TABLE pg_temp.attachment_reservations ADD COLUMN group_id uuid;
+ALTER TABLE pg_temp.approval_output_reservations ADD COLUMN draft_id uuid;
+ALTER TABLE pg_temp.approval_output_drafts ADD COLUMN id uuid;
+ALTER TABLE pg_temp.data_submissions ADD COLUMN group_id uuid;
+CREATE TRIGGER zz_database_quota_v1 AFTER INSERT ON pg_temp.attachment_reservations
+ FOR EACH ROW EXECUTE FUNCTION pg_temp.account_database_quota_v1();
+
+-- Check all three new-work paths. A positive case rolls back via its own
+-- sentinel so no test attempt is left behind to affect later checks.
+CREATE FUNCTION pg_temp.exercise_admission(o uuid,g uuid,d uuid,s uuid,a uuid,allowed boolean)
+RETURNS void LANGUAGE plpgsql AS $exercise$
+DECLARE path integer;
+BEGIN
+ FOR path IN 1..3 LOOP
+  BEGIN
+   CASE path
+    WHEN 1 THEN INSERT INTO pg_temp.attachment_reservations VALUES(o,d,5,NULL,g);
+    WHEN 2 THEN INSERT INTO pg_temp.approval_output_reservations VALUES(d,5,NULL,a);
+    WHEN 3 THEN INSERT INTO pg_temp.storage_attempts_v2 VALUES(s,d);
+   END CASE;
+   IF NOT allowed THEN RAISE EXCEPTION 'Unexpected storage admission on path %',path; END IF;
+   RAISE EXCEPTION SQLSTATE 'ZX001';
+  EXCEPTION WHEN SQLSTATE 'ZX001' THEN NULL;
+   WHEN insufficient_privilege THEN
+    IF allowed OR SQLERRM<>'Managed storage unavailable for this group' THEN RAISE; END IF;
+  END;
+ END LOOP;
+END $exercise$;
 DO $managed$
 DECLARE org uuid:='aedf2001-22aa-4a22-9828-000000000001'; dest uuid:='aedf2001-22aa-4a22-9828-000000000002';
  other uuid:=gen_random_uuid(); who uuid:=gen_random_uuid(); staff uuid:=gen_random_uuid();
  group1 uuid:=gen_random_uuid(); group2 uuid:=gen_random_uuid(); extra uuid:=gen_random_uuid();
+ sub uuid:=gen_random_uuid(); draft uuid:=gen_random_uuid();
  inv uuid:=gen_random_uuid(); start_at timestamptz:='2027-01-01 00:00Z'; meter jsonb; before_check jsonb;
 BEGIN
  PERFORM set_config('test.actor',who::text,true);
@@ -90,11 +119,6 @@ BEGIN
   RAISE EXCEPTION 'Stale evidence';
  EXCEPTION WHEN serialization_failure THEN NULL; END;
  BEGIN
-  INSERT INTO pg_temp.storage_attempts_v2(destination_id) VALUES(dest);
-  PERFORM pg_temp.managed_preflight_v1(org,group1,dest,before_check,true);
-  RAISE EXCEPTION 'Transfer history';
- EXCEPTION WHEN insufficient_privilege THEN NULL; END;
- BEGIN
   UPDATE pg_temp.data_intake_gate SET attachment_transfers_enabled=true;
   PERFORM pg_temp.managed_preflight_v1(org,group1,dest,before_check,true);
   RAISE EXCEPTION 'Live transfers';
@@ -112,6 +136,9 @@ BEGIN
  UPDATE pg_temp.groups SET name='Team A',owner_id=who WHERE id=group1;
  UPDATE pg_temp.groups SET name='Team B',owner_id=who WHERE id=group2;
  INSERT INTO pg_temp.group_grants VALUES(org,group1,who,'Owner'),(org,group2,who,'Viewer');
+ INSERT INTO pg_temp.data_submissions(id,org_id,group_id) VALUES(sub,org,group1);
+ INSERT INTO pg_temp.approval_output_drafts(submission_id,id) VALUES(sub,draft);
+ PERFORM pg_temp.exercise_admission(org,group1,dest,sub,draft,false);
  before_check:=pg_temp.activate_managed_group_v1(org,group1,dest,NULL);
  IF pg_temp.runtime_destination_registered(dest) THEN RAISE EXCEPTION 'Snapshot enabled access';END IF;
  BEGIN
@@ -147,6 +174,34 @@ BEGIN
   jsonb_build_object('groupId',group1,'name','Team A','status','active','stage','activated',
     'allocatedBytes','600000000','chargedBytes','0'))
  THEN RAISE EXCEPTION 'Incorrect owner group projection';END IF;
+ PERFORM pg_temp.exercise_admission(org,group1,dest,sub,draft,true);
+ BEGIN
+  INSERT INTO pg_temp.storage_attempts_v2 VALUES(sub,dest);
+  PERFORM pg_temp.suspend_managed_group_v1(org,group1,dest);
+  PERFORM pg_temp.managed_preflight_v1(org,group1,dest);
+  RAISE EXCEPTION 'Transfer history';
+ EXCEPTION WHEN insufficient_privilege THEN
+  IF SQLERRM<>'Unused disabled destination required' THEN RAISE; END IF;
+ END;
+ UPDATE pg_temp.groups SET status='paused' WHERE id=group1;
+ PERFORM pg_temp.exercise_admission(org,group1,dest,sub,draft,false);
+ UPDATE pg_temp.groups SET status='active' WHERE id=group1;
+ UPDATE pg_temp.data_submissions SET group_id=group2 WHERE id=sub;
+ PERFORM pg_temp.exercise_admission(org,group2,dest,sub,draft,false);
+ UPDATE pg_temp.data_submissions SET group_id=group1 WHERE id=sub;
+ UPDATE pg_temp.organizations SET status='disabled' WHERE id=org;
+ PERFORM pg_temp.exercise_admission(org,group1,dest,sub,draft,false);
+ UPDATE pg_temp.organizations SET status='active' WHERE id=org;
+ BEGIN
+  DELETE FROM pg_temp.storage_destination_budget_v2 WHERE destination_id=dest;
+  PERFORM pg_temp.exercise_admission(org,group1,dest,sub,draft,false);
+  RAISE EXCEPTION SQLSTATE 'ZX002';
+ EXCEPTION WHEN SQLSTATE 'ZX002' THEN NULL; END;
+ BEGIN
+  DELETE FROM pg_temp.managed_destination_bindings WHERE destination_id=dest;
+  PERFORM pg_temp.exercise_admission(org,group1,dest,sub,draft,false);
+  RAISE EXCEPTION SQLSTATE 'ZX002';
+ EXCEPTION WHEN SQLSTATE 'ZX002' THEN NULL; END;
  BEGIN
   PERFORM pg_temp.activate_managed_group_v1(org,group1,dest,before_check);
   RAISE EXCEPTION 'Activation replay';
@@ -155,19 +210,29 @@ BEGIN
   PERFORM pg_temp.suspend_managed_group_v1(org,group2,dest);
   RAISE EXCEPTION 'Suspension wrong group';
  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+ INSERT INTO pg_temp.attachment_reservations VALUES(org,dest,40,NULL,group1),(org,dest,100,NULL,group1);
+ INSERT INTO pg_temp.approval_output_reservations VALUES(dest,20,NULL,draft),(dest,80,NULL,draft);
  PERFORM set_config('test.at','2028-01-01 00:00Z',true);
+ BEGIN
+  INSERT INTO pg_temp.attachment_reservations VALUES(org,dest,1,NULL,group1);
+  RAISE EXCEPTION 'Expired subscription admitted a reservation';
+ EXCEPTION WHEN insufficient_privilege THEN
+  IF SQLERRM<>'Current organization subscription required' THEN RAISE; END IF;
+ END;
  IF pg_temp.owner_managed_files_v1(org)?'groups' THEN RAISE EXCEPTION 'Expired directory leak';END IF;
  PERFORM pg_temp.suspend_managed_group_v1(org,group1,dest);
  PERFORM pg_temp.suspend_managed_group_v1(org,group1,dest);
  IF pg_temp.runtime_destination_registered(dest) OR NOT EXISTS(
    SELECT FROM pg_temp.attachment_destinations WHERE id=dest AND quota_bytes=600000000 AND verified_at IS NOT NULL)
  THEN RAISE EXCEPTION 'Suspension lost the allocation';END IF;
+ UPDATE pg_temp.attachment_reservations SET released_at=start_at WHERE destination_id=dest AND expected_bytes=100;
+ UPDATE pg_temp.approval_output_reservations SET released_at=start_at WHERE destination_id=dest AND expected_bytes=80;
  PERFORM set_config('test.at',start_at::text,true);
+ PERFORM pg_temp.exercise_admission(org,group1,dest,sub,draft,false);
  UPDATE pg_temp.groups SET status='paused' WHERE id=group1;
  INSERT INTO pg_temp.attachment_destinations(id,org_id,group_id,mode,quota_bytes)
  VALUES(extra,org,group2,'byos',50000),(gen_random_uuid(),other,extra,'talaworks_managed',90000);
- INSERT INTO pg_temp.attachment_reservations VALUES(org,dest,40,NULL),(org,dest,100,start_at),(org,extra,100,NULL);
- INSERT INTO pg_temp.approval_output_reservations VALUES(dest,20,NULL),(dest,80,start_at);
+ INSERT INTO pg_temp.attachment_reservations VALUES(org,extra,100,NULL,group2);
  BEGIN
   PERFORM pg_temp.managed_preflight_v1(org,group1,dest);
   RAISE EXCEPTION 'Reservation history';
