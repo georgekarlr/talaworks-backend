@@ -36,13 +36,15 @@ BEGIN
 
  IF action='claim' THEN
    -- Recheck the review AND the previous receipt under the organization lock.
+   -- Keep equal payment timestamps in the same order as annual_payment_status_v1.
    SELECT i.invoice_id INTO last_paid FROM tw_billing_private.organization_invoices i
      JOIN tw_billing_private.organization_payment_receipts p ON i.invoice_id=p.invoice_id
         AND p.currency=i.payable_currency AND p.paid_minor=i.payable_minor AND p.merchant_reference=i.merchant_reference
      JOIN tw_billing_private.organization_checkout_binding b ON b.invoice_id=i.invoice_id
         AND b.checkout_id=p.provider_checkout_id AND b.merchant_reference=i.merchant_reference
      WHERE i.org_id=org AND i.payer_id=principal AND i.approved_quote_reference NOT LIKE 'storage-v1:%'
-       AND i.interval_months=12 AND i.payable_currency='PHP' ORDER BY p.paid_at DESC LIMIT 1;
+       AND i.interval_months=12 AND i.payable_currency='PHP'
+       ORDER BY p.paid_at DESC,i.period_end DESC,i.invoice_id DESC LIMIT 1;
    SELECT * INTO STRICT rates FROM tw_billing_private.annual_php_prices_v1 ORDER BY version DESC LIMIT 1;
    SELECT * INTO STRICT r FROM tw_billing_private.annual_reviews_v1 WHERE org_id=org AND owner_id=principal FOR UPDATE;
    IF NOT (body ? 'lastInvoice') OR last_paid IS DISTINCT FROM (body->>'lastInvoice')::uuid

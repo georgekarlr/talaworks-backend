@@ -9,7 +9,7 @@ const origin='https://talaworks-api.ceintelly.com';
 function fixture(){
   const db=new DatabaseSync(':memory:');
   db.exec(readFileSync(new URL('../docs/sql/paymongo-notifications.d1.sql',import.meta.url),'utf8'));
-  const secret=randomUUID();
+  const secret:string=randomUUID();
   const store={
     prepare:(sql:string)=>({bind:(...args:(string|number)[])=>()=>({success:true,results:db.prepare(sql).all(...args)})}),
     batch:async (commands:Array<()=>unknown>)=>commands.map(run=>run())
@@ -85,9 +85,11 @@ test('missing configuration or write failure never acknowledges an event',async(
   const body=JSON.stringify(event());
   env.PAYMONGO_NOTIFICATIONS.batch=async()=>{throw Error('private database failure');};
   assert.equal(await post(body),503);
-  env.PAYMONGO_WEBHOOK_SECRET='';
-  assert.equal(await post(body),503);
   assert.equal(rows().length,0);
+  const unconfigured=fixture();
+  unconfigured.env.PAYMONGO_WEBHOOK_SECRET='';
+  assert.equal(await unconfigured.post(body),503);
+  assert.equal(unconfigured.rows().length,0);
 });
 
 test('hosted checkout requires a TalaWorks reference and a single matching paid payment',async()=>{

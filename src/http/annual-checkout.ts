@@ -26,6 +26,15 @@ export async function checkoutCommand(service:OwnerCheckout,gateway:OnlineGatewa
       status.pending!==null||review?.organizationId!==organizationId||review.currency!=='PHP'||
       review.months!==12||!review.savedAt||review.revision!==command.revision||review.version!==command.version||
       review.savedVersion!==command.version||review.annualMinor!==amount)throw new ApiError(409,'CONFLICT_REFRESH_AND_RETRY');
+    // Give the owner a refreshable conflict before creating a checkout.
+    // The database still checks the active package under the organization lock.
+    const last=status.receipts[0];
+    if(last){
+      const end=typeof last.endsAt==='string'?Date.parse(last.endsAt):NaN;
+      if(!Number.isFinite(end)||end>Date.now()&&(
+        last.staffSeats!==review.staffSeats||last.databaseGb!==review.additionalDatabaseGb||
+        last.fileTb!==review.managedStorageTb))throw new ApiError(409,'CONFLICT_REFRESH_AND_RETRY');
+    }
   }else if(status.pending?.started!==command.started||status.pending.amount!==amount){
     throw new ApiError(409,'CONFLICT_REFRESH_AND_RETRY');
   }

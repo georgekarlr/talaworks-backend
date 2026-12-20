@@ -83,17 +83,22 @@ export async function fixture(enabled=true,monitor=false){
       [org,input.p_revision,input.p_staff,input.p_db,input.p_tb,input.p_version]));
     throw Error('Unexpected auth request');
   };
-  let posts=0,reference,amount,attempts=[],state='active';
+  let posts=0,reference,amount,checkoutId,attempts=[],state='active';
   const provider=async(url,init)=>{
     if(init.method==='POST'){
       assert.equal(url,'https://api.paymongo.com/v2/checkout_sessions');
+      // Each new checkout has independent provider identifiers and attempts.
+      // Retrieving an existing checkout must leave its payment history intact.
       posts++;
+      checkoutId='cs_local_'+posts;
+      attempts=[];
+      state='active';
       const attrs=JSON.parse(init.body).data.attributes;
       assert.equal(attrs.success_url,'https://talaworks.ceintelly.com/app/settings?tab=billing');
       reference=attrs.reference_number;
       amount=attrs.line_items[0].amount;
-    }else assert.equal(url,'https://api.paymongo.com/v1/checkout_sessions/cs_local');
-    return Response.json({data:{id:'cs_local',type:'checkout_session',attributes:{
+    }else assert.equal(url,'https://api.paymongo.com/v1/checkout_sessions/'+checkoutId);
+    return Response.json({data:{id:checkoutId,type:'checkout_session',attributes:{
       reference_number:reference,status:state,checkout_url:'https://checkout.paymongo.com/fixture',
       livemode:true,line_items:[{amount,quantity:1,currency:'PHP'}],payments:attempts}}});
   };
@@ -113,13 +118,13 @@ export async function fixture(enabled=true,monitor=false){
   const base='http://127.0.0.1:'+app.address().port+'/api/v1/organizations/'+org;
   function attempt(status,patch={}){
     const attrs={amount,currency:'PHP',status,livemode:true,paid_at:Math.floor(Date.now()/1000),disputed:false,refunds:[],...patch};
-    const payment={id:'pay_'+status,type:'payment',attributes:attrs};
+    const payment={id:'pay_'+posts+'_'+status,type:'payment',attributes:attrs};
     attempts=attempts.filter(p=>p.id!==payment.id).concat(payment);
     return payment;
   }
   async function notify(payment,live=true,hosted=false){
     const t=Math.floor(Date.now()/1000);
-    const data=hosted?{id:'cs_local',type:'checkout_session',attributes:{reference_number:reference,payments:attempts}}:
+    const data=hosted?{id:checkoutId,type:'checkout_session',attributes:{reference_number:reference,payments:attempts}}:
       {...payment,attributes:{...payment.attributes,livemode:live}};
     const body=JSON.stringify({data:{id:(hosted?'evt_session_':'evt_')+payment.id,type:'event',
       attributes:{type:hosted?'checkout_session.payment.paid':'payment.'+payment.attributes.status,
@@ -133,6 +138,6 @@ export async function fixture(enabled=true,monitor=false){
     assert.equal(result.status,204);
   }
   return {org,user,origin,base,billing,scheduled,attempt,notify,...monitor?{db,inbox,provider,sql,query,auth}:{},posts:()=>posts,amount:()=>amount,expire:()=>{state='expired';},
-    access:()=>value('select to_jsonb(t) as value from tw_billing_private.annual_term_v1($1) t',[org]),
+    access:()=>value('select (select to_jsonb(t) from tw_billing_private.annual_term_v1($1) t) as value',[org]),
     close:async()=>{await new Promise(resolve=>app.close(resolve));sqlite.close();await db.close();}};
 }

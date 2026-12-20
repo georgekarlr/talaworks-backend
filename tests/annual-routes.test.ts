@@ -17,11 +17,20 @@ test('seat order is an exact organization POST and a session-only RPC',()=>{
 test('payment history is a scoped authenticated read only',()=>{
  const path='/api/v1/organizations/12345678-1234-4012-8111-123456789012/annual-payment';
  assert.deepEqual(organizationMethods(path),['GET']);
- for(const p of [path+'/',path+'/settle',path+'?owner=other',path.replace('annual-payment','annual-checkout')])
+ for(const p of [path+'/',path+'/settle',path+'?owner=other',path+'/checkout'])
   assert.equal(organizationMethods(p),undefined);
  const name='/rest/v1/rpc/tw_c2_annual_payment_status';
  assert.equal(allowedRpcPath(name,undefined),false);
  assert.equal(allowedRpcPath(name,'session'),true);
  for(const fn of ['annual_checkout_step_v1','settle_annual_checkout_v1','tw_payment_confirmed_event_v4'])
+  assert.equal(allowedRpcPath('/rest/v1/rpc/'+fn,'session'),false);
+});
+
+test('owner checkout accepts POST only on the exact organization route',()=>{
+ const path='/api/v1/organizations/12345678-1234-4012-8111-123456789012/annual-checkout';
+ assert.deepEqual(organizationMethods(path),['POST']);
+ for(const p of [path+'/',path+'/settle',path+'?owner=other',path.replace('12345678-','../'),path.replace('annual-','%61nnual-')])
+  assert.equal(organizationMethods(p),undefined);
+ for(const fn of ['owner_command_v1','process_v1'])
   assert.equal(allowedRpcPath('/rest/v1/rpc/'+fn,'session'),false);
 });

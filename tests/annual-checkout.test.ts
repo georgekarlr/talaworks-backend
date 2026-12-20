@@ -39,3 +39,27 @@ test('stale receipts and denied owner reads block payment before private dispatc
  await assert.rejects(invoke(owner.organizationId),{status:409});
  await assert.rejects(invoke(randomUUID()),{status:403});
 });
+
+test('active renewals require the existing quantities, while a lapsed term allows a new package',async()=>{
+ const {organizationId}=owner;
+ const last={invoiceId:randomUUID(),endsAt:new Date(Date.now()+86400000).toISOString(),staffSeats:2,databaseGb:3,fileTb:1};
+ const review={organizationId,currency:'PHP',months:12,savedAt:command.started,version:1,revision:1,savedVersion:1,
+  annualMinor:start.amount,staffSeats:2,additionalDatabaseGb:3,managedStorageTb:1};
+ let dispatches=0;
+ const service={async execute(){dispatches++;return {organizationId,status:'waiting' as const};}};
+ const invoke=(change:Partial<typeof review>)=>{
+  const gateway={verifiedTransferActor:async()=>owner,rpc:async(name:string)=>name==='tw_c2_annual_payment_status'?
+   {organizationId,currency:'PHP',pending:null,receipts:[last]}:{...review,...change}};
+  return checkoutCommand(service,gateway as unknown as OnlineGateway,'token',organizationId,
+   {...start,lastInvoice:last.invoiceId},signal);
+ };
+ for(const change of [{staffSeats:3},{additionalDatabaseGb:0},{managedStorageTb:2}])
+  await assert.rejects(invoke(change),{status:409});
+ assert.equal(dispatches,0);
+ await invoke({});
+ last.endsAt='invalid';
+ await assert.rejects(invoke({}),{status:409});
+ last.endsAt=new Date(Date.now()-1000).toISOString();
+ await invoke({staffSeats:3});
+ assert.equal(dispatches,2);
+});
