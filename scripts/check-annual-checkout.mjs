@@ -9,6 +9,7 @@ const storageCases=readFileSync(new URL('../tests/independent-storage.sql',impor
 const managed=readFileSync(new URL('../docs/sql/managed-file-capacity.sql',import.meta.url),'utf8');
 const preflight=readFileSync(new URL('../docs/sql/managed-preflight.sql',import.meta.url),'utf8');
 const activation=readFileSync(new URL('../docs/sql/managed-activation.sql',import.meta.url),'utf8');
+const pendingPlan=readFileSync(new URL('../docs/sql/pending-annual-plan.sql',import.meta.url),'utf8');
 const admission=readFileSync(new URL('../docs/sql/managed-admission.sql',import.meta.url),'utf8');
 const managedCases=readFileSync(new URL('../tests/managed-file-capacity.sql',import.meta.url),'utf8');
 const cases=readFileSync(new URL('../tests/annual-checkout-cases.sql',import.meta.url),'utf8');
@@ -70,7 +71,7 @@ BEGIN
   EXECUTE replace(replace(d,'tw_billing_private.','pg_temp.'),'tw_identity.','pg_temp.');
  END LOOP;
 END $deps$;`;
-const src=(sql.split('CREATE FUNCTION public.tw_c2_')[0]+'\n'+renewals+'\n'+storage+'\n'+capacity+'\n'+managed+'\n'+preflight+'\n'+activation+'\n'+admission).replaceAll('tw_attachment_http_private.','pg_temp.').replaceAll('tw_billing_private.','pg_temp.').replaceAll('tw_identity.','pg_temp.').replaceAll('CREATE TABLE pg_temp.','CREATE TEMP TABLE pg_temp.').replaceAll("TG_TABLE_SCHEMA<>'tw_identity'","TG_TABLE_SCHEMA NOT LIKE 'pg_temp_%'").replaceAll('clock_timestamp()','pg_temp.simulated_time()').replaceAll('statement_timestamp()','pg_temp.simulated_time()').replace(/^REVOKE ALL[^;]+;/gm,'');
+const src=(sql.split('CREATE FUNCTION public.tw_c2_')[0]+'\n'+renewals+'\n'+storage+'\n'+capacity+'\n'+managed+'\n'+preflight+'\n'+activation+'\n'+admission+'\n'+pendingPlan).replaceAll('tw_attachment_http_private.','pg_temp.').replaceAll('tw_billing_private.','pg_temp.').replaceAll('tw_identity.','pg_temp.').replaceAll('CREATE TABLE pg_temp.','CREATE TEMP TABLE pg_temp.').replaceAll("TG_TABLE_SCHEMA<>'tw_identity'","TG_TABLE_SCHEMA NOT LIKE 'pg_temp_%'").replaceAll('clock_timestamp()','pg_temp.simulated_time()').replaceAll('statement_timestamp()','pg_temp.simulated_time()').replace(/^REVOKE ALL[^;]+;/gm,'');
 if(/tw_billing_private|tw_identity|tw_attachment_http_private|public[.]/.test(src+cases+renewalCases+storageCases+capacityCases+managedCases))throw Error('Unexpected test schema');
 const at=src.indexOf('CREATE OR REPLACE FUNCTION pg_temp.subscription_summary_v1');
 if(at<0)throw Error('Summary not found');

@@ -17,6 +17,16 @@ BEGIN
  c:=pg_temp.annual_checkout_step_v1('claim',org,who,1,1,inv,'test',null,null);
  cid:=(c->>'claimId')::uuid;
  IF c->>'payableMinor' IS DISTINCT FROM '4083120' OR pg_temp.annual_payment_status_v1(org)#>>'{pending,state}' IS DISTINCT FROM 'checking' THEN RAISE EXCEPTION 'Claim'; END IF;
+ st:=pg_temp.annual_payment_status_v1(org)->'pending';
+ IF st IS DISTINCT FROM jsonb_build_object('state','checking','amount',4083120,'started',
+    (SELECT started FROM pg_temp.annual_checkout_claims_v1 WHERE invoice_id=inv),
+    'plan',jsonb_build_object('staffSeats',9,'databaseGb',5,'fileTb',1))
+ THEN RAISE EXCEPTION 'Unexpected pending plan or private metadata'; END IF;
+ BEGIN
+  PERFORM set_config('test.actor',gen_random_uuid()::text,true);
+  PERFORM pg_temp.annual_payment_status_v1(org);
+  RAISE EXCEPTION 'Foreign account read a pending package';
+ EXCEPTION WHEN insufficient_privilege THEN NULL; END;
  BEGIN PERFORM pg_temp.annual_checkout_step_v1('claim',org,who,1,1,gen_random_uuid(),'test',null,null);RAISE EXCEPTION 'Duplicate';EXCEPTION WHEN unique_violation THEN NULL;END;
  BEGIN PERFORM pg_temp.annual_checkout_step_v1('resume',org,who,1,1,inv,'test',null,null);RAISE EXCEPTION 'Missing checkout';EXCEPTION WHEN serialization_failure THEN NULL;END;
  PERFORM pg_temp.annual_checkout_step_v1('observe',org,who,1,1,inv,'test',cid,'cs_test');
@@ -24,6 +34,13 @@ BEGIN
  PERFORM pg_temp.annual_checkout_step_v1('finish',org,who,1,1,inv,'test',cid,'cs_test');
  IF EXISTS(SELECT 1 FROM pg_temp.annual_term_v1(org)) OR pg_temp.annual_payment_status_v1(org)#>>'{pending,state}' IS DISTINCT FROM 'pending' THEN RAISE EXCEPTION 'Premature access';END IF;
  INSERT INTO pg_temp.annual_php_prices_v1 VALUES(2,1,2,3,4);
+ -- Revert the simulated edit before the renewal suite reuses this fixture.
+ BEGIN
+  UPDATE pg_temp.annual_reviews_v1 SET revision=revision+1,staff=0,extra_db=1,extra_tb=3,price_version=2 WHERE org_id=org;
+  IF pg_temp.annual_payment_status_v1(org)->'pending' IS DISTINCT FROM (st||'{"state":"pending"}'::jsonb)
+  THEN RAISE EXCEPTION 'Saved estimate or price changes rewrote the pending package'; END IF;
+  RAISE EXCEPTION SQLSTATE 'ZX001';
+ EXCEPTION WHEN SQLSTATE 'ZX001' THEN NULL; END;
  IF pg_temp.annual_checkout_step_v1('resume',org,who,1,1,inv,'test',null,null)->>'payableMinor' IS DISTINCT FROM '4083120' THEN RAISE EXCEPTION 'Repriced'; END IF;
  -- One statement drives the isolated harness. Anchor provider seconds just before its stable clock.
  UPDATE pg_temp.annual_checkout_claims_v1 SET started=statement_timestamp()-interval '5 seconds';
