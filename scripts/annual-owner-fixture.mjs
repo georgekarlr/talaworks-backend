@@ -3,9 +3,11 @@ import assert from 'node:assert/strict';
 import {randomBytes,createHmac} from 'node:crypto';
 import {fixture} from './annual-checkout-fixture.mjs';
 import {annualOwnerEdge} from '../src/workers/annual-owner-edge.ts';
+import {monitorAnnualClaims} from '../src/billing/annual-monitor.ts';
+import {reviewAnnualCheckout} from '../src/billing/annual-evidence.ts';
 import {ownerOperation} from '../src/workers/annual-owner-db.mjs';
 
-export async function ownerFixture(){
+export async function ownerFixture({loseFirstResponse}={}){
 const f=await fixture(true,true);
 const {db,sql,org,origin,inbox}=f;
 const secret=randomBytes(32);
@@ -34,7 +36,14 @@ const headers={origin,'content-type':'application/json',authorization:'Bearer sy
 const http=async(url,init)=>{
  const host=new URL(url).hostname;
  if(host==='local.supabase.co')return f.auth(url,init);
- assert.equal(host,'api.paymongo.com');return f.provider(url,init);
+ assert.equal(host,'api.paymongo.com');
+ const response=await f.provider(url,init);
+ if(loseFirstResponse===init.method){
+   loseFirstResponse=undefined;
+   await response.body.cancel();
+   throw Error('Simulated response loss');
+ }
+ return response;
 };
 const call=(body,changes={},h={})=>annualOwnerEdge(new Request('https://talaworks-api.ceintelly.com/api/v1/organizations/'+org+
   (body?'/annual-checkout':'/annual-payment'),{headers:{...headers,...h},...body?{method:'POST',body:JSON.stringify(body)}:{}}),{...env,...changes},http);
@@ -48,7 +57,18 @@ const ok=async(body)=>{
  const enable=async()=>{
  await db.exec('grant execute on function tw_annual_monitoring.owner_command_v1(text,text) to tw_annual_monitor');
  };
+ // Reconcile without an owner session. Keep the proof key inside the
+ // reader and run the scan as the restricted monitor, just as in the Worker.
+ const monitor=async()=>{
+   const connection=client();
+   await connection.connect();
+   try{
+     return await monitorAnnualClaims(inbox,connection.query,{
+       reviewAnnualCheckout:target=>reviewAnnualCheckout(env,target,http)
+     });
+   }finally{await connection.end();}
+ };
  const process=()=>db.exec('select tw_annual_monitoring.process_v1()');
  const edge=request=>annualOwnerEdge(request,env,http);
- return {...f,headers,sign,step,privateEnv,call,ok,enable,process,edge};
+ return {...f,headers,sign,step,privateEnv,call,ok,enable,monitor,process,edge};
 }

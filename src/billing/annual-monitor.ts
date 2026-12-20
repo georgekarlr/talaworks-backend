@@ -37,7 +37,11 @@ export async function monitorAnnualClaims(db:Journal,query:Query,reader:Reader,s
           if(review.status==='verified'){
             await query('insert into tw_annual_monitoring.evidence_v1(envelope,mac) values ($1,$2)',
                         [review.envelope,review.mac]);
-          }else if(!['waiting','retry','resume','expired'].includes(review.status))unresolved++;
+          }else if(!['waiting','retry','resume'].includes(review.status)){
+            // Expired sessions still hold their original claim. They require
+            // review before another checkout can safely be considered.
+            unresolved++;
+          }
         }catch{unresolved++;}
       }
       return {checked:targets.length,confirmed:0,unresolved,next:targets.length===20?targets[19].invoiceId:null};

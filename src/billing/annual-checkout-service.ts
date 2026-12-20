@@ -99,7 +99,11 @@ export function createAnnualCheckoutService(config:Config,query:Query,inbox:Inbo
     let confirmed=0,unresolved=0;
     for(const row of rows){
       if(signal.aborted)return fail();
-      try{if(await verify(readClaim(row.value),signal)==='confirmed')confirmed++;}
+      try{
+        const status=await verify(readClaim(row.value),signal);
+        if(status==='confirmed')confirmed++;
+        else if(status==='expired')unresolved++;
+      }
       catch{unresolved++;}
     }
     return {checked:rows.length,confirmed,unresolved,next:rows.length===20?readClaim(rows[19].value).invoiceId:null};

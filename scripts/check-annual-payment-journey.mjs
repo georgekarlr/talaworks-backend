@@ -85,6 +85,7 @@ try{
   expired.attempt('processing',{status:'failed'});
   expired.expire();
   assert.equal((await resume()).status,'expired');
+  assert.equal((await expired.scheduled()).unresolved,1);
   assert.equal((await request('annual-payment')).receipts.length,0);
   assert.equal(expired.posts(),1);
   console.log('PASS processing and expired checkouts cannot reopen or create a second payment');
