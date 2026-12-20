@@ -6,8 +6,9 @@ import assert from 'node:assert/strict';
 const {PGlite}=createRequire(import.meta.url)(process.env.TALAWORKS_TEST_PGLITE||'@electric-sql/pglite');
 const read=path=>readFileSync(new URL('../'+path,import.meta.url),'utf8');
 const sequence=read('scripts/test-disposable-postgres.sh').match(/sql_sequence=\(([^)]*)\)/)[1].trim().split(/\s+/);
-const end=sequence.indexOf('tests/sql/workflow-attachment-reservation-regression.sql');
+const end=sequence.indexOf('docs/sql/d3-workflow-conditional-admission-candidate.sql');
 assert.ok(end>0);
+export async function withWorkflowDatabase(run){
 const db=new PGlite();
 let passed=0;
 try{
@@ -26,4 +27,17 @@ try{
  }
  assert.ok(passed>=15);
  console.log(passed,'workflow SQL regressions passed');
+ await db.exec(read('tests/sql/workflow-admission-fixture.sql'));
+ await run(db);
+ await db.exec(read('tests/sql/workflow-admission-assertions.sql'));
 }finally{await db.close();}
+}
+
+if(import.meta.main){
+ await withWorkflowDatabase(async db=>{
+  const file='tests/sql/workflow-admission-ordered.sql';
+  try{await db.exec(read(file));}
+  catch(error){throw new Error([file,error.message,error.detail,error.where].filter(Boolean).join('\n'));}
+ });
+ console.log('PASS initial selection, applicant start, two steps, ordered replays and conflicting decision');
+}

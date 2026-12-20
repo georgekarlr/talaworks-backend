@@ -134,6 +134,7 @@ sql_sequence=(
   tests/sql/workflow-attachment-ownership-regression.sql
   docs/sql/d3-workflow-attachment-reservation-candidate.sql
   tests/sql/workflow-attachment-reservation-regression.sql
+  docs/sql/d3-workflow-conditional-admission-candidate.sql
 )
 if [[ $# -gt 1 || ($# -eq 1 && "$1" != "--check-only" && "$1" != "--pilot" && "$1" != "--tls" && "$1" != "--tls-node") ]]; then
   echo "Usage: bash scripts/test-disposable-postgres.sh [--check-only|--pilot|--tls|--tls-node]" >&2
@@ -149,7 +150,7 @@ if [[ "${1:-}" == "--pilot" ]]; then
   sql_sequence=("${pilot_sequence[@]}")
   check_sql_delimiters "${sql_sequence[@]}"
 else
-  check_sql_delimiters "${sql_sequence[@]}" tests/sql/restricted-tls-fixture.sql tests/sql/restricted-output-denials.sql tests/sql/multipart-fixture.sql tests/sql/workflow-attachment-race-fixture.sql tests/sql/workflow-object-identity-audit.sql
+  check_sql_delimiters "${sql_sequence[@]}" tests/sql/restricted-tls-fixture.sql tests/sql/restricted-output-denials.sql tests/sql/multipart-fixture.sql tests/sql/workflow-attachment-race-fixture.sql tests/sql/workflow-object-identity-audit.sql tests/sql/workflow-admission-fixture.sql tests/sql/workflow-admission-assertions.sql tests/sql/workflow-admission-ordered.sql
 fi
 if [[ "${1:-}" == "--check-only" ]]; then
   echo "Static delimiter check passed; SQL has NOT been executed."
@@ -209,6 +210,16 @@ for file in "${sql_sequence[@]}"; do
       run_disposable_multipart_concurrency
     )
     pg psql -X -v ON_ERROR_STOP=1 -h "$work/socket" -p 55432 -U fixture -d postgres -c "DROP DATABASE multipart_races"
+  fi
+  if [[ "$file" == docs/sql/d3-workflow-conditional-admission-candidate.sql ]]; then
+    pg psql -X -v ON_ERROR_STOP=1 -h "$work/socket" -p 55432 -U fixture -d postgres -c "CREATE DATABASE workflow_admission_races TEMPLATE postgres"
+    (
+      admin() { pg psql -X -q -v ON_ERROR_STOP=1 -h "$work/socket" -p 55432 -U fixture -d workflow_admission_races "$@"; }
+      source scripts/disposable-concurrency.sh
+      source scripts/disposable-workflow-admission-concurrency.sh
+      run_disposable_workflow_admission_concurrency
+    )
+    pg psql -X -v ON_ERROR_STOP=1 -h "$work/socket" -p 55432 -U fixture -d postgres -c "DROP DATABASE workflow_admission_races"
   fi
   if [[ "$file" == tests/sql/workflow-attachment-reservation-regression.sql ]]; then
     # Keep committed synthetic race data and temporary gate changes separate
