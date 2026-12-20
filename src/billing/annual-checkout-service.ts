@@ -9,7 +9,7 @@ type Owner={organizationId:string;principalId:string};
 type Claim=Owner & {invoiceId:string;revision:number;version:number;amount:number;
   started:string;checkoutId:string;bound:boolean;createdAt:number};
 type Inbox={prepare:(sql:string)=>{bind:(paymentId:string)=>{all:()=>Promise<{success:boolean;results:unknown[]}>}}};
-type Command={action:'start';version:number;revision:number;amount:number}|
+type Command={action:'start';version:number;revision:number;amount:number;lastInvoice?:string|null}|
   {action:'check'|'resume';started:string;amount:number};
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const positive=(n:unknown):n is number=>typeof n==='number'&&Number.isSafeInteger(n)&&n>0;
@@ -38,8 +38,10 @@ function readClaim(value:unknown){
 // read of the saved checkout. Never search by amount, payer email or metadata.
 // A hosted and a direct notification can both describe the same payment.
 // Pick one signed event for the receipt. The unique payment is the identity.
+export class AwaitingNotification extends Error {}
 export async function paidEvent(inbox:Inbox,id:string){
   const response=await inbox.prepare("SELECT event_id FROM paymongo_notifications WHERE live=1 AND payment_id=? AND kind='payment.paid' ORDER BY event_id LIMIT 1").bind(id).all();
+  if(response.success&&response.results.length===0)throw new AwaitingNotification('WAITING_FOR_PAID_EVENT');
   if(!response.success||response.results.length!==1)return fail();
   const event=(response.results[0] as {event_id:string}).event_id;
   if(typeof event!=='string'||!/^evt_[a-zA-Z0-9_-]{1,150}$/.test(event))return fail();
@@ -107,3 +109,6 @@ export function createAnnualCheckoutService(config:Config,query:Query,inbox:Inbo
   return Object.freeze({execute,annualCheckout,reconcilePage});
 }
 export type AnnualCheckoutService=ReturnType<typeof createAnnualCheckoutService>;
+type Execute=AnnualCheckoutService['execute'];
+export type OwnerCheckout={execute:(...args:Parameters<Execute>)=>Promise<
+  Awaited<ReturnType<Execute>>|{organizationId:string;status:'processing'}>};

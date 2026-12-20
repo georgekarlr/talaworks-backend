@@ -2,7 +2,7 @@
 // unregistered until independently enforceable activation prerequisites exist.
 import {httpServerHandler} from 'cloudflare:node';
 import {env} from 'cloudflare:workers';
-import {reviewedAnnualCheckout} from './annual-billing-boundary.ts';
+import {availableOwnerService} from './annual-owner-edge.ts';
 import {createApp} from '../http/app.ts';
 import {readWorkerApiConfig} from './api-config.ts';
 import {deviceAction} from './device-session.mjs';
@@ -24,7 +24,7 @@ function createRuntime(){
   if(config){try{
    const identity=createIdentityRuntime(config);
    initialization='httpAdapter';
-   const checkout=reviewedAnnualCheckout(env as Parameters<typeof reviewedAnnualCheckout>[0]);
+   const checkout=availableOwnerService(env as Record<string,unknown>);
    const server=createApp(config,fetch,undefined,undefined,identity,undefined,checkout);
    return {server,identity,active:true,initialization:'initialized' as const};
   }catch(error){if(error instanceof CredentialInitializationError)initialization=error.stage;/* Never log key or provider configuration. */}}

@@ -132,7 +132,7 @@ export async function fixture(enabled=true,monitor=false){
       PAYMONGO_WEBHOOK_SECRET:key,PAYMONGO_NOTIFICATIONS:inbox});
     assert.equal(result.status,204);
   }
-  return {org,user,origin,base,billing,scheduled,attempt,notify,...monitor?{db,inbox,provider,sql,query}:{},posts:()=>posts,amount:()=>amount,expire:()=>{state='expired';},
+  return {org,user,origin,base,billing,scheduled,attempt,notify,...monitor?{db,inbox,provider,sql,query,auth}:{},posts:()=>posts,amount:()=>amount,expire:()=>{state='expired';},
     access:()=>value('select to_jsonb(t) as value from tw_billing_private.annual_term_v1($1) t',[org]),
     close:async()=>{await new Promise(resolve=>app.close(resolve));sqlite.close();await db.close();}};
 }

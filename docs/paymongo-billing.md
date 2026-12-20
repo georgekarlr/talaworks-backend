@@ -4,9 +4,9 @@ TalaWorks uses PayMongo for its own software, storage, capacity and negotiated s
 
 ## Annual billing release · 20 December 2026
 
-Customer checkout is closed. Owners can edit and review the plan and see receipts in the existing interface deployed from frontend commit `441215b3ee12f44fdaac656f00d0d4ba63d4e9d4`. Verified annual payments for existing bound claims can settle automatically. The monitor cannot open a checkout, retry a charge or collect money.
+Customer checkout is closed. Owners can edit and review the plan and see receipts in the billing interface. Verified annual payments for existing bound claims can settle automatically. The monitor cannot open a checkout, retry a charge or collect money.
 
-The live API version `b1a964e9-819c-49a3-a775-66b69b41ca86` preserves the version 35 HTTP entry and notification receiver and adds the internal `AnnualCheckoutReader` export. The private Worker `talaworks-annual-billing` version `8730094e-8c75-4062-af30-4e32b2e9639b` has no public hostname, preview or HTTP handler. Its scheduled handler uses a restricted Hyperdrive login. Neither Worker has database administrator credentials.
+API version `c6ccb4c2-cf2a-4f9e-b9d2-de5bd4ad0b55` uses the original version 37 handler, notification receiver and internal reader. It connects to the private Worker `talaworks-annual-billing` version `9ca0721d-409a-4b8c-b329-9da4d467fb0e`. That Worker has no public hostname, preview or HTTP handler. It uses a restricted Hyperdrive login. Neither Worker has database administrator credentials.
 
 On 20 December 2026 at 21:36 Manila time the live monitor connected using the restricted role, verified the webhook configuration and completed an empty sweep. The Supabase job ran successfully with zero settlements. No live payment delivery or receipt was exercised. Keep checkout closed pending end-to-end verification.
 
@@ -24,19 +24,33 @@ For a fresh installation, use the existing annual checkout schema and D1 notific
 1. Apply [the restricted view and role](sql/annual-monitor.sql) and [the evidence queue](sql/annual-evidence.sql) as the Supabase database owner with pgcrypto in the extensions schema. Provision a unique login for `tw_annual_monitor` through uncached Hyperdrive. Bind it only as `TALAWORKS_BILLING_DB` on the private Worker.
 2. Provision one random 32-byte key in the owner-only verifier and the same key encoded as hex in the API secret `TALAWORKS_ANNUAL_PROOF_KEY`. Keep PayMongo credentials on that API. Configure `TALAWORKS_ANNUAL_WEBHOOK_ID` for the existing live endpoint. Never log the keys, raw provider response or connection string.
 3. Apply [the database schedule](sql/annual-settlement-schedule.sql) and [the D1 health table](sql/annual-monitor-health.d1.sql) in their respective databases. Bind `PAYMONGO_NOTIFICATIONS` to both Workers and the API's named entrypoint `AnnualCheckoutReader` as `TALAWORKS_CHECKOUT_READER` on the private Worker.
-4. Enable only `TALAWORKS_MONITOR_REVIEWED`. Keep `TALAWORKS_ANNUAL_CHECKOUT_REVIEWED` and the alternative direct adapter `TALAWORKS_RECONCILIATION_REVIEWED` false. Set the private Worker cron to `8,18,28,38,48,58 * * * *` UTC. Keep the public checkout command unbound. No direct SQL or admin session should ever cross a Worker binding.
+4. Enable only `TALAWORKS_MONITOR_REVIEWED`. Keep `TALAWORKS_ANNUAL_CHECKOUT_REVIEWED` and the alternative direct adapter `TALAWORKS_RECONCILIATION_REVIEWED` false. Set the private Worker cron to `8,18,28,38,48,58 * * * *` UTC. Connect the API to the default private entrypoint as `TALAWORKS_ANNUAL_BILLING`. Keep both checkout switches false. No direct SQL or admin session should ever cross a Worker binding.
+5. Install [the disabled owner command](sql/annual-owner-command.sql) after the annual renewal procedures. Verify that the monitor, anonymous, authenticated and service roles have no execute permission on that function. The deployment does not configure payment methods or create a provider checkout.
 
-Build both modules with Node compatibility enabled on the Workers. The deployed API re-exports the named reader from a separate module. For a full source build the compatibility entry already exports the reader. Preserve the existing API routing and bindings.
+## Owner command and receipt status
+
+When approved, only the organization owner can request a checkout from a saved estimate. The API checks the origin, request contract, bearer session and owner status. The API signs each narrow database command with the dedicated owner-command prefix and a one-minute validity window. Supabase checks the active owner, locks the organization, checks the previous annual receipt, recomputes the price and rejects simultaneous open claims. A stale tab must reload the review. The signed checkout command cannot serve as evidence of payment.
+
+One committed claim permits one provider request. A returned session ID is saved before retrieval and the checkout is bound before the customer receives the hosted URL. A lost response requires investigation. Never issue another POST to resolve an uncertain session. Resume and retry use only the same saved checkout after independently checking its status.
+
+A successful provider read without a matching signed notification remains pending. A verified paid checkout submits proof for the existing Supabase job and returns `processing`. The page shows **Preparing your receipt** and switches to status reads every ten seconds for up to 90 seconds. The receipt and refreshed workspace status establish completion. The private monitor remains active even with both checkout switches off.
+
+For a separately approved launch, verify isolated PayMongo Test Mode delivery first and confirm supported payment methods. Keep the direct settlement adapter off. The restricted database role requires execute permission only on `tw_annual_monitoring.owner_command_v1(text,text)` for checkout. It must never receive settlement or verifier access. Configure approved `PAYMONGO_METHODS` on the API, then enable the private and public checkout gates in that order. Pause new checkout by closing the API gate first, then close the private gate and revoke the command permission. Preserve monitoring for outstanding claims.
+
+## Worker builds
+
+Build both modules with Node compatibility enabled on the Workers. For a full source build the compatibility entry exports the reader and uses the owner service. The incremental release keeps the prior API as `annual-base.mjs` and re-exports its named entrypoints. Its fetch wrapper calls `annualOwnerEdge(request, env)` only when the public checkout switch is true. All other requests go to the original fetch handler. Preserve the existing API routing and bindings.
 
 ```sh
 out=$(mktemp -d)
 npx --yes esbuild@0.28.2 src/workers/annual-checkout-reader.mjs --platform=node --format=esm --target=es2022 --external:cloudflare:* --bundle --minify --outfile="$out/annual-reader.mjs"
+npx --yes esbuild@0.28.2 src/workers/annual-owner-edge.ts --platform=node --format=esm --target=es2022 --external:cloudflare:* --bundle --minify --outfile="$out/owner-edge.mjs"
 npx --yes esbuild@0.28.2 src/workers/private-annual-entry.mjs --platform=node --format=esm --target=es2022 --conditions=workerd --external:cloudflare:* --external:pg-native --bundle --minify --banner:js="import {createRequire} from 'node:module'; const require=createRequire('file:///billing.mjs');" --outfile="$out/billing.mjs"
 ```
 
 Check `annual_monitor_health` for a recent timestamp, a connected database and a verified webhook. The read-only webhook check compares the live URL, enabled state, three events and signing secret inside the API. It cannot prove that PayMongo delivered a payment. Review `annual_reconciliation_runs` for lease and unresolved counts. Its confirmed count stays zero because the monitor only submits evidence. Use Supabase `tw_annual_monitoring.outcomes_v1` for cumulative settlement, rejection and error counts and `cron.job_run_details` for job failures. A repeated proof can increase the rejection count. A transaction error leaves evidence available for retry until expiry. The next sweep can obtain a fresh proof.
 
-To pause processing, disable the database job and private trigger. Preserve the inbox and open claims. Verify the reader, database role and provider records before resuming. Never delete a pending claim or create a second charge to clear a timeout. Opening new checkouts requires separate approval, an authenticated owner command, validation of the saved price and review, and a restricted way to create and bind a claim. The isolated owner command fixture does not give either live Worker this authority.
+To pause processing, disable the database job and private trigger. Preserve the inbox and open claims. Verify the reader, database role and provider records before resuming. Never delete a pending claim or create a second charge to clear a timeout. The isolated fixture enables the command only in its temporary database.
 
 ## Isolated verification
 
@@ -49,6 +63,7 @@ export TALAWORKS_TEST_PGLITE="$tools/node_modules/@electric-sql/pglite"
 node --test tests/webhook-readiness.test.ts tests/annual-reconciliation.test.ts tests/annual-checkout.test.ts tests/annual-payment-flow.test.ts tests/order-review.test.ts tests/paymongo-webhook.test.ts tests/direct-api-policy.test.ts
 node scripts/check-annual-payment-journey.mjs
 node scripts/check-annual-monitor.mjs
+node scripts/check-annual-owner.mjs
 export TALAWORKS_SESSION_BACKEND="$PWD"
 export TALAWORKS_SESSION_PLAYWRIGHT="$tools/node_modules/playwright"
 export TALAWORKS_ANNUAL_CSS="$tools/annual.css"

@@ -1,0 +1,54 @@
+// Isolated checkout rehearsal. No network access or real payment credentials.
+import assert from 'node:assert/strict';
+import {randomBytes,createHmac} from 'node:crypto';
+import {fixture} from './annual-checkout-fixture.mjs';
+import {annualOwnerEdge} from '../src/workers/annual-owner-edge.ts';
+import {ownerOperation} from '../src/workers/annual-owner-db.mjs';
+
+export async function ownerFixture(){
+const f=await fixture(true,true);
+const {db,sql,org,origin,inbox}=f;
+const secret=randomBytes(32);
+const sign=fields=>{
+  const envelope=JSON.stringify(fields);
+  const mac=createHmac('sha256',secret).update('tw-owner-v1:'+envelope).digest('hex');
+  return {envelope,mac};
+};
+const privateEnv={TALAWORKS_ANNUAL_CHECKOUT_REVIEWED:'true',TALAWORKS_MONITOR_REVIEWED:'true',TALAWORKS_BILLING_DB:{}};
+const client=()=>({
+  on(){},connect:()=>db.exec('set session authorization tw_annual_monitor'),
+  query:(query,args)=>db.query(query,args),end:()=>db.exec('set session authorization postgres')
+});
+const step=(value,env=privateEnv)=>ownerOperation(env,'step',value,client);
+const binding={ownerStep:step,submitEvidence:value=>ownerOperation(privateEnv,'submit',value,client)};
+const env={
+  SUPABASE_URL:'https://local.supabase.co',SUPABASE_PUBLISHABLE_KEY:'sb_publishable_fixture',FRONTEND_ORIGIN:origin,
+  TALAWORKS_WORKER_API_REVIEWED:'true',TALAWORKS_WORKER_PUBLIC_API_REVIEWED:'true',TALAWORKS_WORKER_ORGANIZATION_REVIEWED:'true',
+  TALAWORKS_ANNUAL_CHECKOUT_REVIEWED:'true',TALAWORKS_ANNUAL_BILLING:binding,
+  TALAWORKS_AUTH_PRIVATE_KEY_PEM:'fixture',TALAWORKS_AUTH_KEY_ID:'fixture',TALAWORKS_AUTH_CHALLENGE_SECRET:randomBytes(32).toString('hex'),
+  TALAWORKS_AUTH_RATE_LIMITER:{limit:async()=>({success:true})},TALAWORKS_ANNUAL_PROOF_KEY:secret.toString('hex'),
+  PAYMONGO_NOTIFICATIONS:inbox,PAYMONGO_METHODS:'card',PAYMONGO_SECRET_KEY:'sk_live_'+'offline_fixture'
+};
+const headers={origin,'content-type':'application/json',authorization:'Bearer synthetic-access-token-owner',
+  'x-talaworks-contract':'2026-11-30.v1','cf-connecting-ip':'192.0.2.2'};
+const http=async(url,init)=>{
+ const host=new URL(url).hostname;
+ if(host==='local.supabase.co')return f.auth(url,init);
+ assert.equal(host,'api.paymongo.com');return f.provider(url,init);
+};
+const call=(body,changes={},h={})=>annualOwnerEdge(new Request('https://talaworks-api.ceintelly.com/api/v1/organizations/'+org+
+  (body?'/annual-checkout':'/annual-payment'),{headers:{...headers,...h},...body?{method:'POST',body:JSON.stringify(body)}:{}}),{...env,...changes},http);
+const ok=async(body)=>{
+ const r=await call(body);const value=await r.json();
+ assert.equal(r.status,200,JSON.stringify(value));return value;
+};
+ await db.exec('create schema extensions;create extension pgcrypto with schema extensions;');
+ for(const name of ['annual-monitor','annual-evidence','annual-owner-command'])await db.exec(sql(name));
+ await db.query('insert into tw_annual_monitoring.verifier_v1(secret) values($1)',[secret]);
+ const enable=async()=>{
+ await db.exec('grant execute on function tw_annual_monitoring.owner_command_v1(text,text) to tw_annual_monitor');
+ };
+ const process=()=>db.exec('select tw_annual_monitoring.process_v1()');
+ const edge=request=>annualOwnerEdge(request,env,http);
+ return {...f,headers,sign,step,privateEnv,call,ok,enable,process,edge};
+}

@@ -4,7 +4,7 @@ import {monitorAnnualClaims} from '../billing/annual-monitor.ts';
 
 export async function runAnnualMonitor(env){
   const {TALAWORKS_BILLING_DB:pool,PAYMONGO_NOTIFICATIONS:journal,TALAWORKS_CHECKOUT_READER:reader}=env;
-  if(!pool||!journal||!reader||env.TALAWORKS_ANNUAL_CHECKOUT_REVIEWED!=='false')throw Error('MONITOR_UNAVAILABLE');
+  if(!pool||!journal||!reader||!['true','false'].includes(env.TALAWORKS_ANNUAL_CHECKOUT_REVIEWED))throw Error('MONITOR_UNAVAILABLE');
   const result=await reader.webhookHealth().catch(()=>'unavailable');
   const statuses=['configuration_missing','endpoint_mismatch','events_mismatch','secret_unavailable','verified','secret_mismatch','read_failed'];
   const health=statuses.includes(result)?result:'unavailable';
