@@ -33,10 +33,10 @@ function readTarget(value:unknown,invoiceId:string,merchantReference:string):App
 // Only called on a successful authenticated server GET of the exact stored
 // session. The session can remain active even after payment; status alone
 // is not payment evidence. Missing or ambiguous payment arrays fail closed.
-function project(raw:unknown,expected:ApprovedCheckout,now:number):ReadbackEvidence|null{
+function project(raw:unknown,expected:ApprovedCheckout,now:number):ReadbackEvidence|'waiting'|'retry'|'resume'|'expired'{
  const data=obj(obj(raw).data),a=obj(data.attributes);
  if(data.type!=='checkout_session'||data.id!==expected.checkoutId||a.livemode!==true||
- a.reference_number!=='tw-'+expected.invoiceId||!['active','expired'].includes(String(a.status))||
+ a.reference_number!=='tw-'+expected.invoiceId||(a.status!=='active'&&a.status!=='expired')||
  !Array.isArray(a.line_items)||a.line_items.length!==1||!Array.isArray(a.payments)||a.payments.length>100||
  (a.pass_on_fees!==undefined&&a.pass_on_fees!==false))return fail();
  const line=obj(a.line_items[0]);
@@ -62,7 +62,10 @@ function project(raw:unknown,expected:ApprovedCheckout,now:number):ReadbackEvide
  // Do not infer settlement from intent status, redirect or an uncertain
  // concurrent attempt. A paid record on an expired session is inconsistent.
  if(evidence&&(uncertain||a.status!=='active'))return fail();
- return evidence;
+ if(evidence)return evidence;
+ if(uncertain)return 'waiting';
+ if(a.status==='expired')return 'expired';
+ return seen.size?'retry':'resume';
 }
 
 export function createPaymentReconciliation(config:Config,ports:Ports,http:typeof fetch,clock=Date.now){
@@ -81,7 +84,7 @@ export function createPaymentReconciliation(config:Config,ports:Ports,http:typeo
    AbortSignal.any([signal,AbortSignal.timeout(15000)]));
    if(signal.aborted)return fail();
    const evidence=project(raw,expected,clock());
-   if(!evidence)return Object.freeze({invoiceId,status:'payment-unconfirmed' as const});
+   if(typeof evidence==='string')return Object.freeze({invoiceId,status:'payment-unconfirmed' as const,next:evidence});
    if(signal.aborted)return fail();
    // A lost acknowledgement requires another independent read-back or
    // authoritative status lookup, never a second checkout or payment.

@@ -49,15 +49,43 @@ async function signed(secret,signature,body){
   return crypto.subtle.verify('HMAC',key,signature.mac,bytes);
 }
 
+function paymentMatches(payment,live,status){
+  return payment?.type==='payment'&&typeof payment.id==='string'&&/^pay_[a-zA-Z0-9_-]{1,128}$/.test(payment.id)&&
+    payment.attributes?.status===status&&(payment.attributes.livemode===undefined||payment.attributes.livemode===live);
+}
+
+function hostedPayment(session,live){
+  const a=session?.attributes;
+  if(session?.type!=='checkout_session'||typeof session.id!=='string'||!/^cs_[A-Za-z0-9_-]{1,150}$/.test(session.id)||
+     (a?.livemode!==undefined&&a.livemode!==live)||typeof a?.reference_number!=='string'||
+     !/^tw-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(a.reference_number)||
+     !Array.isArray(a.payments)||a.payments.length>100)return null;
+  const seen=new Set();
+  let paid=null;
+  for(const p of a.payments){
+    if(!paymentMatches(p,live,'failed')){
+      if(paid||!paymentMatches(p,live,'paid')||p.attributes.currency!=='PHP'||
+         !Number.isSafeInteger(p.attributes.amount)||p.attributes.amount<1)return null;
+      paid=p;
+    }
+    if(seen.has(p.id))return null;
+    seen.add(p.id);
+  }
+  return paid;
+}
+
 function project(bytes,live){
   const event=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes))?.data;
-  const attrs=event?.attributes,payment=attrs?.data;
+  const attrs=event?.attributes;
   if(event?.type!=='event'||typeof event.id!=='string'||!/^evt_[a-zA-Z0-9_-]{1,128}$/.test(event.id)||
-     attrs?.livemode!==live||!statuses.has(attrs.type)||!Number.isSafeInteger(attrs.created_at)||attrs.created_at<=0||
-     payment?.type!=='payment'||typeof payment.id!=='string'||!/^pay_[a-zA-Z0-9_-]{1,128}$/.test(payment.id)||
-     payment.attributes?.status!==statuses.get(attrs.type)||
-     (payment.attributes.livemode!==undefined&&payment.attributes.livemode!==live))return null;
-  return [Number(live),event.id,payment.id,attrs.type,attrs.created_at];
+     attrs?.livemode!==live||!Number.isSafeInteger(attrs.created_at)||attrs.created_at<=0)return null;
+  // Both success event types describe a payment. Store only the normalized
+  // outcome and provider IDs. Settlement still requires an independent read.
+  const hosted=attrs.type==='checkout_session.payment.paid';
+  const kind=hosted?'payment.paid':attrs.type;
+  const payment=hosted?hostedPayment(attrs.data,live):attrs.data;
+  if(!statuses.has(kind)||!paymentMatches(payment,live,statuses.get(kind)))return null;
+  return [Number(live),event.id,payment.id,kind,attrs.created_at];
 }
 
 async function record(db,values){

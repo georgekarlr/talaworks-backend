@@ -89,3 +89,26 @@ test('missing configuration or write failure never acknowledges an event',async(
   assert.equal(await post(body),503);
   assert.equal(rows().length,0);
 });
+
+test('hosted checkout requires a TalaWorks reference and a single matching paid payment',async()=>{
+  const {event,post,rows}=fixture();
+  const paid=event().data.attributes.data;
+  const failed={...event(false,'failed').data.attributes.data,id:'pay_2'};
+  const send=(payments:unknown[],reference='tw-00000000-0000-4000-8000-000000000001')=>{
+    const {data}=event();
+    return post(JSON.stringify({data:{...data,attributes:{...data.attributes,type:'checkout_session.payment.paid',
+      data:{type:'checkout_session',id:'cs_one',attributes:{reference_number:reference,payments}}}}}));
+  };
+  for(const list of [[],[failed],[paid,{...paid,id:'pay_other'}],[paid,paid],
+    [{...paid,attributes:{...paid.attributes,currency:'USD'}}],[{...paid,attributes:{...paid.attributes,livemode:true}}]]){
+    assert.equal(await send(list),422);
+  }
+  assert.equal(await send([paid],'foreign-order'),422);
+  assert.equal(rows().length,0);
+  assert.equal(await send([failed,paid]),204);
+  assert.equal(await send([failed,paid]),204);
+  assert.equal(rows().length,1);
+  assert.equal(rows()[0].kind,'payment.paid');
+  assert.equal(rows()[0].payment_id,'pay_1');
+  assert.doesNotMatch(JSON.stringify(rows()),/private|10000|billing|cs_one|tw-/);
+});

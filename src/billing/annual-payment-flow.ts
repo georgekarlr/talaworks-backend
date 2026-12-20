@@ -8,7 +8,7 @@ import {createPaymongoEventAuthenticator} from './paymongo-paid-event.ts';
 type Config=Parameters<typeof createCheckoutCreation>[0] & {webhookSecret:string};
 type Query=(sql:string,args:readonly unknown[])=>Promise<{rows:{value:unknown}[]}>;
 type VerifiedOwner={organizationId:string;principalId:string};
-type SavedPlan={version:number;revision:number};
+type SavedPlan={version:number;revision:number;amount?:number};
 const stepSql='select tw_billing_private.annual_checkout_step_v1($1,$2,$3,$4,$5,$6,$7,$8,$9) as value';
 const settleSql='select tw_billing_private.settle_annual_checkout_v1($1,$2,$3,$4,$5,$6,$7,$8) as value';
 const lookupSql=`select jsonb_build_object('merchantReference',merchant,'invoiceId',invoice_id,'checkoutId',checkout_id,
@@ -49,8 +49,13 @@ export function annualPaymentFlow(input:Config,query:Query,http:typeof fetch,clo
    if(!Number.isSafeInteger(revision)||!Number.isSafeInteger(version)||revision<1||version<1)return fail();
    const step=(action:string,claim:string|null=null,id:string|null=null)=>
     one(stepSql,[action,organizationId,principalId,revision,version,invoice,merchant,claim,id]);
+   async function checkedStep(action:'claim'|'resume'){
+    const row=await step(action) as Record<string,unknown>;
+    if(plan.amount!==undefined&&row.payableMinor!==plan.amount)return fail();
+    return row;
+   }
    const adapter=createCheckoutCreation(config,{
-    claim:()=>step('claim'),resume:()=>step('resume'),
+    claim:()=>checkedStep('claim'),resume:()=>checkedStep('resume'),
     observe:(_invoice,claim,_merchant,id)=>step('observe',claim,id),
     finish:(_invoice,claim,_payer,_merchant,id)=>step('finish',claim,id)
    },http);

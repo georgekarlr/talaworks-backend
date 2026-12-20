@@ -1,0 +1,34 @@
+import {ApiError} from './gateway.ts';
+import type {OnlineGateway} from './gateway.ts';
+import type {AnnualCheckoutService} from '../billing/annual-checkout-service.ts';
+
+const valid=(value:unknown):value is number=>typeof value==='number'&&Number.isSafeInteger(value)&&value>0;
+export async function checkoutCommand(service:Pick<AnnualCheckoutService,'execute'>,gateway:OnlineGateway,token:string,
+  organizationId:string,body:Record<string,unknown>,signal:AbortSignal){
+  const {action,amount,version,revision,started,lastInvoice}=body;
+  const keys=Object.keys(body).sort().join(',');
+  if(!valid(amount))throw new ApiError(400,'INVALID_REQUEST');
+  const command=action==='start'&&keys==='action,amount,lastInvoice,revision,version'&&
+    (lastInvoice===null||typeof lastInvoice==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(lastInvoice))&&valid(version)&&valid(revision)&&
+    version<=2147483647&&revision<=2147483646?{action,amount,revision,version} as const:
+    (action==='check'||action==='resume')&&keys==='action,amount,started'&&typeof started==='string'&&
+    started.length<=40&&Number.isFinite(Date.parse(started))?{action,amount,started} as const:null;
+  if(!command)throw new ApiError(400,'INVALID_REQUEST');
+  const {principalId}=await gateway.verifiedTransferActor(token);
+  // The authenticated status RPC enforces active organization ownership.
+  const status=await gateway.rpc('tw_c2_annual_payment_status',token,{p_org:organizationId});
+  if(status?.organizationId!==organizationId||status.currency!=='PHP')throw new ApiError(403,'ACCESS_DENIED');
+  if(command.action==='start'){
+    const review=await gateway.rpc('tw_c2_php_review',token,{p_org:organizationId,
+      p_version:null,p_revision:null,p_staff:null,p_db:null,p_tb:null});
+    // A tab opened before a payment was recorded cannot submit it as a new renewal.
+    if(!Array.isArray(status.receipts)||(status.receipts[0]?.invoiceId??null)!==lastInvoice||
+      status.pending!==null||review?.organizationId!==organizationId||review.currency!=='PHP'||
+      review.months!==12||!review.savedAt||review.revision!==command.revision||review.version!==command.version||
+      review.savedVersion!==command.version||review.annualMinor!==amount)throw new ApiError(409,'CONFLICT_REFRESH_AND_RETRY');
+  }else if(status.pending?.started!==command.started||status.pending.amount!==amount){
+    throw new ApiError(409,'CONFLICT_REFRESH_AND_RETRY');
+  }
+  try{return await service.execute({organizationId,principalId},command,signal);}
+  catch{throw new ApiError(503,'SERVICE_UNAVAILABLE');}
+}

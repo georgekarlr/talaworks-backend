@@ -225,3 +225,17 @@ test('account email routes are exact, independent, POST-only and share the sign-
   assert.deepEqual(f.keys,['auth:'+ip]);assert.equal(f.calls.length,1);
  }
 });
+
+test('annual checkout requires its own approval, exact origin, POST and rate limit',async()=>{
+ const f=fixture(),path='/api/v1/organizations/00000000-0000-4000-8000-000000000001/annual-checkout';
+ const env={TALAWORKS_WORKER_PUBLIC_API_REVIEWED:'true',TALAWORKS_WORKER_ORGANIZATION_REVIEWED:'true',TALAWORKS_AUTH_RATE_LIMITER:f.binding};
+ const enabled={...env,TALAWORKS_ANNUAL_CHECKOUT_REVIEWED:'true'};
+ const post={method:'POST',headers:{origin:frontend,'content-type':'application/json','cf-connecting-ip':ip},body:'{}'};
+ assert.equal((await dispatchDirectApi(request(path,post),env,frontend,f.dispatch)).status,503);
+ assert.equal((await dispatchDirectApi(request(path),enabled,frontend,f.dispatch)).status,503);
+ assert.equal((await dispatchDirectApi(request(path,{headers:{origin:frontend}}),enabled,frontend,f.dispatch)).status,405);
+ assert.equal(f.calls.length,0);
+ assert.equal((await dispatchDirectApi(request(path,post),enabled,frontend,f.dispatch)).status,200);
+ assert.deepEqual(f.keys,['organization:'+ip]);
+ assert.equal(f.calls.length,1);
+});

@@ -1,3 +1,5 @@
+import {checkoutCommand} from './annual-checkout.ts';
+import type {AnnualCheckoutService} from '../billing/annual-checkout-service.ts';
 import {staffPageRequest,staffPageProjection,staffCommandInput,staffCommandReceipt} from './staff-output-page.ts';
 import {parseOutputCommand} from '../storage/output-management-repository.ts';
 import { createServer } from 'node:http';
@@ -62,7 +64,7 @@ function authThrottle() {
     buckets.set(key,old?{...old,count:old.count+1}:{count:1,until:now+60000});
   };
 }
-export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch, attachmentService?: AttachmentService, multipartFactory?: MultipartServiceFactory, identity:IdentityRuntime=createIdentityRuntime(config,fetcher),storageAdmission?:(req:IncomingMessage,token:string)=>VerifiedActor) {
+export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch, attachmentService?: AttachmentService, multipartFactory?: MultipartServiceFactory, identity:IdentityRuntime=createIdentityRuntime(config,fetcher),storageAdmission?:(req:IncomingMessage,token:string)=>VerifiedActor,annualBilling?:Pick<AnnualCheckoutService,'execute'>) {
   const {gateway,credentials}=identity;
   const throttle=authThrottle();
   const multipartHandler=config?.multipartHttpEnabled===true&&multipartFactory?createMultipartHttpHandler(multipartFactory):undefined;
@@ -379,7 +381,7 @@ export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch, 
         }
         throw new ApiError(405,'METHOD_NOT_ALLOWED');
       }
-      if(path==='/api/v1/organizations'||review.test(path)) {
+      if(path==='/api/v1/organizations') {
         if(method==='GET') return json(res,200,await gateway.rpc('tw_c2_orgs',token));
         if(method==='POST') {
           const b=await body(req);
@@ -394,11 +396,27 @@ export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch, 
         if(Object.keys(await body(req)).length!==0)throw new ApiError(400,'INVALID_REQUEST');
         return json(res,200,await gateway.rpc('tw_c2_accept_invite',token,{p_invite:id(accept[1])}));
       }
-      const org=path.match(/^\/api\/v1\/organizations\/([^/]+)(?:\/(invitations|members|seat-priority|annual-review|annual-payment)(?:\/([^/]+))?)?$/);
+      const org=path.match(/^\/api\/v1\/organizations\/([^/]+)(?:\/(invitations|members|seat-priority|annual-review|annual-payment|annual-checkout)(?:\/([^/]+))?)?$/);
       if(org) {
         const oid=id(org[1]);
         if(!org[2] && method==='GET') return json(res,200,await gateway.rpc('tw_c2_org_detail',token,{p_org:oid}));
-        if(org[2]==='annual-payment' && !org[3] && method==='GET') return json(res,200,await gateway.rpc('tw_c2_annual_payment_status',token,{p_org:oid}));
+        if(org[2]==='annual-payment' && !org[3] && method==='GET'){
+          const status=await gateway.rpc('tw_c2_annual_payment_status',token,{p_org:oid});
+          if(annualBilling)return json(res,200,{...status,checkoutAvailable:true});
+          // Preserve the legacy read contract on deployments without payment authority.
+          const {checkoutAvailable:ignored,...readOnly}=status;
+          return json(res,200,readOnly);
+        }
+        if(org[2]==='annual-checkout'&&!org[3]&&method==='POST'){
+          if(!annualBilling)throw new ApiError(503,'SERVICE_UNAVAILABLE');
+          if(parsed.search||!origin||origin!==config?.allowedOrigin||req.headers['x-talaworks-contract']!=='2026-11-30.v1')
+            throw new ApiError(400,'INVALID_REQUEST');
+          const input=await body(req);
+          const controller=new AbortController();
+          res.once('close',()=>controller.abort());
+          const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(45000)]);
+          return json(res,200,await checkoutCommand(annualBilling,gateway,token,oid,input,signal));
+        }
         if(org[2]==='annual-review' && !org[3] && (method==='GET'||method==='POST')) {
           const data=method==='POST'?await body(req):null;
           if(method==='POST'&&(!data||Object.keys(data).sort().join(',')!=='additionalDatabaseGb,managedStorageTb,revision,staffSeats,version'||

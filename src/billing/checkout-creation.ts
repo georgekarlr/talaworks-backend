@@ -9,7 +9,7 @@ const merchant=/^[A-Za-z0-9._:-]{1,160}$/;
 const checkoutId=/^cs_[A-Za-z0-9_-]{1,150}$/;
 const methods=['qrph','gcash','card','paymaya'] as const;
 type Method=typeof methods[number];
-const returnUrl='https://talaworks.ceintelly.com/';
+const returnUrl='https://talaworks.ceintelly.com/app/settings?tab=billing';
 const endpoint='https://api.paymongo.com/v2/checkout_sessions';
 const retrieveEndpoint='https://api.paymongo.com/v1/checkout_sessions/';
 

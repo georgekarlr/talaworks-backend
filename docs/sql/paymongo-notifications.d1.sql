@@ -9,3 +9,7 @@ CREATE TABLE IF NOT EXISTS paymongo_notifications (
   received_at INTEGER NOT NULL DEFAULT (unixepoch()),
   PRIMARY KEY (live,event_id)
 ) STRICT, WITHOUT ROWID;
+
+-- Used only for a payment returned by the provider's stored checkout session.
+CREATE INDEX IF NOT EXISTS paymongo_live_paid_by_payment
+ ON paymongo_notifications(payment_id,event_id) WHERE live=1 AND kind='payment.paid';

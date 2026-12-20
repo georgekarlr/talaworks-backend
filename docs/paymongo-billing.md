@@ -1,6 +1,37 @@
 # PayMongo billing and payments implementation
 
-Selected provider: PayMongo. 2026-11-30. Private invoice and administrative settlement boundary installed in 13D20A; checkout and provider verification remain unimplemented and not deployed. TalaWorks bills only its own software, storage, capacity and negotiated services; no collection of application fees for organizations, wallet, payouts, marketplace or payment routing across other products. An authorized, eligible merchant/business representative must approve account activation and live configuration. Do not reuse another product's credentials, webhook signing secret, customer IDs, payment intents, invoices or entitlements. If a shared merchant integration is later approved, explicitly isolate product namespace, legal seller, environment, order mapping and accounting; no implicit C-Market dependency. Reuse architecture, not records or secrets.
+Selected provider: PayMongo. 2026-11-30. Private invoice and administrative settlement boundary installed in 13D20A; the annual checkout changes below are available for review and have not been deployed. TalaWorks bills only its own software, storage, capacity and negotiated services; no collection of application fees for organizations, wallet, payouts, marketplace or payment routing across other products. An authorized, eligible merchant/business representative must approve account activation and live configuration. Do not reuse another product's credentials, webhook signing secret, customer IDs, payment intents, invoices or entitlements. If a shared merchant integration is later approved, explicitly isolate product namespace, legal seller, environment, order mapping and accounting; no implicit C-Market dependency. Reuse architecture, not records or secrets.
+
+## Annual checkout review build · 20 December 2026
+
+**Production is unchanged.** The published endpoint below still handles the two payment notifications. The review build adds support for [Hosted Checkout](https://docs.paymongo.com/docs/payment-channels-hosted-checkout-quick-start) and its signed `checkout_session.payment.paid` event. Confirm that the receiver upgrade is deployed before subscribing to this additional event. A checkout session must carry a TalaWorks invoice reference and exactly one paid PHP payment. The inbox stores the same minimal payment outcome for either success event. Two signed events for one payment can produce only one receipt.
+
+The owner submits the saved revision, price version, PHP amount in centavos and latest receipt reference to the organization’s annual checkout endpoint. A newer receipt invalidates the previous review. The API verifies the owner and reads the current review again. The existing database procedure freezes the package and prevents parallel open claims. Only a confirmed failed or unused session can be reopened. A timeout, unclear provider response or expired session needs reconciliation. Never delete the open claim to allow a second payment.
+
+The public Worker requires the existing API, public and organization approvals, the separate `TALAWORKS_ANNUAL_CHECKOUT_REVIEWED` gate and a private `TALAWORKS_ANNUAL_BILLING` service binding. Without the binding or approvals, the status response omits checkout capability and the command stays closed. The private service must expose only the owner command `annualCheckout` over the binding. Keep the parameterized database adapter, merchant configuration and settlement authority private. The database routines require a privileged execution context. No privileged connection, grant or new binding was installed by this change.
+
+The private service reads the checkout stored for the claim directly from PayMongo and matches the session, invoice, payment ID, mode, PHP total, timestamp and refund and dispute state. A matching signed live event is required. The settlement transaction records payment and applies the annual term and allowances together. A redirect, failed notification or missing event cannot grant access. An owner status check can complete reconciliation. For unattended processing the private scheduler must call `reconcilePage` in batches of 20, following the returned cursor until null and restarting from null on the next run. No schedule is active in this review build.
+
+## Isolated verification
+
+Use Node 24 with the frontend and backend repositories side by side and dependencies installed. Install the test tools in a temporary directory. Run from the backend root.
+
+```sh
+tools=$(mktemp -d)
+npm install --prefix "$tools" --no-save @electric-sql/pglite@0.6.3 @tailwindcss/cli@4.3.5 playwright
+export TALAWORKS_TEST_PGLITE="$tools/node_modules/@electric-sql/pglite"
+node --test tests/annual-checkout.test.ts tests/annual-payment-flow.test.ts tests/order-review.test.ts tests/paymongo-webhook.test.ts tests/direct-api-policy.test.ts
+node scripts/check-annual-payment-journey.mjs
+export TALAWORKS_SESSION_BACKEND="$PWD"
+export TALAWORKS_SESSION_PLAYWRIGHT="$tools/node_modules/playwright"
+export TALAWORKS_ANNUAL_CSS="$tools/annual.css"
+"$tools/node_modules/.bin/playwright" install chromium
+cd ../talaworks
+"$tools/node_modules/.bin/tailwindcss" -i src/index.css -o "$TALAWORKS_ANNUAL_CSS" --minify
+node tests/browser/annual-billing.mjs
+```
+
+The fixture runs the annual review, claim, settlement and receipt SQL against temporary PostgreSQL with minimal supporting tables. It uses in-memory SQLite for the inbox and substitutes local identity, service and PayMongo transports. The browser intercepts external requests. This verifies application behavior without money, live secrets or a merchant account. Actual provider delivery, database permissions, private service deployment and scheduled recovery still need separate verification before opening checkout.
 
 ## Payment notifications · 20 December 2026
 
