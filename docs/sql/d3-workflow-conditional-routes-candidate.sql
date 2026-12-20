@@ -89,7 +89,7 @@ begin
  on (rr.org_id,rr.group_id,rr.version)=(vv.org_id,vv.group_id,vv.version)
  join tw_identity.workflow_step_instances ss on ss.visit_id=vv.id and ss.step_id=rr.step_id
  where vv.org_id=p_org and vv.group_id=p_group and vv.application_id=p_application and vv.id=p_visit and ss.id=p_step and rr.id=p_route
- and exists(select 1 from tw_identity.workflow_versions w where w.org_id=vv.org_id and w.group_id=vv.group_id and w.version=vv.version and w.sealed_at is not null);
+ and exists(select 1 from tw_identity.workflow_versions sealed where sealed.org_id=vv.org_id and sealed.group_id=vv.group_id and sealed.version=vv.version and sealed.sealed_at is not null);
  if not found then raise exception 'Route unavailable' using errcode='42501';end if;
  if r.kind<>'next_step' and role_name not in ('Owner','Manager','Approver') then raise exception 'Decision authority required' using errcode='42501';end if;
  if r.kind='next_group' then
