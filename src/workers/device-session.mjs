@@ -3,6 +3,10 @@
 const deviceTTL = 7 * 86400;
 const deviceSelector = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const deviceActions = new Set(['sign-in','refresh','sign-out']);
+const deviceFields = ['principalId','sessionId','identityId','issuer'];
+function validDeviceBinding(value) {
+  return deviceFields.every(key=>typeof value[key]==='string' && value[key].length>0);
+}
 export function deviceAction(path) {
   const action=path.slice('/api/v1/auth/device/'.length);
   return path.startsWith('/api/v1/auth/device/') && deviceActions.has(action) ? action : null;
@@ -26,7 +30,9 @@ async function deviceVault(secret,name,frontend){
       const bytes=Uint8Array.from(atob(matches[0].slice(name.length+1)),c=>c.charCodeAt(0));
       const raw=await crypto.subtle.decrypt({name:'AES-GCM',iv:bytes.slice(0,12),additionalData},key,bytes.slice(12));
       const saved=JSON.parse(new TextDecoder().decode(raw));
-      if(!Number.isSafeInteger(saved.until)||saved.until<=Date.now()||!saved.sessionId||!saved.principalId||!saved.refreshToken)throw Error();
+      // Old cookies lack the identity and issuer. Require a fresh sign-in
+      // instead of learning the original identity from a later rotation.
+      if(!Number.isSafeInteger(saved.until)||saved.until<=Date.now()||!validDeviceBinding(saved)||!saved.refreshToken)throw Error();
       return saved;
     }
   };
@@ -63,6 +69,7 @@ export async function serveDevice(request,env,frontend,identity,action,limit,nor
   const body=await input.request.json().catch(()=>null);
   if(!body||typeof body!=='object'||Array.isArray(body)||action!=='sign-in'&&Object.keys(body).length)return deny(400,'INVALID_REQUEST');
   const {gateway,credentials}=identity;
+  let issued;
   try{
     if(action==='sign-out'){
       const token=request.headers.get('authorization')?.match(/^Bearer ([A-Za-z0-9._~-]{20,8192})$/)?.[1];
@@ -73,26 +80,31 @@ export async function serveDevice(request,env,frontend,identity,action,limit,nor
     }
     const vault=await deviceVault(env.TALAWORKS_DEVICE_KEY,name,frontend);
     let until=Date.now()+deviceTTL*1000;
-    let value;
+    let saved;
     if(action==='sign-in'){
       const login=await credentials.decrypt(body,'device-sign-in');
-      value=await gateway.signIn(login.email,login.password,true);
+      issued=await gateway.signIn(login.email,login.password,true);
     }else{
-      let saved;
       try{saved=await vault.open(request.headers.get('cookie')||'');}
       catch{setCookie('',0);return deny();}
       until=saved.until;
-      value=await gateway.rotateBoundSession(saved,saved.refreshToken);
+      issued=await gateway.rotateBoundSession(saved,saved.refreshToken);
     }
-    const {refreshToken,accessToken,user,session,principal,identities,expiresIn}=value;
+    const {refreshToken,accessToken,user,session,principal,identities,expiresIn}=issued;
+    const binding={principalId:user.id,sessionId:session.sessionId,identityId:session.activeIdentityId,issuer:session.providerIssuer};
     const remaining=Math.floor((until-Date.now())/1000);
-    if(!refreshToken||remaining<1||session.authMethod!=='native_tala')return deny();
-    const sealed=await vault.seal({until,principalId:user.id,sessionId:session.sessionId,refreshToken});
+    if(!refreshToken||remaining<1||session.authMethod!=='native_tala'||!validDeviceBinding(binding)||
+        (saved&&deviceFields.some(key=>saved[key]!==binding[key]))){
+      throw Object.assign(new Error(),{status:401});
+    }
+    const sealed=await vault.seal({until,...binding,refreshToken});
     if(sealed.length>3700)throw Error();
     setCookie(sealed,remaining);
     return reply(200,{accessToken,user,session,principal,identities,expiresIn:Math.min(remaining,expiresIn),renewalVersion:2});
   }catch(e){
-    if(action==='refresh')setCookie('',0);
+    if(action==='refresh'||issued)setCookie('',0);
+    // A provider may have rotated successfully even if the cookie could not be issued.
+    if(issued?.accessToken)await gateway.signOut(issued.accessToken).catch(()=>{});
     if(e?.status===429)return deny(429,'TRY_AGAIN_LATER');
     if(e?.status===401||e?.status===403)return deny(401,action==='sign-in'?'SIGN_IN_FAILED':'SIGN_IN_REQUIRED');
     if(e?.status===400)return deny(400,'INVALID_CREDENTIAL_ENVELOPE');
