@@ -53,8 +53,10 @@ async function prepare(db){
   `);
 }
 
-export async function fixture(enabled=true){
-  const db=new PGlite();
+export async function fixture(enabled=true,monitor=false){
+  const lib=process.env.TALAWORKS_TEST_PGLITE||'@electric-sql/pglite';
+  const db=monitor?new PGlite({extensions:{pgcrypto:require(lib+(lib.startsWith('/')?'/dist/contrib/pgcrypto.cjs':'/contrib/pgcrypto')).pgcrypto}}):new PGlite();
+  const merchant=monitor?'talaworks-annual-v1':'local';
   await prepare(db);
   const sqlite=new DatabaseSync(':memory:');
   sqlite.exec(sql('paymongo-notifications.d1'));
@@ -95,11 +97,11 @@ export async function fixture(enabled=true){
       reference_number:reference,status:state,checkout_url:'https://checkout.paymongo.com/fixture',
       livemode:true,line_items:[{amount,quantity:1,currency:'PHP'}],payments:attempts}}});
   };
-  const billing=createAnnualCheckoutService({merchantReference:'local',secretKey:'sk_live_'+'offline_fixture',
+  const billing=createAnnualCheckoutService({merchantReference:merchant,secretKey:'sk_live_'+'offline_fixture',
     paymentMethods:['card']},query,inbox,provider);
   const runtime={
-    TALAWORKS_ANNUAL_STORE:annualStore('local',query),PAYMONGO_NOTIFICATIONS:inbox,
-    PAYMONGO_MERCHANT_REFERENCE:'local',PAYMONGO_METHODS:'card',PAYMONGO_SECRET_KEY:'sk_live_'+'offline_fixture',
+    TALAWORKS_ANNUAL_STORE:annualStore(merchant,query),PAYMONGO_NOTIFICATIONS:inbox,
+    PAYMONGO_MERCHANT_REFERENCE:merchant,PAYMONGO_METHODS:'card',PAYMONGO_SECRET_KEY:'sk_live_'+'offline_fixture',
     TALAWORKS_RECONCILIATION_REVIEWED:'true',TALAWORKS_ANNUAL_CHECKOUT_REVIEWED:enabled?'true':'false'
   };
   const scheduled=()=>scheduledReconciliation({...runtime,TALAWORKS_ANNUAL_CHECKOUT_REVIEWED:'false'},provider);
@@ -130,7 +132,7 @@ export async function fixture(enabled=true){
       PAYMONGO_WEBHOOK_SECRET:key,PAYMONGO_NOTIFICATIONS:inbox});
     assert.equal(result.status,204);
   }
-  return {org,user,origin,base,billing,scheduled,attempt,notify,posts:()=>posts,amount:()=>amount,expire:()=>{state='expired';},
+  return {org,user,origin,base,billing,scheduled,attempt,notify,...monitor?{db,inbox,provider,sql,query}:{},posts:()=>posts,amount:()=>amount,expire:()=>{state='expired';},
     access:()=>value('select to_jsonb(t) as value from tw_billing_private.annual_term_v1($1) t',[org]),
     close:async()=>{await new Promise(resolve=>app.close(resolve));sqlite.close();await db.close();}};
 }

@@ -38,7 +38,7 @@ function readClaim(value:unknown){
 // read of the saved checkout. Never search by amount, payer email or metadata.
 // A hosted and a direct notification can both describe the same payment.
 // Pick one signed event for the receipt. The unique payment is the identity.
-async function paidEvent(inbox:Inbox,id:string){
+export async function paidEvent(inbox:Inbox,id:string){
   const response=await inbox.prepare("SELECT event_id FROM paymongo_notifications WHERE live=1 AND payment_id=? AND kind='payment.paid' ORDER BY event_id LIMIT 1").bind(id).all();
   if(!response.success||response.results.length!==1)return fail();
   const event=(response.results[0] as {event_id:string}).event_id;

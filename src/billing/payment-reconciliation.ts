@@ -1,4 +1,4 @@
-// Inactive, server-only missed-webhook reconciliation candidate.
+// Server-only authenticated checkout readback.
 // No public route, database transport, live request on import or synthetic
 // webhook event ID. Ports must be trusted and transactionally committed.
 import {machineJsonRequest} from '../storage/machine-json-response.ts';
@@ -72,18 +72,14 @@ export function createPaymentReconciliation(config:Config,ports:Ports,http:typeo
  if(!config||typeof config.merchantReference!=='string'||!merchant.test(config.merchantReference)||
  typeof config.secretKey!=='string'||!/^sk_live_[A-Za-z0-9_-]{8,256}$/.test(config.secretKey)||
  !ports||typeof ports.target!=='function'||typeof ports.settle!=='function'||typeof http!=='function'||typeof clock!=='function')return fail();
- const merchantRef=config.merchantReference,authorization='Basic '+btoa(config.secretKey+':');
+ const merchantRef=config.merchantReference,configKey=config.secretKey;
  const {target,settle}=ports;
  return async(invoiceId:string,payerId:string,signal:AbortSignal)=>{
   try{
    if(!uuid.test(invoiceId)||!uuid.test(payerId)||signal.aborted)return fail();
    const expected=readTarget(await target(invoiceId,payerId,merchantRef),invoiceId,merchantRef);
    if(signal.aborted)return fail();
-   const raw=await machineJsonRequest(http,endpoint+encodeURIComponent(expected.checkoutId),
-   {method:'GET',headers:{authorization,accept:'application/json'}},131072,
-   AbortSignal.any([signal,AbortSignal.timeout(15000)]));
-   if(signal.aborted)return fail();
-   const evidence=project(raw,expected,clock());
+   const evidence=await readCheckoutEvidence(expected,configKey,http,signal,clock);
    if(typeof evidence==='string')return Object.freeze({invoiceId,status:'payment-unconfirmed' as const,next:evidence});
    if(signal.aborted)return fail();
    // A lost acknowledgement requires another independent read-back or
@@ -92,4 +88,14 @@ export function createPaymentReconciliation(config:Config,ports:Ports,http:typeo
    return Object.freeze({invoiceId,status:'fulfilled' as const});
   }catch{return fail();}
  };
+}
+
+export async function readCheckoutEvidence(expected:ApprovedCheckout,key:string,http:typeof fetch,signal:AbortSignal,clock=Date.now){
+   if(typeof key!=='string'||!/^sk_live_[A-Za-z0-9_-]{8,256}$/.test(key)||!checkoutId.test(expected.checkoutId))return fail();
+   const authorization='Basic '+btoa(key+':');
+   const raw=await machineJsonRequest(http,endpoint+encodeURIComponent(expected.checkoutId),
+   {method:'GET',headers:{authorization,accept:'application/json'}},131072,
+   AbortSignal.any([signal,AbortSignal.timeout(15000)]));
+   if(signal.aborted)return fail();
+   return project(raw,expected,clock());
 }
