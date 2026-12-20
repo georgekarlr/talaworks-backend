@@ -1,0 +1,93 @@
+// Notification intake only. A signed merchant-wide payment is insufficient
+// evidence of a TalaWorks invoice. Never settle a claim from this endpoint.
+export const paymongoPath='/api/v1/webhooks/paymongo';
+const encoder=new TextEncoder();
+const maximumBytes=256*1024;
+const statuses=new Map([['payment.paid','paid'],['payment.failed','failed']]);
+function answer(status){
+  const headers={'cache-control':'no-store','x-content-type-options':'nosniff'};
+  if(status===405)headers.allow='POST';
+  return new Response(null,{status,headers});
+}
+
+async function boundedBody(request){
+  if(!request.body||Number(request.headers.get('content-length'))>maximumBytes)return null;
+  const reader=request.body.getReader(),chunks=[];
+  let size=0;
+  for(;;){
+    const {done,value}=await reader.read();
+    if(done)break;
+    size+=value.byteLength;
+    if(size>maximumBytes){void reader.cancel().catch(()=>{});return null;}
+    chunks.push(value);
+  }
+  const bytes=new Uint8Array(size);
+  let offset=0;
+  for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.byteLength;}
+  return bytes;
+}
+
+function parseSignature(header){
+  if(!header||header.length>256)return null;
+  const parts=new Map();
+  for(const part of header.split(',')){
+    const match=/^(t|te|li)=([a-fA-F0-9]*)$/.exec(part.trim());
+    if(!match||parts.has(match[1]))return null;
+    parts.set(match[1],match[2]);
+  }
+  const t=parts.get('t'),te=parts.get('te'),li=parts.get('li');
+  if(!/^\d{10}$/.test(t)||Math.abs(Date.now()/1000-Number(t))>300)return null;
+  if(!!te===!!li||(te||li).length!==64)return null;
+  return {t,live:!!li,mac:Uint8Array.from((li||te).match(/../g),hex=>parseInt(hex,16))};
+}
+
+async function signed(secret,signature,body){
+  const key=await crypto.subtle.importKey('raw',encoder.encode(secret),{name:'HMAC',hash:'SHA-256'},false,['verify']);
+  const prefix=encoder.encode(signature.t+'.');
+  const bytes=new Uint8Array(prefix.length+body.length);
+  bytes.set(prefix);bytes.set(body,prefix.length);
+  return crypto.subtle.verify('HMAC',key,signature.mac,bytes);
+}
+
+function project(bytes,live){
+  const event=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes))?.data;
+  const attrs=event?.attributes,payment=attrs?.data;
+  if(event?.type!=='event'||typeof event.id!=='string'||!/^evt_[a-zA-Z0-9_-]{1,128}$/.test(event.id)||
+     attrs?.livemode!==live||!statuses.has(attrs.type)||!Number.isSafeInteger(attrs.created_at)||attrs.created_at<=0||
+     payment?.type!=='payment'||typeof payment.id!=='string'||!/^pay_[a-zA-Z0-9_-]{1,128}$/.test(payment.id)||
+     payment.attributes?.status!==statuses.get(attrs.type)||
+     (payment.attributes.livemode!==undefined&&payment.attributes.livemode!==live))return null;
+  return [Number(live),event.id,payment.id,attrs.type,attrs.created_at];
+}
+
+async function record(db,values){
+  // Batch atomically checks both first deliveries and retries. Conflicting
+  // reuse of an event ID cannot overwrite or acknowledge the original.
+  const [insert,check]=await db.batch([
+    db.prepare('INSERT INTO paymongo_notifications (live,event_id,payment_id,kind,created_at) VALUES (?,?,?,?,?) ON CONFLICT(live,event_id) DO NOTHING').bind(...values),
+    db.prepare('SELECT 1 AS matched FROM paymongo_notifications WHERE live=? AND event_id=? AND payment_id=? AND kind=? AND created_at=?').bind(...values)
+  ]);
+  if(!insert.success||!check.success)return 503;
+  return check.results[0]?.matched===1?204:409;
+}
+
+export async function receivePaymongo(request,env){
+  const url=new URL(request.url);
+  if(url.origin!=='https://talaworks-api.ceintelly.com'||url.pathname!==paymongoPath||url.search)return answer(404);
+  if(request.method!=='POST')return answer(405);
+  if(env?.TALAWORKS_WORKER_API_REVIEWED!=='true'||env.TALAWORKS_WORKER_PUBLIC_API_REVIEWED!=='true'||
+     !env.PAYMONGO_NOTIFICATIONS||typeof env.PAYMONGO_WEBHOOK_SECRET!=='string'||!env.PAYMONGO_WEBHOOK_SECRET.trim())return answer(503);
+  if(request.headers.has('content-encoding')||request.headers.has('expect')||
+     request.headers.get('content-type')?.split(';')[0].trim().toLowerCase()!=='application/json')return answer(415);
+  const signature=parseSignature(request.headers.get('paymongo-signature'));
+  if(!signature)return answer(401);
+  try{
+    const bytes=await boundedBody(request);
+    if(!bytes)return answer(413);
+    if(!await signed(env.PAYMONGO_WEBHOOK_SECRET,signature,bytes))return answer(401);
+    let values;
+    try{values=project(bytes,signature.live);}catch{return answer(400);}
+    if(!values)return answer(422);
+    return answer(await record(env.PAYMONGO_NOTIFICATIONS,values));
+  }catch{return answer(503);}
+}

@@ -1,0 +1,91 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {createHmac,randomUUID} from 'node:crypto';
+import {readFileSync} from 'node:fs';
+import {DatabaseSync} from 'node:sqlite';
+import {paymongoPath,receivePaymongo} from '../src/workers/paymongo-webhook.mjs';
+
+const origin='https://talaworks-api.ceintelly.com';
+function fixture(){
+  const db=new DatabaseSync(':memory:');
+  db.exec(readFileSync(new URL('../docs/sql/paymongo-notifications.d1.sql',import.meta.url),'utf8'));
+  const secret=randomUUID();
+  const store={
+    prepare:(sql:string)=>({bind:(...args:(string|number)[])=>()=>({success:true,results:db.prepare(sql).all(...args)})}),
+    batch:async (commands:Array<()=>unknown>)=>commands.map(run=>run())
+  };
+  const env={TALAWORKS_WORKER_API_REVIEWED:'true',TALAWORKS_WORKER_PUBLIC_API_REVIEWED:'true',
+    PAYMONGO_WEBHOOK_SECRET:secret,PAYMONGO_NOTIFICATIONS:store};
+  const rows=()=>db.prepare('SELECT * FROM paymongo_notifications').all();
+  function event(live=false,status='paid',id='evt_1'){
+    return {data:{id,type:'event',attributes:{type:'payment.'+status,livemode:live,created_at:1700000000,
+      data:{id:'pay_1',type:'payment',attributes:{status,amount:10000,currency:'PHP',billing:{email:'private@example.test'}}}}}};
+  }
+  function signature(raw:string,live=false,time=Math.floor(Date.now()/1000)){
+    const mac=createHmac('sha256',secret).update(time+'.'+raw).digest('hex');
+    return 't='+time+',te='+(live?'':mac)+',li='+(live?mac:'');
+  }
+  async function post(body:string,sig=signature(body),extra:Record<string,string>={}){
+    const req=new Request(origin+paymongoPath,{method:'POST',body,headers:{'content-type':'application/json; charset=utf-8','Paymongo-Signature':sig,...extra}});
+    const r=await receivePaymongo(req,env);
+    assert.equal(r.headers.get('cache-control'),'no-store');
+    assert.equal(await r.text(),'');
+    return r.status;
+  }
+  return {event,signature,post,env,rows};
+}
+
+test('paid and failed notifications are independent, minimal and idempotent in each mode',async()=>{
+  const {event,post,signature,rows}=fixture();
+  for(const live of [false,true])for(const status of ['paid','failed']){
+    const raw=JSON.stringify(event(live,status,'evt_'+status),null,2);
+    for(let i=0;i<2;i++)assert.equal(await post(raw,signature(raw,live)),204);
+  }
+  assert.equal(rows().length,4);
+  assert.deepEqual(rows().map(row=>row.kind).sort(),['payment.failed','payment.failed','payment.paid','payment.paid']);
+  assert.doesNotMatch(JSON.stringify(rows()),/private|10000|billing/);
+});
+test('a reused event id with conflicting payment details is never overwritten',async()=>{
+  const {post,event,rows}=fixture();
+  assert.equal(await post(JSON.stringify(event())),204);
+  assert.equal(await post(JSON.stringify(event(false,'failed'))),409);
+  assert.equal(rows()[0].kind,'payment.paid');
+});
+test('raw body, fresh timestamp, one valid signature, and matching mode are required',async()=>{
+  const {post,signature,rows,event}=fixture();
+  const body=JSON.stringify(event()),now=Math.floor(Date.now()/1000);
+  for(const sig of ['',signature(body+' '),signature(body,false,now-310),signature(body,false,now+310),
+    signature(body)+',te=abcd',signature(body).replace('li=','li='+'a'.repeat(64))]){
+    assert.equal(await post(body,sig),401);
+  }
+  assert.equal(await post(body,signature(body,true)),422);
+  assert.equal(rows().length,0);
+});
+test('only the requested events and payment status combinations are accepted',async()=>{
+  const {post,rows,event}=fixture();
+  const e=event();
+  e.data.attributes.data.attributes.status='failed';
+  assert.equal(await post(JSON.stringify(e)),422);
+  assert.equal(await post(JSON.stringify(event(false,'refunded'))),422);
+  assert.equal(await post('{'),400);
+  assert.equal(await post('a'.repeat(262145)),413);
+  assert.equal(await post('{}',undefined,{'content-encoding':'gzip'}),415);
+  assert.deepEqual(rows(),[]);
+});
+test('route is POST-only and isolated from the browser and other hosts',async()=>{
+  const {env}=fixture();
+  for(const [url,status] of [[origin+paymongoPath,405],[origin+paymongoPath+'?test=1',404],['https://other.example.test'+paymongoPath,404]] as const){
+    const response=await receivePaymongo(new Request(url),env);
+    assert.equal(response.status,status);
+    assert.equal(response.headers.has('access-control-allow-origin'),false);
+  }
+});
+test('missing configuration or write failure never acknowledges an event',async()=>{
+  const {post,event,env,rows}=fixture();
+  const body=JSON.stringify(event());
+  env.PAYMONGO_NOTIFICATIONS.batch=async()=>{throw Error('private database failure');};
+  assert.equal(await post(body),503);
+  env.PAYMONGO_WEBHOOK_SECRET='';
+  assert.equal(await post(body),503);
+  assert.equal(rows().length,0);
+});

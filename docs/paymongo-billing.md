@@ -2,6 +2,21 @@
 
 Selected provider: PayMongo. 2026-11-30. Private invoice and administrative settlement boundary installed in 13D20A; checkout and provider verification remain unimplemented and not deployed. TalaWorks bills only its own software, storage, capacity and negotiated services; no collection of application fees for organizations, wallet, payouts, marketplace or payment routing across other products. An authorized, eligible merchant/business representative must approve account activation and live configuration. Do not reuse another product's credentials, webhook signing secret, customer IDs, payment intents, invoices or entitlements. If a shared merchant integration is later approved, explicitly isolate product namespace, legal seller, environment, order mapping and accounting; no implicit C-Market dependency. Reuse architecture, not records or secrets.
 
+## Payment notifications · 20 December 2026
+
+The dedicated API now receives payment notifications. Checkout, reconciliation and entitlement activation remain separate. The original billing design below describes future work.
+
+1. In PayMongo, open **Developers → Webhooks**. Edit the existing TalaWorks endpoint if there is one, or choose **Add endpoint**.
+2. Enter `https://talaworks-api.ceintelly.com/api/v1/webhooks/paymongo` with no trailing slash or query string. Select only `payment.paid` and `payment.failed`.
+3. Save the endpoint. Check that the Worker secret `PAYMONGO_WEBHOOK_SECRET` contains the signing secret for this exact endpoint and mode. Recreating an endpoint can require a new secret. The API secret key has a different purpose. Never enter either key in the URL or in the frontend.
+4. Verify delivery in the [PayMongo dashboard](https://dashboard.paymongo.com). Expect HTTP 204 for a valid event and its exact retry. Opening the URL in a browser sends GET and returns 405. A missing, expired or invalid signature returns 401. A configuration or storage outage returns 503 so the provider can retry. For setup details see the [official webhook guide](https://docs.paymongo.com/docs/developer-tools-webhook-setup-management).
+
+The Worker verifies the timestamp and signature over the unmodified request body. Only the two requested event types and matching payment statuses are eligible. The private D1 binding `PAYMONGO_NOTIFICATIONS` keeps event and payment identifiers, mode, event type and timestamps. It never stores the raw body. Conflicting reuse of an event ID in the same mode returns 409. Paid and failed notifications never overwrite each other. Merchant-wide events do not establish that a payment belongs to TalaWorks. No invoice or subscription is updated, even for a valid paid event.
+
+For deployment, keep the existing Worker bindings and apply [the notification schema](sql/paymongo-notifications.d1.sql) to a dedicated D1 database. Bind it as `PAYMONGO_NOTIFICATIONS` on the direct API Worker. Keep both existing API review switches enabled. Run `node --test tests/paymongo-webhook.test.ts` with Node 24. The tests sign synthetic requests using disposable credentials and use in-memory SQLite.
+
+Production Worker version 33 was built from the previously deployed version 32 with only the webhook import, exact path dispatch and [receiver](../src/workers/paymongo-webhook.mjs) added. Six isolated tests passed. Public checks confirmed GET 405, unsigned and invalid signature POST 401, health and account options 200, and anonymous organization read 401. Successful delivery from PayMongo still needs verification.
+
 ## Goals and decisions
 
 Keep Personal free; Organization USD $29/month, 1 included staff member, $1 per additional distinct billable staff per payer, optional TalaWorks Storage $10/decimal TB/month only when purchased. Managed organization database included; 1 decimal GB included and $1 per additional whole GB/month are approved; tax, FX, proration and invoice terms still require merchant approval. Customer-owned file storage does not incur managed file fees. Custom licensed deployment and services quoted separately; customer-supplied DB/storage not billed as TalaWorks capacity. Billing payer never gains case access. One billing account may fund explicit allocations to multiple groups without duplicate base/member count. No demo payments, fake invoices, local/offline fallback, automatic upgrades or silent charges.
