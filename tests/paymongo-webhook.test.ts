@@ -103,7 +103,7 @@ test('hosted checkout requires a TalaWorks reference and a single matching paid 
     [{...paid,attributes:{...paid.attributes,currency:'USD'}}],[{...paid,attributes:{...paid.attributes,livemode:true}}]]){
     assert.equal(await send(list),422);
   }
-  assert.equal(await send([paid],'foreign-order'),422);
+  assert.equal(await send([paid],'tw-not-an-invoice'),422);
   assert.equal(rows().length,0);
   assert.equal(await send([failed,paid]),204);
   assert.equal(await send([failed,paid]),204);
@@ -111,4 +111,18 @@ test('hosted checkout requires a TalaWorks reference and a single matching paid 
   assert.equal(rows()[0].kind,'payment.paid');
   assert.equal(rows()[0].payment_id,'pay_1');
   assert.doesNotMatch(JSON.stringify(rows()),/private|10000|billing|cs_one|tw-/);
+});
+
+test('signed checkouts outside TalaWorks are acknowledged without storage, including on retry',async()=>{
+  const {event,env,post,signature,rows}=fixture();
+  env.PAYMONGO_NOTIFICATIONS.batch=async()=>assert.fail('unrelated event reached storage');
+  const {data}=event(true);
+  for(const reference_number of ['foreign-order',null,undefined]){
+    const body=JSON.stringify({data:{...data,attributes:{...data.attributes,type:'checkout_session.payment.paid',
+      data:{type:'checkout_session',id:'cs_other',attributes:{reference_number,payments:[data.attributes.data]}}}}});
+    assert.equal(await post(body,signature(body+' ',true)),401);
+    assert.equal(await post(body,signature(body,false)),422);
+    for(let i=0;i<2;i++)assert.equal(await post(body,signature(body,true)),204);
+  }
+  assert.equal(rows().length,0);
 });

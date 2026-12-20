@@ -54,11 +54,17 @@ function paymentMatches(payment,live,status){
     payment.attributes?.status===status&&(payment.attributes.livemode===undefined||payment.attributes.livemode===live);
 }
 
+const unrelated=Symbol('unrelated checkout');
 function hostedPayment(session,live){
   const a=session?.attributes;
   if(session?.type!=='checkout_session'||typeof session.id!=='string'||!/^cs_[A-Za-z0-9_-]{1,150}$/.test(session.id)||
-     (a?.livemode!==undefined&&a.livemode!==live)||typeof a?.reference_number!=='string'||
-     !/^tw-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(a.reference_number)||
+     !a||typeof a!=='object'||Array.isArray(a)||(a.livemode!==undefined&&a.livemode!==live))return null;
+  // The merchant also runs other applications. A valid signature does not
+  // make another product's checkout ours. Avoid repeated provider deliveries
+  // without reading its payment list, persisting any fields or granting access.
+  const ref=a.reference_number;
+  if(ref==null||typeof ref==='string'&&!ref.startsWith('tw-'))return unrelated;
+  if(typeof ref!=='string'||!/^tw-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(ref)||
      !Array.isArray(a.payments)||a.payments.length>100)return null;
   const seen=new Set();
   let paid=null;
@@ -84,6 +90,7 @@ function project(bytes,live){
   const hosted=attrs.type==='checkout_session.payment.paid';
   const kind=hosted?'payment.paid':attrs.type;
   const payment=hosted?hostedPayment(attrs.data,live):attrs.data;
+  if(payment===unrelated)return unrelated;
   if(!statuses.has(kind)||!paymentMatches(payment,live,statuses.get(kind)))return null;
   return [Number(live),event.id,payment.id,kind,attrs.created_at];
 }
@@ -115,6 +122,7 @@ export async function receivePaymongo(request,env){
     if(!await signed(env.PAYMONGO_WEBHOOK_SECRET,signature,bytes))return answer(401);
     let values;
     try{values=project(bytes,signature.live);}catch{return answer(400);}
+    if(values===unrelated)return answer(204);
     if(!values)return answer(422);
     return answer(await record(env.PAYMONGO_NOTIFICATIONS,values));
   }catch{return answer(503);}
