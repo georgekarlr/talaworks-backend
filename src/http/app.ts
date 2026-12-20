@@ -11,7 +11,7 @@ import type { CredentialPurpose } from './credentials.ts';
 import {createIdentityRuntime,type IdentityRuntime} from './identity-runtime.ts';
 import { groupDirectoryInput } from './group-directory.ts';
 import { intakeInput } from './group-intake.ts';
-import { dataIntakeInput } from './data-intake.ts';
+import { approvalPublicationInput,dataIntakeInput } from './data-intake.ts';
 import {dataProcessingInput,acknowledgmentInput} from './data-processing.ts';
 import {attachmentPlanInput,attachmentPublicationInput} from './attachment-plan.ts';
 import {parseReleasedOutputPage} from '../storage/released-output-repository.ts';
@@ -80,6 +80,8 @@ export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch, 
   const outputManagementEnabled=()=>filesEnabled&&typeof attachmentService?.outputManagement==='function';
   const outputPagesEnabled=()=>filesEnabled&&typeof attachmentService?.outputPage==='function'&&typeof attachmentService?.outputDownload==='function';
   const outputDownloadsEnabled=()=>filesEnabled&&typeof attachmentService?.outputList==='function'&&typeof attachmentService?.outputDownload==='function';
+  const approvalRulesEnabled=()=>config?.approvalRulePublicationEnabled===true&&
+    (outputManagementEnabled()||staffOutputPagesEnabled())&&(outputDownloadsEnabled()||outputPagesEnabled());
   const server=createServer(async (req,res)=>{
     let multipartRequest=false;
     try {
@@ -153,7 +155,7 @@ export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch, 
       }
       if(path==='/api/v1/auth/session' && method==='GET') return json(res,200,await gateway.rpc('tw_c2_session',token));
       if(path==='/api/v1/capabilities' && method==='GET') {
-        return json(res,200,{contractVersion:'2026-11-30.v1',capabilities:{acceptedInvitationFlow:config?.organizationRoutesReviewed!==false,organizationProfileEditing:false,organizationOwnershipTransfer:false,organizationMultiGroupAssignment:false,groupInvitationAcceptance:false,groupDirectory:config?.groupDirectoryEnabled===true,groupIntakeSettings:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true,dataIntake:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true,dataProcessing:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true,attachmentPlanning:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true&&config?.attachmentPlanningEnabled===true,attachmentDownload:Boolean(attachmentService?.download&&config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true&&config?.attachmentPlanningEnabled===true),fileLifecycle:Boolean(attachmentService?.fileLifecycle&&config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true&&config?.attachmentPlanningEnabled===true),attachmentPages:attachmentPagesEnabled(),draftAttachmentPages:draftAttachmentPagesEnabled(),approvalOutputManagement:outputManagementEnabled(),staffOutputPages:staffOutputPagesEnabled(),staffOutputTransfers:staffOutputTransfersEnabled(),attachmentMultipart:attachmentMultipartEnabled(),staffOutputMultipart:staffOutputMultipartEnabled(),approvalOutputDownloads:outputDownloadsEnabled(),releasedOutputPages:outputPagesEnabled(),attachmentTransfer:Boolean(attachmentService&&config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true&&config?.attachmentPlanningEnabled===true)}});
+        return json(res,200,{contractVersion:'2026-11-30.v1',capabilities:{acceptedInvitationFlow:config?.organizationRoutesReviewed!==false,organizationProfileEditing:false,organizationOwnershipTransfer:false,organizationMultiGroupAssignment:false,groupInvitationAcceptance:false,groupDirectory:config?.groupDirectoryEnabled===true,groupIntakeSettings:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true,dataIntake:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true,dataProcessing:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true,attachmentPlanning:config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true&&config?.attachmentPlanningEnabled===true,attachmentDownload:Boolean(attachmentService?.download&&config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true&&config?.attachmentPlanningEnabled===true),fileLifecycle:Boolean(attachmentService?.fileLifecycle&&config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true&&config?.attachmentPlanningEnabled===true),attachmentPages:attachmentPagesEnabled(),draftAttachmentPages:draftAttachmentPagesEnabled(),approvalOutputManagement:outputManagementEnabled(),approvalRulePublication:approvalRulesEnabled(),staffOutputPages:staffOutputPagesEnabled(),staffOutputTransfers:staffOutputTransfersEnabled(),attachmentMultipart:attachmentMultipartEnabled(),staffOutputMultipart:staffOutputMultipartEnabled(),approvalOutputDownloads:outputDownloadsEnabled(),releasedOutputPages:outputPagesEnabled(),attachmentTransfer:Boolean(attachmentService&&config?.groupDirectoryEnabled===true&&config?.groupIntakeSettingsEnabled===true&&config?.dataIntakeEnabled===true&&config?.dataProcessingEnabled===true&&config?.attachmentPlanningEnabled===true)}});
       }
       const fileControl=path.match(/^\/api\/v1\/organizations\/([^/]+)\/group-directory\/([^/]+)\/file-intake-control$/);
       const fileIntake=path.match(/^\/api\/v1\/file-intake\/([^/]+)\/([^/]+)\/(form|drafts)$/);
@@ -350,12 +352,30 @@ export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch, 
         if(myHistory&&method==='GET')return json(res,200,await gateway.rpc('tw_d1_my_history',token,{p_id:id(myHistory[1])}));
         throw new ApiError(405,'METHOD_NOT_ALLOWED');
       }
+      const approvalRules=path.match(/^\/api\/v1\/organizations\/([^/]+)\/group-directory\/([^/]+)\/approval-rules$/);
+      if(approvalRules){
+        if(!approvalRulesEnabled())throw new ApiError(503,'SERVICE_UNAVAILABLE');
+        if(parsed.search)throw new ApiError(400,'INVALID_REQUEST');
+        const scope={p_org:id(approvalRules[1]),p_group:id(approvalRules[2])};
+        if(method==='GET')return json(res,200,await gateway.rpc('tw_d2_approval_rules',token,scope));
+        if(method==='POST')return json(res,200,await gateway.rpc('tw_d2_publish_approval_rules',token,{...scope,...approvalPublicationInput(await body(req))}));
+        throw new ApiError(405,'METHOD_NOT_ALLOWED');
+      }
       const publish=path.match(/^\/api\/v1\/organizations\/([^/]+)\/group-directory\/([^/]+)\/publish-rules$/);
       const dataGroup=path.match(/^\/api\/v1\/data-intake\/([^/]+)\/([^/]+)\/(form|drafts)$/);
       const mine=path.match(/^\/api\/v1\/data-submissions(?:\/([^/]+)(?:\/(commands))?)?$/);
       if(publish||dataGroup||mine){
         if(!dataEnabled)throw new ApiError(503,'SERVICE_UNAVAILABLE');
-        if(publish&&method==='POST')return json(res,200,await gateway.rpc('tw_d1_publish_rules',token,{p_org:id(publish[1]),p_group:id(publish[2]),...dataIntakeInput('publish',await body(req))}));
+        if(publish&&method==='POST'){
+          const scope={p_org:id(publish[1]),p_group:id(publish[2])};
+          const input=dataIntakeInput('publish',await body(req));
+          // Older clients cannot explicitly review the loss of a document policy.
+          if(config?.approvalRulePublicationEnabled===true){
+            const current=await gateway.rpc('tw_d2_approval_rules',token,scope) as {revision?:number;approval?:{policy?:string}}|null;
+            if(current?.revision!==input.p_revision||current?.approval?.policy!=='status_only')throw new ApiError(409,'CONFLICT_REFRESH_AND_RETRY');
+          }
+          return json(res,200,await gateway.rpc('tw_d1_publish_rules',token,{...scope,...input}));
+        }
         if(dataGroup){
           const scope={p_org:id(dataGroup[1]),p_group:id(dataGroup[2])};
           if(dataGroup[3]==='form'&&method==='GET')return json(res,200,await gateway.rpc('tw_d1_data_form',token,scope));
