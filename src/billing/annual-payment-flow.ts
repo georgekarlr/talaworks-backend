@@ -1,7 +1,7 @@
 // Server-only composition. No registration on the public Worker or direct browser calls.
 // Each query must be parameterized, committed and return one row before resolving.
 import {randomUUID} from 'node:crypto';
-import {createCheckoutCreation} from './checkout-creation.ts';
+import {checkedCheckoutConfig,createCheckoutCreation} from './checkout-creation.ts';
 import {createPaymentReconciliation} from './payment-reconciliation.ts';
 import {createPaymongoEventAuthenticator} from './paymongo-paid-event.ts';
 
@@ -17,10 +17,24 @@ const lookupSql=`select jsonb_build_object('merchantReference',merchant,'invoice
  where invoice_id=$1 and merchant=$2 and checkout_id=$3 and bound`;
 const fail=():never=>{throw Error('ANNUAL_PAYMENT_UNCONFIRMED');};
 
-export function annualPaymentFlow(config:Config,query:Query,http:typeof fetch,clock=Date.now){
+function prepare(input:Config,clock:()=>number){
+ try{
+  const config=checkedCheckoutConfig(input);
+  const {merchantReference,secretKey}=config;
+  const {webhookSecret}=input;
+  // The merchant reference is written to the database. It must never be a key.
+  if(typeof webhookSecret!=='string'||webhookSecret===secretKey||webhookSecret===merchantReference||
+   /^(?:sk|pk)_(?:test|live)_/.test(webhookSecret)||/^(?:sk|pk)_(?:test|live)_/.test(merchantReference))return fail();
+  const authenticate=createPaymongoEventAuthenticator({merchantReference,webhookSecret,
+   live:true,requireExplicitRefundDisputeEvidence:true},clock);
+  return {config,authenticate};
+ }catch{return fail();}
+}
+
+export function annualPaymentFlow(input:Config,query:Query,http:typeof fetch,clock=Date.now){
+ if(typeof query!=='function'||typeof http!=='function'||typeof clock!=='function')return fail();
+ const {config,authenticate}=prepare(input,clock);
  const merchant=config.merchantReference;
- const authenticate=createPaymongoEventAuthenticator({merchantReference:merchant,webhookSecret:config.webhookSecret,
-  live:true,requireExplicitRefundDisputeEvidence:true},clock);
  async function one(sql:string,values:unknown[]){
   const {rows}=await query(sql,values);
   if(rows.length!==1||rows[0].value==null)return fail();
@@ -48,7 +62,9 @@ export function annualPaymentFlow(config:Config,query:Query,http:typeof fetch,cl
    if(signal.aborted)return fail();
    const event=authenticate(raw,signature);
    const row=await one(lookupSql,[event.invoiceId,merchant,event.checkoutId]) as Record<string,unknown>;
-   if(!row||typeof row.ownerId!=='string'||row.checkoutId!==event.checkoutId||
+   if(signal.aborted||!row||row.invoiceId!==event.invoiceId||row.merchantReference!==merchant||
+     typeof row.createdAt!=='number'||!Number.isSafeInteger(row.createdAt)||Date.parse(event.paidAt)<row.createdAt||
+     typeof row.ownerId!=='string'||row.checkoutId!==event.checkoutId||
      row.payableMinor!==event.paidMinor||row.currency!==event.currency)return fail();
    const reconcile=createPaymentReconciliation(config,{
     target:async()=>row,

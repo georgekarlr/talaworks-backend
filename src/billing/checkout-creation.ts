@@ -58,15 +58,22 @@ function readCheckout(value:unknown,claim:Claim,expectedId:string):Created{
  return Object.freeze({checkoutId:expectedId,checkoutUrl:a.checkout_url});
 }
 
-// HTTP only from a trusted server-owned merchant configuration. No automatic
-// retries; any error after the durable claim requires reconciliation.
+// Validate a single immutable snapshot before any claim, even when the caller
+// still holds references to the original configuration or method list.
+export function checkedCheckoutConfig(config:Config):Config{
+ const {merchantReference,secretKey,paymentMethods}=config;
+ if(typeof merchantReference!=='string'||!merchant.test(merchantReference)||
+ typeof secretKey!=='string'||!/^sk_live_[A-Za-z0-9_-]{8,256}$/.test(secretKey)||
+ merchantReference===secretKey||!Array.isArray(paymentMethods)||
+ paymentMethods.length<1||paymentMethods.length>methods.length)return fail();
+ const selected=Object.freeze([...paymentMethods]);
+ if(new Set(selected).size!==selected.length||selected.some(m=>!methods.includes(m)))return fail();
+ return Object.freeze({merchantReference,secretKey,paymentMethods:selected});
+}
+
+// No automatic retries. Errors after the durable claim require reconciliation.
 function createPaymongoCheckoutAdapter(config:Config,http:typeof fetch){
- if(!config||typeof config.merchantReference!=='string'||!merchant.test(config.merchantReference)||
- typeof config.secretKey!=='string'||!/^sk_live_[A-Za-z0-9_-]{8,256}$/.test(config.secretKey)||
- !Array.isArray(config.paymentMethods)||config.paymentMethods.length<1||config.paymentMethods.length>methods.length||
- new Set(config.paymentMethods).size!==config.paymentMethods.length||
- config.paymentMethods.some(m=>!methods.includes(m))||typeof http!=='function')return fail();
- const selected=Object.freeze([...config.paymentMethods]),merchantRef=config.merchantReference;
+ const selected=config.paymentMethods,merchantRef=config.merchantReference;
  const authorization='Basic '+btoa(config.secretKey+':');
  const create=async(claim:Claim,signal:AbortSignal):Promise<string>=>{
   if(signal.aborted||claim.merchantReference!==merchantRef)return fail();
@@ -93,8 +100,9 @@ function createPaymongoCheckoutAdapter(config:Config,http:typeof fetch){
 // authorization boundary, never a value selected by a browser. No transport
 // to the admin-only SQL is supplied here, and no provider URL is stored.
 export function createCheckoutCreation(config:Config,ports:Ports,http:typeof fetch){
- if(!ports||typeof ports.claim!=='function'||typeof ports.observe!=='function'||typeof ports.resume!=='function'||typeof ports.finish!=='function')return fail();
- const adapter=createPaymongoCheckoutAdapter(config,http),merchantRef=config.merchantReference;
+ if(!config||typeof http!=='function'||!ports||typeof ports.claim!=='function'||typeof ports.observe!=='function'||typeof ports.resume!=='function'||typeof ports.finish!=='function')return fail();
+ const checked=checkedCheckoutConfig(config);
+ const adapter=createPaymongoCheckoutAdapter(checked,http),merchantRef=checked.merchantReference;
  const {claim:reserve,observe,resume,finish}=ports;
  const complete=async(claim:Claim,id:string,payerId:string,signal:AbortSignal)=>{
   const result=await adapter.retrieve(claim,id,signal);

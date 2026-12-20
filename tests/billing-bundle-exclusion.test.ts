@@ -34,3 +34,13 @@ test('rejects billing composition even if present only in input graph',()=>{
 test('normalizes absolute and Windows graph paths when checking excluded modules',()=>{
  for(const path of ['/checkout/src/workers/billing-canonical-candidate.ts','C:\\checkout\\src\\workers\\billing-provider-serving.ts'])denied(fixture(compatibility,[path]));
 });
+test('rejects direct imports of inactive payment code without a billing Worker wrapper',()=>{
+ for(const entry of [compatibility,canonical]){
+  for(const name of ['annual-payment-flow','payment-reconciliation','checkout-creation','paymongo-paid-event','payment-webhook-ingress']){
+   const path='src/billing/'+name+'.ts';
+   const meta=fixture(entry);
+   denied({...meta,inputs:{...meta.inputs,[path]:{bytes:1,imports:[]}}},entry);
+   denied(fixture(entry,[path]),entry);
+  }
+ }
+});

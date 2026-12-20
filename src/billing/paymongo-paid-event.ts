@@ -51,10 +51,35 @@ export function createPaymongoEventAuthenticator(config:Readonly<{webhookSecret:
   if(typeof reference!=='string'||!/^tw-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(reference))return fail();
   if(session.type!=='checkout_session'||!id(session.id,'cs_')||
    checkout.livemode!==undefined&&checkout.livemode!==live||!Array.isArray(checkout.payments)||checkout.payments.length<1||checkout.payments.length>100)return fail();
-  const paid=checkout.payments.map(p=>obj(p)).filter(p=>obj(p.attributes).status==='paid');
+  const payments=checkout.payments.map(p=>obj(p));
+  if(strict){
+   // A single paid row is insufficient when the same notice contains a
+   // duplicate identity, a pending attempt or contradictory session state.
+   if(checkout.status!==undefined&&checkout.status!=='active'||
+    checkout.pass_on_fees!==undefined&&checkout.pass_on_fees!==false)return fail();
+   const seen=new Set<string>();
+   for(const entry of payments){
+    const attrs=obj(entry.attributes);
+    if(!id(entry.id,'pay_')||seen.has(entry.id)||entry.type!=='payment'||
+     attrs.livemode!==undefined&&attrs.livemode!==live||
+     attrs.status!=='failed'&&attrs.status!=='paid')return fail();
+    seen.add(entry.id);
+   }
+  }
+  const paid=payments.filter(p=>obj(p.attributes).status==='paid');
   if(paid.length!==1)return fail();
   const payment=paid[0],p=obj(payment.attributes);
-  if(strict&&(p.disputed!==false||!Array.isArray(p.refunds)||p.refunds.length!==0))return fail();
+  if(strict){
+   if((p.refunded!==undefined&&p.refunded!==false)||p.disputed!==false||
+    !Array.isArray(p.refunds)||p.refunds.length!==0)return fail();
+   // Some deliveries omit line items. When present they must agree with
+   // the single annual charge, independently of the later readback.
+   if(checkout.line_items!==undefined){
+    if(!Array.isArray(checkout.line_items)||checkout.line_items.length!==1)return fail();
+    const line=obj(checkout.line_items[0]);
+    if(line.amount!==p.amount||line.currency!==p.currency||line.quantity!==1)return fail();
+   }
+  }
   if(!id(payment.id,'pay_')||payment.type!==undefined&&payment.type!=='payment'||!int(p.amount,1)||p.currency!=='PHP'||
    p.livemode!==undefined&&p.livemode!==live||p.refunded===true||p.disputed===true||p.refunds!==undefined&&(!Array.isArray(p.refunds)||p.refunds.length!==0)||
    !int(p.paid_at,1)||p.paid_at*1000>now)return fail();
