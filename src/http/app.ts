@@ -12,7 +12,7 @@ import {createIdentityRuntime,type IdentityRuntime} from './identity-runtime.ts'
 import { groupDirectoryInput } from './group-directory.ts';
 import { intakeInput } from './group-intake.ts';
 import { dataIntakeInput } from './data-intake.ts';
-import {dataProcessingInput} from './data-processing.ts';
+import {dataProcessingInput,acknowledgmentInput} from './data-processing.ts';
 import {attachmentPlanInput,attachmentPublicationInput} from './attachment-plan.ts';
 import {parseReleasedOutputPage} from '../storage/released-output-repository.ts';
 import {draftPageRequest,draftPageProjection} from './draft-attachment-page.ts';
@@ -227,6 +227,14 @@ export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch, 
           return json(res,200,staffCommandReceipt(await attachmentService.staffOutputCommand(verify,submission,input.caseRevision,input.command),submission,input));
         }
         throw new ApiError(405,'METHOD_NOT_ALLOWED');
+      }
+      const acknowledgment=path.match(/^\/api\/v1\/data-submissions\/([^/]+)\/output-acknowledgment$/);
+      if(acknowledgment){
+        if(!outputPagesEnabled()&&!outputDownloadsEnabled())throw new ApiError(503,'SERVICE_UNAVAILABLE');
+        if(method!=='POST')throw new ApiError(405,'METHOD_NOT_ALLOWED');
+        if(parsed.search)throw new ApiError(400,'INVALID_REQUEST');
+        throttle('approval-output:'+req.socket.remoteAddress);
+        return json(res,200,await gateway.rpc('tw_d2_acknowledge_output',token,{p_id:id(acknowledgment[1]),...acknowledgmentInput(await body(req))}));
       }
       const outputPage=path.match(/^\/api\/v1\/data-submissions\/([^/]+)\/approval-output-pages$/);
       if(outputPage){
