@@ -7,6 +7,8 @@ import {once} from 'node:events';
 import {DatabaseSync} from 'node:sqlite';
 import {reviewedAnnualCheckout} from '../src/workers/annual-billing-boundary.ts';
 import {createApp} from '../src/http/app.ts';
+import {privateCheckout,scheduledReconciliation} from '../src/workers/private-annual-runtime.ts';
+import {annualStore} from '../src/billing/annual-store.ts';
 import {createAnnualCheckoutService} from '../src/billing/annual-checkout-service.ts';
 import {receivePaymongo,paymongoPath} from '../src/workers/paymongo-webhook.mjs';
 
@@ -56,8 +58,13 @@ export async function fixture(enabled=true){
   await prepare(db);
   const sqlite=new DatabaseSync(':memory:');
   sqlite.exec(sql('paymongo-notifications.d1'));
+  sqlite.exec(sql('annual-reconciliation.d1'));
   const inbox={
-    prepare:statement=>({bind:(...values)=>({all:async()=>({success:true,results:sqlite.prepare(statement).all(...values)})})}),
+    prepare:statement=>({bind:(...values)=>({
+      all:async()=>({success:true,results:sqlite.prepare(statement).all(...values)}),
+      first:async()=>sqlite.prepare(statement).get(...values)??null,
+      run:async()=>({success:true,meta:sqlite.prepare(statement).run(...values)})
+    })}),
     batch:commands=>Promise.all(commands.map(c=>c.all()))
   };
   const query=(s,args)=>db.query(s,[...args]);
@@ -89,10 +96,16 @@ export async function fixture(enabled=true){
       livemode:true,line_items:[{amount,quantity:1,currency:'PHP'}],payments:attempts}}});
   };
   const billing=createAnnualCheckoutService({merchantReference:'local',secretKey:'sk_live_'+'offline_fixture',
-    webhookSecret:key,paymentMethods:['card']},query,inbox,provider);
+    paymentMethods:['card']},query,inbox,provider);
+  const runtime={
+    TALAWORKS_ANNUAL_STORE:annualStore('local',query),PAYMONGO_NOTIFICATIONS:inbox,
+    PAYMONGO_MERCHANT_REFERENCE:'local',PAYMONGO_METHODS:'card',PAYMONGO_SECRET_KEY:'sk_live_'+'offline_fixture',
+    TALAWORKS_RECONCILIATION_REVIEWED:'true',TALAWORKS_ANNUAL_CHECKOUT_REVIEWED:enabled?'true':'false'
+  };
+  const scheduled=()=>scheduledReconciliation({...runtime,TALAWORKS_ANNUAL_CHECKOUT_REVIEWED:'false'},provider);
   const port=reviewedAnnualCheckout({TALAWORKS_WORKER_API_REVIEWED:'true',TALAWORKS_WORKER_PUBLIC_API_REVIEWED:'true',
     TALAWORKS_WORKER_ORGANIZATION_REVIEWED:'true',TALAWORKS_ANNUAL_CHECKOUT_REVIEWED:enabled?'true':'false',
-    TALAWORKS_ANNUAL_BILLING:{annualCheckout:billing.annualCheckout}});
+    TALAWORKS_ANNUAL_BILLING:{annualCheckout:(owner,command)=>privateCheckout(runtime,owner,command,provider)}});
   const app=createApp(settings,auth,undefined,undefined,undefined,undefined,port);
   app.listen(0,'127.0.0.1');await once(app,'listening');
   const base='http://127.0.0.1:'+app.address().port+'/api/v1/organizations/'+org;
@@ -117,7 +130,7 @@ export async function fixture(enabled=true){
       PAYMONGO_WEBHOOK_SECRET:key,PAYMONGO_NOTIFICATIONS:inbox});
     assert.equal(result.status,204);
   }
-  return {org,user,origin,base,billing,attempt,notify,posts:()=>posts,amount:()=>amount,expire:()=>{state='expired';},
+  return {org,user,origin,base,billing,scheduled,attempt,notify,posts:()=>posts,amount:()=>amount,expire:()=>{state='expired';},
     access:()=>value('select to_jsonb(t) as value from tw_billing_private.annual_term_v1($1) t',[org]),
     close:async()=>{await new Promise(resolve=>app.close(resolve));sqlite.close();await db.close();}};
 }

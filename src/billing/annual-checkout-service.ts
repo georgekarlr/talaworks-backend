@@ -1,10 +1,10 @@
 // Private composition. Only an authenticated owner handler can start or
 // reopen checkout. Background reconciliation has no checkout creation path.
-import {annualPaymentFlow} from './annual-payment-flow.ts';
+import {annualCheckoutStart,settleSql} from './annual-payment-flow.ts';
 import {createPaymentReconciliation} from './payment-reconciliation.ts';
 
-type Config=Parameters<typeof annualPaymentFlow>[0];
-type Query=Parameters<typeof annualPaymentFlow>[1];
+type Config=Parameters<typeof annualCheckoutStart>[0];
+type Query=Parameters<typeof annualCheckoutStart>[1];
 type Owner={organizationId:string;principalId:string};
 type Claim=Owner & {invoiceId:string;revision:number;version:number;amount:number;
   started:string;checkoutId:string;bound:boolean;createdAt:number};
@@ -22,7 +22,8 @@ const claims=`select jsonb_build_object('organizationId',c.org_id,'principalId',
   join tw_identity.organizations o on o.id=c.org_id and o.owner_id=c.owner_id and o.status='active'
   join tw_identity.memberships m on m.org_id=c.org_id and m.principal_id=c.owner_id and m.status='active'
   where c.merchant=$1 and not c.settled and c.checkout_id is not null`;
-const settleSql='select tw_billing_private.settle_annual_checkout_v1($1,$2,$3,$4,$5,$6,$7,$8) as value';
+export const ownerClaimSql=claims+' and c.org_id=$2 and c.owner_id=$3';
+export const pageSql=claims+' and c.bound and ($2::uuid is null or c.invoice_id>$2) order by c.invoice_id limit 20';
 
 function readClaim(value:unknown){
   const c=value as Claim;
@@ -47,7 +48,7 @@ async function paidEvent(inbox:Inbox,id:string){
 
 export function createAnnualCheckoutService(config:Config,query:Query,inbox:Inbox,http:typeof fetch,clock=Date.now){
   const fixed={...config,paymentMethods:[...config.paymentMethods]};
-  const flow=annualPaymentFlow(fixed,query,http,clock);
+  const begin=annualCheckoutStart(fixed,query,http);
   const merchant=fixed.merchantReference;
   if(!inbox||typeof inbox.prepare!=='function')return fail();
   async function verify(c:Claim,signal:AbortSignal){
@@ -72,10 +73,10 @@ export function createAnnualCheckoutService(config:Config,query:Query,inbox:Inbo
     const {organizationId,principalId}=owner;
     if(!uuid.test(organizationId)||!uuid.test(principalId)||signal.aborted||!positive(command.amount))return fail();
     if(command.action==='start'){
-      const result=await flow.begin(owner,command,signal);
+      const result=await begin(owner,command,signal);
       return {organizationId,status:'checkout' as const,checkoutUrl:result.checkoutUrl};
     }
-    const {rows}=await query(claims+' and c.org_id=$2 and c.owner_id=$3',[merchant,organizationId,principalId]);
+    const {rows}=await query(ownerClaimSql,[merchant,organizationId,principalId]);
     if(rows.length!==1)return fail();
     const c=readClaim(rows[0].value);
     if(c.organizationId!==organizationId||c.principalId!==principalId||c.amount!==command.amount||
@@ -84,16 +85,15 @@ export function createAnnualCheckoutService(config:Config,query:Query,inbox:Inbo
     if(command.action==='resume'&&(status==='retry'||status==='resume')){
       // Recheck the original frozen package and owner inside the DB before
       // handing out a fresh URL. No second provider POST.
-      const result=await flow.begin(owner,c,signal,c.invoiceId);
+      const result=await begin(owner,c,signal,c.invoiceId);
       return {organizationId,status:'checkout' as const,checkoutUrl:result.checkoutUrl};
     }
     return {organizationId,status};
   }
-  // A private job can drain pages even if the browser closed. Pass the
-  // returned cursor only within this run, then start the next run at null.
+  // A completed sweep returns null. A later run can resume a partial sweep.
   async function reconcilePage(after:string|null,signal:AbortSignal){
     if(signal.aborted||(after!==null&&!uuid.test(after)))return fail();
-    const {rows}=await query(claims+' and c.bound and ($2::uuid is null or c.invoice_id>$2) order by c.invoice_id limit 20',[merchant,after]);
+    const {rows}=await query(pageSql,[merchant,after]);
     let confirmed=0,unresolved=0;
     for(const row of rows){
       if(signal.aborted)return fail();

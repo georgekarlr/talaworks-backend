@@ -39,6 +39,7 @@ try{
   const paid=f.attempt('paid');
   await f.notify(paid,false);
   await command(check,503);
+  assert.equal((await f.scheduled()).unresolved,1);
   assert.equal((await status()).receipts.length,0);
   await f.notify(paid);await f.notify(paid);await f.notify(paid,true,true);
   f.attempt('paid',{amount:1});await command(check,503);
@@ -46,9 +47,9 @@ try{
   f.attempt('paid',{refunds:[{}]});await command(check,503);
   assert.equal((await status()).receipts.length,0);
   f.attempt('paid');
-  const batch=await f.billing.reconcilePage(null,signal);
+  const batch=await f.scheduled();
   assert.equal(batch.confirmed,1);
-  assert.equal((await f.billing.reconcilePage(null,signal)).checked,0);
+  assert.equal((await f.scheduled()).checked,0);
   await f.notify(failed);
   const confirmed=await status();
   assert.equal(confirmed.pending,null);
@@ -60,7 +61,7 @@ try{
   const latest=await request('annual-review');
   await command({...start,revision:latest.revision,amount:latest.annualMinor},409);
   assert.equal(f.posts(),1);
-  console.log('PASS owner review, stale totals, failed attempt, same checkout, signed delivery, provider checks, one receipt and annual access');
+  console.log('PASS owner review, stale totals, failed attempt, same checkout, signed delivery, provider checks, scheduled recovery, one receipt and annual access');
 }finally{await f.close();}
 
 const closed=await fixture(false);
