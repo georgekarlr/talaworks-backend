@@ -22,6 +22,9 @@ export async function checkoutCommand(service:OwnerCheckout,gateway:OnlineGatewa
   // The authenticated status RPC enforces active organization ownership.
   const status=await gateway.rpc('tw_c2_annual_payment_status',token,{p_org:organizationId});
   if(status?.organizationId!==organizationId||status.currency!=='PHP')throw new ApiError(403,'ACCESS_DENIED');
+  // A late payment on a retired order blocks every checkout command.
+  // The owner status GET and independent background reconciliation stay available.
+  if(status.paymentReview)throw new ApiError(409,'CONFLICT_REFRESH_AND_RETRY');
   if(command.action==='start'&&storage){
     if(!activeStorageBase(status)||!lastInvoice||status.receipts[0]?.invoiceId!==lastInvoice||status.pending!==null||
       !matchesStorageQuote(status,storage,command.version,command.revision,amount))throw new ApiError(409,'CONFLICT_REFRESH_AND_RETRY');

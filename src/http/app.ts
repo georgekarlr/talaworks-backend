@@ -402,7 +402,7 @@ export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch, 
         if(!org[2] && method==='GET') return json(res,200,await gateway.rpc('tw_c2_org_detail',token,{p_org:oid}));
         if(org[2]==='annual-payment' && !org[3] && method==='GET'){
           const status=await gateway.rpc('tw_c2_annual_payment_status',token,{p_org:oid});
-          if(annualBilling)return json(res,200,{...status,checkoutAvailable:true});
+          if(annualBilling)return json(res,200,{...status,checkoutAvailable:!status.paymentReview});
           // Preserve the legacy read contract on deployments without payment authority.
           const {checkoutAvailable:ignored,...readOnly}=status;
           return json(res,200,readOnly);

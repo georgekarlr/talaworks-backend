@@ -34,8 +34,8 @@ export function annualOwnerEdge(request:Request,env:Record<string,unknown>,http=
        const status=await gateway.rpc('tw_c2_annual_payment_status',token,{p_org:org});
        if(status?.organizationId!==org||status.currency!=='PHP')throw new ApiError(403,'ACCESS_DENIED');
        const {storageOffer,...summary}=status;
-       const available=service.storageAvailable&&storageOffer?{storageOffer}:{};
-       const canCheckout=!status.pending?.storage||(service.storageAvailable===true&&activeStorageBase(status));
+       const available=!status.paymentReview&&service.storageAvailable&&storageOffer?{storageOffer}:{};
+       const canCheckout=!status.paymentReview&&(!status.pending?.storage||(service.storageAvailable===true&&activeStorageBase(status)));
        return Response.json({...summary,...available,checkoutAvailable:canCheckout},{headers});
      }
      if(req.method!=='POST'||req.headers.get('origin')!==frontend||

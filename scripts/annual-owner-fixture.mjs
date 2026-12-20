@@ -7,6 +7,7 @@ import {monitorAnnualClaims} from '../src/billing/annual-monitor.ts';
 import {reviewExpiredAnnualCheckout} from '../src/billing/annual-expiry-review.ts';
 import {recoverAnnualNotifications,reviewAnnualNotification} from '../src/billing/annual-notification-recovery.ts';
 import {reviewAnnualCheckout} from '../src/billing/annual-evidence.ts';
+import {reviewLateRefund} from '../src/billing/annual-late-review.ts';
 import {ownerOperation} from '../src/workers/annual-owner-db.mjs';
 
 export async function ownerFixture({loseFirstResponse,storage=false}={}){
@@ -105,5 +106,6 @@ const ok=async(body)=>{
  const reviewExpiry=(target,review,clock=Date.now,read=http)=>reviewExpiredAnnualCheckout(env,target,review,read,clock);
  const interruptNext=method=>{loseFirstResponse=method;};
  const edge=request=>annualOwnerEdge(request,env,http);
- return {...f,headers,sign,step,privateEnv,call,ok,enable,monitor,recover,process,edge,interruptNext,reviewExpiry,reviewPayment};
+ const reviewRefund=(target,caseId,read,clock)=>reviewLateRefund(env,target,caseId,read,clock);
+ return {...f,reviewRefund,headers,sign,step,privateEnv,call,ok,enable,monitor,recover,process,edge,interruptNext,reviewExpiry,reviewPayment};
 }
