@@ -104,3 +104,47 @@ test('direct B2 callers retain their own defensive snapshot across async authori
  const pending=f.store.put(claim,source,new AbortController().signal);source.fill(0);
  assert.deepEqual(await pending,{objectId:id,generation});assert.equal(f.writes(),1);
 });
+
+test('an interrupted accepted write keeps its generation for recovery and the claim cannot be reused',async()=>{
+ const controller=new AbortController(),calls:string[]=[];
+ const repo:TransferRepository={
+  async claim(){
+   if(calls.includes('claim'))throw Error('already claimed');
+   calls.push('claim');return claim;
+  },
+  async recordStored(attempt,ref){
+   assert.equal(attempt.attemptId,claim.attemptId);
+   assert.deepEqual(ref,{objectId:id,generation});
+   calls.push('record');
+  },
+  async commitVerified(){calls.push('commit');return receipt;}
+ };
+ const storage:PrivateObjectStore={
+  destinationId,
+  async put(){calls.push('put');controller.abort();return {objectId:id,generation};},
+  reader(){return {async *read(){calls.push('read');yield bytes;}};}
+ };
+ const input={reservationId,expectedRevision:1,bytes};
+ await assert.rejects(transferAttachment(input,repo,storage,controller.signal),/ATTACHMENT_TRANSFER_UNCONFIRMED/);
+ assert.deepEqual(calls,['claim','put','record']);
+ await assert.rejects(transferAttachment(input,repo,storage),/ATTACHMENT_TRANSFER_UNCONFIRMED/);
+ assert.deepEqual(calls,['claim','put','record']);
+});
+
+test('a changed allocation or stale claim stops the transfer before any private write',async()=>{
+ for(const change of [{expectedBytes:bytes.length-1},{expectedSha256:'0'.repeat(64)},{draftRevision:2},{expiresAt:0},{destinationId:id}]){
+  const calls:string[]=[];
+  const repo:TransferRepository={
+   async claim(){calls.push('claim');return {...claim,...change};},
+   async recordStored(){calls.push('record');},
+   async commitVerified(){calls.push('commit');return receipt;}
+  };
+  const storage:PrivateObjectStore={
+   destinationId,
+   async put(){calls.push('put');return {objectId:id,generation};},
+   reader(){throw Error('unexpected read');}
+  };
+  await assert.rejects(transferAttachment({reservationId,expectedRevision:1,bytes},repo,storage),/ATTACHMENT_TRANSFER_UNCONFIRMED/);
+  assert.deepEqual(calls,['claim']);
+ }
+});
