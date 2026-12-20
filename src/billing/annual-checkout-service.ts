@@ -1,5 +1,6 @@
 // Private composition. Only an authenticated owner handler can start or
 // reopen checkout. Background reconciliation has no checkout creation path.
+import type {StorageOrder} from './storage-order.ts';
 import {annualCheckoutStart,settleSql} from './annual-payment-flow.ts';
 import {createPaymentReconciliation} from './payment-reconciliation.ts';
 
@@ -9,7 +10,7 @@ type Owner={organizationId:string;principalId:string};
 type Claim=Owner & {invoiceId:string;revision:number;version:number;amount:number;
   started:string;checkoutId:string;bound:boolean;createdAt:number};
 type Inbox={prepare:(sql:string)=>{bind:(paymentId:string)=>{all:()=>Promise<{success:boolean;results:unknown[]}>}}};
-type Command={action:'start';version:number;revision:number;amount:number;lastInvoice?:string|null}|
+type Command={action:'start';version:number;revision:number;amount:number;lastInvoice?:string|null;storage?:StorageOrder}|
   {action:'check'|'resume';started:string;amount:number};
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const positive=(n:unknown):n is number=>typeof n==='number'&&Number.isSafeInteger(n)&&n>0;
@@ -75,6 +76,7 @@ export function createAnnualCheckoutService(config:Config,query:Query,inbox:Inbo
     const {organizationId,principalId}=owner;
     if(!uuid.test(organizationId)||!uuid.test(principalId)||signal.aborted||!positive(command.amount))return fail();
     if(command.action==='start'){
+      if(command.storage)return fail(); // storage requires the signed owner command
       const result=await begin(owner,command,signal);
       return {organizationId,status:'checkout' as const,checkoutUrl:result.checkoutUrl};
     }
@@ -114,5 +116,5 @@ export function createAnnualCheckoutService(config:Config,query:Query,inbox:Inbo
 }
 export type AnnualCheckoutService=ReturnType<typeof createAnnualCheckoutService>;
 type Execute=AnnualCheckoutService['execute'];
-export type OwnerCheckout={execute:(...args:Parameters<Execute>)=>Promise<
+export type OwnerCheckout={storageAvailable?:boolean;execute:(...args:Parameters<Execute>)=>Promise<
   Awaited<ReturnType<Execute>>|{organizationId:string;status:'processing'}>};

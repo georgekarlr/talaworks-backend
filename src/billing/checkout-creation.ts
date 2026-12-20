@@ -1,6 +1,7 @@
 // Inactive server-only checkout creation candidate.
 // No route, merchant configuration, database grants or provider call on import.
 // A durable administrator-owned claim must commit before the one POST.
+import {storageOrder} from './storage-order.ts';
 import {isQrPhOnly} from './qrph.ts';
 import {machineJsonRequest} from '../storage/machine-json-response.ts';
 
@@ -14,7 +15,7 @@ const returnUrl='https://talaworks.ceintelly.com/app/settings?tab=billing';
 const endpoint='https://api.paymongo.com/v2/checkout_sessions';
 const retrieveEndpoint='https://api.paymongo.com/v1/checkout_sessions/';
 
-type Claim=Readonly<{invoiceId:string;claimId:string;merchantReference:string;payableMinor:number;currency:'PHP'}>;
+type Claim=Readonly<{label:string;invoiceId:string;claimId:string;merchantReference:string;payableMinor:number;currency:'PHP'}>;
 type Created=Readonly<{checkoutId:string;checkoutUrl:string}>;
 type Ports=Readonly<{
  // Each port must resolve only after its respective DB transaction commits.
@@ -33,7 +34,13 @@ function readClaim(value:unknown,invoiceId:string,merchantReference:string):Clai
  const v=obj(value);
  if(v.invoiceId!==invoiceId||v.merchantReference!==merchantReference||typeof v.claimId!=='string'||!uuid.test(v.claimId)||
  typeof v.payableMinor!=='number'||!Number.isSafeInteger(v.payableMinor)||v.payableMinor<1||v.currency!=='PHP')return fail();
- return Object.freeze({invoiceId,claimId:v.claimId,merchantReference,payableMinor:v.payableMinor,currency:'PHP'});
+ let label='TalaWorks Organization subscription';
+ if(v.storageKind!==undefined||v.storageUnits!==undefined){
+  const item=storageOrder({kind:v.storageKind,units:v.storageUnits,extensionId:null});
+  if(!item)return fail();
+  label='TalaWorks · '+item.units+(item.kind==='files'?' TB file storage':' GB database storage')+' · 12 months';
+ }
+ return Object.freeze({label,invoiceId,claimId:v.claimId,merchantReference,payableMinor:v.payableMinor,currency:'PHP'});
 }
 function readIdentity(value:unknown):string{
  const data=obj(obj(value).data),a=obj(data.attributes);
@@ -80,7 +87,7 @@ function createPaymongoCheckoutAdapter(config:Config,http:typeof fetch){
  const create=async(claim:Claim,signal:AbortSignal):Promise<string>=>{
   if(signal.aborted||claim.merchantReference!==merchantRef)return fail();
   const body={data:{attributes:{
-   line_items:[{name:'TalaWorks Organization subscription',amount:claim.payableMinor,currency:'PHP',quantity:1}],
+   line_items:[{name:claim.label,amount:claim.payableMinor,currency:'PHP',quantity:1}],
    payment_method_types:selected,success_url:returnUrl,cancel_url:returnUrl,
    reference_number:'tw-'+claim.invoiceId,pass_on_fees:false,send_email_receipt:false
   }}};

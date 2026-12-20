@@ -1,3 +1,4 @@
+import {activeStorageBase} from '../billing/storage-order.ts';
 import {ownerService} from '../billing/annual-owner.ts';
 import {checkoutCommand} from '../http/annual-checkout.ts';
 import {ApiError,createGateway} from '../http/gateway.ts';
@@ -32,7 +33,10 @@ export function annualOwnerEdge(request:Request,env:Record<string,unknown>,http=
      if(match[2]==='annual-payment'){
        const status=await gateway.rpc('tw_c2_annual_payment_status',token,{p_org:org});
        if(status?.organizationId!==org||status.currency!=='PHP')throw new ApiError(403,'ACCESS_DENIED');
-       return Response.json({...status,checkoutAvailable:true},{headers});
+       const {storageOffer,...summary}=status;
+       const available=service.storageAvailable&&storageOffer?{storageOffer}:{};
+       const canCheckout=!status.pending?.storage||(service.storageAvailable===true&&activeStorageBase(status));
+       return Response.json({...summary,...available,checkoutAvailable:canCheckout},{headers});
      }
      if(req.method!=='POST'||req.headers.get('origin')!==frontend||
         req.headers.get('x-talaworks-contract')!=='2026-11-30.v1')throw new ApiError(400,'INVALID_REQUEST');

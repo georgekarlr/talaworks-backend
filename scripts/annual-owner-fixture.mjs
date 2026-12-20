@@ -9,7 +9,7 @@ import {recoverAnnualNotifications,reviewAnnualNotification} from '../src/billin
 import {reviewAnnualCheckout} from '../src/billing/annual-evidence.ts';
 import {ownerOperation} from '../src/workers/annual-owner-db.mjs';
 
-export async function ownerFixture({loseFirstResponse}={}){
+export async function ownerFixture({loseFirstResponse,storage=false}={}){
 const f=await fixture(true,true);
 const {db,sql,org,origin,inbox}=f;
 const secret=randomBytes(32);
@@ -18,7 +18,7 @@ const sign=fields=>{
   const mac=createHmac('sha256',secret).update('tw-owner-v1:'+envelope).digest('hex');
   return {envelope,mac};
 };
-const privateEnv={TALAWORKS_ANNUAL_CHECKOUT_REVIEWED:'true',TALAWORKS_MONITOR_REVIEWED:'true',TALAWORKS_BILLING_DB:{}};
+const privateEnv={TALAWORKS_STORAGE_CHECKOUT_REVIEWED:String(storage),TALAWORKS_ANNUAL_CHECKOUT_REVIEWED:'true',TALAWORKS_MONITOR_REVIEWED:'true',TALAWORKS_BILLING_DB:{}};
 const client=()=>({
   on(){},connect:()=>db.exec('set session authorization tw_annual_monitor'),
   query:(query,args)=>db.query(query,args),end:()=>db.exec('set session authorization postgres')
@@ -26,6 +26,7 @@ const client=()=>({
 const step=(value,env=privateEnv)=>ownerOperation(env,'step',value,client);
 const binding={ownerStep:step,submitEvidence:value=>ownerOperation(privateEnv,'submit',value,client)};
 const env={
+  TALAWORKS_STORAGE_CHECKOUT_REVIEWED:String(storage),
   SUPABASE_URL:'https://local.supabase.co',SUPABASE_PUBLISHABLE_KEY:'sb_publishable_fixture',FRONTEND_ORIGIN:origin,
   TALAWORKS_WORKER_API_REVIEWED:'true',TALAWORKS_WORKER_PUBLIC_API_REVIEWED:'true',TALAWORKS_WORKER_ORGANIZATION_REVIEWED:'true',
   TALAWORKS_ANNUAL_CHECKOUT_REVIEWED:'true',TALAWORKS_ANNUAL_BILLING:binding,
@@ -56,7 +57,25 @@ const ok=async(body)=>{
  await db.exec('create schema extensions;create extension pgcrypto with schema extensions;');
  for(const name of ['annual-monitor','annual-evidence','annual-owner-command'])await db.exec(sql(name));
  await db.query('insert into tw_annual_monitoring.verifier_v1(secret) values($1)',[secret]);
+ if(storage){
+  const source=sql('independent-storage');
+  // Install the actual storage ledger, capacity and settlement functions
+  // without unrelated account and file transfer dependencies.
+  const part=(from,to)=>{
+    const a=source.indexOf('CREATE OR REPLACE FUNCTION tw_billing_private.'+from);
+    const b=source.indexOf('CREATE OR REPLACE FUNCTION '+to,a);
+    if(a<0||b<a)throw Error('Unexpected storage migration');
+    return source.slice(a,b);
+  };
+  await db.exec('drop function tw_billing_private.storage_schedule_v1(uuid,timestamptz);'+
+   'alter table tw_billing_private.organization_invoices add unique(invoice_id,org_id);'+
+   source.slice(0,source.indexOf('CREATE OR REPLACE FUNCTION tw_billing_private.access_v1'))+
+   part('annual_term_v1','tw_billing_private.paid_managed_bytes_v3')+
+   part('apply_confirmed_payment_v4','tw_identity.account_database_quota_v1'));
+  await db.exec(sql('storage-checkout'));
+ }
  const enable=async()=>{
+ if(storage)await db.exec('grant execute on function tw_annual_monitoring.storage_claim_v1(text,text) to tw_annual_monitor');
  await db.exec('grant execute on function tw_annual_monitoring.owner_command_v1(text,text) to tw_annual_monitor');
  };
  // Reconcile without an owner session. Keep the proof key inside the
@@ -84,6 +103,7 @@ const ok=async(body)=>{
  };
  const process=()=>db.exec('select tw_annual_monitoring.process_v1()');
  const reviewExpiry=(target,review,clock=Date.now,read=http)=>reviewExpiredAnnualCheckout(env,target,review,read,clock);
+ const interruptNext=method=>{loseFirstResponse=method;};
  const edge=request=>annualOwnerEdge(request,env,http);
- return {...f,headers,sign,step,privateEnv,call,ok,enable,monitor,recover,process,edge,reviewExpiry,reviewPayment};
+ return {...f,headers,sign,step,privateEnv,call,ok,enable,monitor,recover,process,edge,interruptNext,reviewExpiry,reviewPayment};
 }

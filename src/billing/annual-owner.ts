@@ -14,6 +14,7 @@ type OwnerStore={
 type Env=Parameters<typeof reviewAnnualCheckout>[0]&{
   TALAWORKS_ANNUAL_BILLING:OwnerStore;
   PAYMONGO_METHODS:string;
+  TALAWORKS_STORAGE_CHECKOUT_REVIEWED?:string;
 };
 type Pending=Target&{version:number;revision:number;bound:boolean};
 const denied=():never=>{throw Error('ANNUAL_OWNER_UNAVAILABLE');};
@@ -27,7 +28,8 @@ export function ownerService(env:Env,http=fetch):OwnerCheckout{
     !env.PAYMONGO_NOTIFICATIONS||!/^[0-9a-f]{64}$/.test(key))return denied();
  const config=checkedCheckoutConfig({merchantReference:annualMerchant,secretKey:env.PAYMONGO_SECRET_KEY,
    paymentMethods:annualMethods(env.PAYMONGO_METHODS)});
- return {async execute(owner,command,signal){
+ const storageAvailable=env.TALAWORKS_STORAGE_CHECKOUT_REVIEWED==='true';
+ return {storageAvailable,async execute(owner,command,signal){
    const {organizationId,principalId}=owner;
    const send=async(fields:Record<string,unknown>)=>{
      const envelope=JSON.stringify({type:'talaworks.annual.owner.v1',organizationId,principalId,
@@ -39,7 +41,9 @@ export function ownerService(env:Env,http=fetch):OwnerCheckout{
      const [action,org,actor,revision,version,invoice,merchant,claim,checkout]=args;
      if(sql!==stepSql||merchant!==annualMerchant||org!==organizationId||actor!==principalId)return denied();
      const lastInvoice=command.action==='start'?command.lastInvoice:undefined;
-     const value=await send({action,revision,version,invoice,claim,checkout,lastInvoice});
+     const storage=action==='claim'&&command.action==='start'?command.storage:undefined;
+     if(storage&&!storageAvailable)return denied();
+     const value=await send({action:storage?'storage':action,revision,version,invoice,claim,checkout,lastInvoice,storage});
      return {rows:[{value}]};
    },http);
    const open=async(plan:{revision:number;version:number},invoice?:string)=>{
