@@ -15,10 +15,21 @@ export async function verifySandbox(env,raw,http=fetch,clock=Date.now){
  check(typeof key==='string'&&/^sk_test_[A-Za-z0-9_-]{8,256}$/.test(key));
  check(typeof webhookSecret==='string'&&!/^(sk|pk)_(test|live)_/.test(webhookSecret));
  check(Number.isSafeInteger(payableMinor)&&payableMinor>=qrPhMinimumCentavos);
+ // Accept only test-channel delivery as the receiver does. A second populated
+ // signature slot is ambiguous, even when the test signature itself is valid.
+ check(typeof signature==='string'&&signature.split(',').some(field=>field.trim()==='li='));
  const merchantReference='annual-qrph-sandbox';
  const verify=createPaymongoPaidEventVerifier({live:false,webhookSecret,merchantReference,
   requireExplicitRefundDisputeEvidence:true},clock);
  const event=verify(raw,signature,{merchantReference,invoiceId,checkoutId,payableMinor,currency:'PHP',createdAt});
+ // The authenticated hosted envelope may omit method details. If provided,
+ // they must agree with the independently fetched QR Ph checkout.
+ const attrs=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(raw)).data.attributes;
+ check(Number.isSafeInteger(attrs.created_at)&&attrs.created_at>0);
+ const signed=attrs.data.attributes;
+ check(signed.payment_method_types===undefined||isQrPhOnly(signed.payment_method_types));
+ const paid=signed.payments.find(p=>p.id===event.paymentId).attributes;
+ check(paid.source===undefined||isQrPhSource(paid.source));
  const session=await machineJsonRequest(http,'https://api.paymongo.com/v1/checkout_sessions/'+encodeURIComponent(event.checkoutId),
   {method:'GET',headers:{authorization:'Basic '+btoa(key+':'),accept:'application/json'}},131072,AbortSignal.timeout(15000));
  const data=session?.data,a=data?.attributes;
@@ -43,6 +54,9 @@ export async function verifySandbox(env,raw,http=fetch,clock=Date.now){
   matched=true;
  }
  check(matched);
+ // Return only identifiers and checked values to the disposable rehearsal.
+ // Never log the event body, provider response, credentials or customer data.
+ return Object.freeze({mode:'test',...event});
 }
 
 if(import.meta.main){

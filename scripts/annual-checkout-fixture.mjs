@@ -53,10 +53,9 @@ async function prepare(db){
   `);
 }
 
-export async function fixture(enabled=true,monitor=false){
+export async function annualTestStore(monitor=false){
   const lib=process.env.TALAWORKS_TEST_PGLITE||'@electric-sql/pglite';
   const db=monitor?new PGlite({extensions:{pgcrypto:require(lib+(lib.startsWith('/')?'/dist/contrib/pgcrypto.cjs':'/contrib/pgcrypto')).pgcrypto}}):new PGlite();
-  const merchant=monitor?'talaworks-annual-v1':'local';
   await prepare(db);
   const sqlite=new DatabaseSync(':memory:');
   sqlite.exec(sql('paymongo-notifications.d1'));
@@ -71,6 +70,13 @@ export async function fixture(enabled=true,monitor=false){
   };
   const query=(s,args)=>db.query(s,[...args]);
   const value=async(s,args=[])=>(await query(s,args)).rows[0].value;
+  const close=async()=>{sqlite.close();await db.close();};
+  return {org,user,db,inbox,query,value,close};
+}
+
+export async function fixture(enabled=true,monitor=false){
+  const {db,inbox,query,value,close}=await annualTestStore(monitor);
+  const merchant=monitor?'talaworks-annual-v1':'local';
   const auth=async(url,init)=>{
     const path=new URL(url).pathname;
     if(path==='/auth/v1/user')return Response.json({id:user,email:'owner@example.test',email_confirmed_at:'2026-01-01'});
@@ -142,5 +148,5 @@ export async function fixture(enabled=true,monitor=false){
   }
   return {org,user,origin,base,billing,scheduled,attempt,notify,...monitor?{db,inbox,provider,sql,query,auth}:{},posts:()=>posts,amount:()=>amount,expire:()=>{state='expired';},
     access:()=>value('select (select to_jsonb(t) from tw_billing_private.annual_term_v1($1) t) as value',[org]),
-    close:async()=>{await new Promise(resolve=>app.close(resolve));sqlite.close();await db.close();}};
+    close:async()=>{await new Promise(resolve=>app.close(resolve));await close();}};
 }

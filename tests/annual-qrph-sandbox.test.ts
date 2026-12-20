@@ -11,7 +11,7 @@ const checkout={id:'cs_example',type:'checkout_session',attributes:{livemode:fal
  reference_number:'tw-'+invoice,payment_method_types:['qrph'],payments:[payment],
  line_items:[{quantity:1,currency:'PHP',amount:15000}]}};
 const body=Buffer.from(JSON.stringify({data:{id:'evt_example',type:'event',
- attributes:{type:'checkout_session.payment.paid',livemode:false,data:checkout}}}));
+ attributes:{type:'checkout_session.payment.paid',created_at:now,livemode:false,data:checkout}}}));
 const mac=createHmac('sha256',secret).update(now+'.').update(body).digest('hex');
 const settings={PAYMONGO_SECRET_KEY_TEST:key,PAYMONGO_WEBHOOK_SECRET_TEST:secret,
  QRPH_TEST_INVOICE:invoice,QRPH_TEST_CHECKOUT:checkout.id,QRPH_TEST_SIGNATURE:'t='+now+',te='+mac+',li=',
@@ -25,12 +25,16 @@ test('the sandbox check reads only the matched test checkout once',async()=>{
   return Response.json({data:checkout});
  },clock);
  assert.deepEqual(calls,[['https://api.paymongo.com/v1/checkout_sessions/cs_example','GET','manual']]);
- assert.equal(result,undefined);
+ assert.deepEqual(result,{mode:'test',merchantReference:'annual-qrph-sandbox',invoiceId:invoice,
+  checkoutId:checkout.id,paymentId:payment.id,eventId:'evt_example',paidMinor:15000,currency:'PHP',
+  paidAt:new Date((now-1)*1000).toISOString()});
+ assert.ok(Object.isFrozen(result));
 });
 
 test('live or missing keys, invalid signatures and mismatched orders stop before provider I/O',async()=>{
  let requests=0;
  for(const patch of [{PAYMONGO_SECRET_KEY_TEST:'sk_live_'+'offline_fixture'},{PAYMONGO_SECRET_KEY_TEST:undefined},
+  {QRPH_TEST_SIGNATURE:settings.QRPH_TEST_SIGNATURE+mac},
   {QRPH_TEST_SIGNATURE:'t='+now+',te=,li='+mac},{QRPH_TEST_CHECKOUT:'cs_other'},{QRPH_TEST_CENTAVOS:'14999'}]){
   await assert.rejects(verifySandbox({...settings,...patch},body,async()=>{requests++;throw Error("unexpected request");},clock));
  }
@@ -45,4 +49,18 @@ test('sandbox rejects live, ambiguous, non-QR Ph or inconsistent readback',async
   await assert.rejects(verifySandbox(settings,body,async()=>Response.json({
    data:{...checkout,attributes:{...checkout.attributes,...patch}}}),clock));
  }
+});
+
+test('contradictions on a signed test notification prevent a checkout lookup',async()=>{
+ let calls=0;
+ for(const patch of [{payment_method_types:['qrph','card']},{payments:[{...payment,
+  attributes:{...payment.attributes,source:{type:'card'}}}]}]){
+  const message=JSON.parse(body.toString());
+  Object.assign(message.data.attributes.data.attributes,patch);
+  const raw=Buffer.from(JSON.stringify(message));
+  const digest=createHmac('sha256',secret).update(now+'.').update(raw).digest('hex');
+  const env={...settings,QRPH_TEST_SIGNATURE:'t='+now+',te='+digest+',li='};
+  await assert.rejects(verifySandbox(env,raw,async()=>{calls++;throw Error('unexpected request');},clock));
+ }
+ assert.equal(calls,0);
 });
