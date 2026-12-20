@@ -4,6 +4,7 @@ import {randomBytes,createHmac} from 'node:crypto';
 import {fixture} from './annual-checkout-fixture.mjs';
 import {annualOwnerEdge} from '../src/workers/annual-owner-edge.ts';
 import {monitorAnnualClaims} from '../src/billing/annual-monitor.ts';
+import {reviewExpiredAnnualCheckout} from '../src/billing/annual-expiry-review.ts';
 import {reviewAnnualCheckout} from '../src/billing/annual-evidence.ts';
 import {ownerOperation} from '../src/workers/annual-owner-db.mjs';
 
@@ -59,16 +60,18 @@ const ok=async(body)=>{
  };
  // Reconcile without an owner session. Keep the proof key inside the
  // reader and run the scan as the restricted monitor, just as in the Worker.
+ const reviewPayment=target=>reviewAnnualCheckout(env,target,http);
  const monitor=async()=>{
    const connection=client();
    await connection.connect();
    try{
      return await monitorAnnualClaims(inbox,connection.query,{
-       reviewAnnualCheckout:target=>reviewAnnualCheckout(env,target,http)
+       reviewAnnualCheckout:reviewPayment
      });
    }finally{await connection.end();}
  };
  const process=()=>db.exec('select tw_annual_monitoring.process_v1()');
+ const reviewExpiry=(target,review,clock=Date.now,read=http)=>reviewExpiredAnnualCheckout(env,target,review,read,clock);
  const edge=request=>annualOwnerEdge(request,env,http);
- return {...f,headers,sign,step,privateEnv,call,ok,enable,monitor,process,edge};
+ return {...f,headers,sign,step,privateEnv,call,ok,enable,monitor,process,edge,reviewExpiry,reviewPayment};
 }

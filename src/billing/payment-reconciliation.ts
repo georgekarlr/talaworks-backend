@@ -94,12 +94,43 @@ export function createPaymentReconciliation(config:Config,ports:Ports,http:typeo
  };
 }
 
-export async function readCheckoutEvidence(expected:ApprovedCheckout,key:string,http:typeof fetch,signal:AbortSignal,clock=Date.now,method?:'qrph'){
+async function retrieve(expected:ApprovedCheckout,key:string,http:typeof fetch,signal:AbortSignal){
    if(typeof key!=='string'||!/^sk_live_[A-Za-z0-9_-]{8,256}$/.test(key)||!checkoutId.test(expected.checkoutId))return fail();
    const authorization='Basic '+btoa(key+':');
    const raw=await machineJsonRequest(http,endpoint+encodeURIComponent(expected.checkoutId),
    {method:'GET',headers:{authorization,accept:'application/json'}},131072,
    AbortSignal.any([signal,AbortSignal.timeout(15000)]));
    if(signal.aborted)return fail();
-   return project(raw,expected,clock(),method);
+   return raw;
+}
+
+export async function readCheckoutEvidence(expected:ApprovedCheckout,key:string,http:typeof fetch,signal:AbortSignal,clock=Date.now,method?:'qrph'){
+ const raw=await retrieve(expected,key,http,signal);
+ return project(raw,expected,clock(),method);
+}
+
+// A separate, fresh authenticated lookup for a reviewed release. A failed
+// attempt still needs to be consistent with this QR Ph order. A code timeout
+// or any open payment intent is insufficient to retire a checkout.
+export async function requireUnpaidExpiry(expected:ApprovedCheckout,key:string,http:typeof fetch,signal:AbortSignal,clock=Date.now){
+ const raw=await retrieve(expected,key,http,signal);
+ if(project(raw,expected,clock(),'qrph')!=='expired')return fail();
+ const a=obj(obj(obj(raw).data).attributes);
+ function failed(payment:unknown){
+  const entry=obj(payment),attrs=obj(entry.attributes);
+  if(entry.type!=='payment'||typeof entry.id!=='string'||!paymentId.test(entry.id)||
+    attrs.status!=='failed'||attrs.livemode!==true||attrs.currency!=='PHP'||
+    attrs.amount!==expected.payableMinor||!isQrPhSource(attrs.source)||attrs.paid_at!=null||
+    attrs.disputed!==false||!Array.isArray(attrs.refunds)||attrs.refunds.length||
+    (attrs.refunded!==undefined&&attrs.refunded!==false))return fail();
+  return entry.id;
+ }
+ const failures=new Set((a.payments as unknown[]).map(failed));
+ if(a.payment_intent!=null){
+  const intent=obj(a.payment_intent),attrs=obj(intent.attributes);
+  if(intent.type!=='payment_intent'||attrs.status!=='cancelled'||attrs.livemode!==true||
+    attrs.amount!==expected.payableMinor||attrs.currency!=='PHP'||!Array.isArray(attrs.payments)||
+    attrs.payments.length>failures.size)return fail();
+  for(const attempt of attrs.payments)if(!failures.delete(failed(attempt)))return fail();
+ }
 }
