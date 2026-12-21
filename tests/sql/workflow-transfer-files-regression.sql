@@ -335,5 +335,19 @@ begin
  if jsonb_array_length(p->'items')<>1 or p#>>'{items,0,visitId}' is distinct from v::text
   or p#>>'{items,0,groupId}' is distinct from c.dest::text or p#>>'{items,0,read}' is distinct from 'false'
  then raise exception 'Decision not scoped to receiving visit';end if;
+ update tw_identity.data_intake_gate set workflow_retention_enabled=true,workflow_owner_deletion_enabled=true where singleton;
+ perform admission_test.as_actor(1);
+ begin perform tw_identity.workflow_retention_page(c.org,c.dest,'closed',null,5);
+  raise exception 'Organization owner viewed another group';exception when insufficient_privilege then null;end;
+ p:=tw_identity.workflow_retention_page(c.org,c.g,'closed',null,5)#>'{items,0}';
+ if p->>'visitId' is distinct from c.visit::text or p->>'chargedBytes' is distinct from '6' then raise exception 'Missing retained file';end if;
+ perform tw_identity.workflow_retention_command(c.org,c.g,c.visit,(p->>'visitRevision')::int,0,'archive','Transfer closed',null,gen_random_uuid(),true);
+ insert into tw_identity.workflow_retention_checks(visit_id,revision,visit_revision,valid_until,retain_until,external_hold,active_links,shared_references,unsettled)
+ values(c.visit,1,(p->>'visitRevision')::int,now()+interval '1 hour',now(),false,0,0,false) returning id into k;
+ perform tw_identity.workflow_retention_command(c.org,c.g,c.visit,(p->>'visitRevision')::int,1,'request_deletion','Review complete',k,gen_random_uuid(),true);
+ if tw_identity.destination_charged_bytes(c.storage_id)<>6 then raise exception 'Pending request reclaimed space';end if;
+ perform admission_test.as_actor(2);
+ if tw_identity.workflow_my_decisions(c.org,null,5)#>>'{items,0,visitId}' is distinct from v::text
+ then raise exception 'Source request hid receiving decision';end if;
 end $$;
 rollback;

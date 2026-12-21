@@ -27,7 +27,7 @@ declare org uuid:='20000000-0000-4000-8000-000000000001';g uuid:=gen_random_uuid
  s2 uuid:=gen_random_uuid();r1 uuid:=gen_random_uuid();r2 uuid:=gen_random_uuid();r3 uuid:=gen_random_uuid();r4 uuid:=gen_random_uuid();
  rule jsonb;form jsonb;definition jsonb;conditions jsonb;bad jsonb;p jsonb;q jsonb;role_name text;
 begin
- if exists(select 1 from tw_identity.data_intake_gate where workflow_conditional_admission_enabled or workflow_decisions_enabled) then raise exception 'Admission open by default';end if;
+ if exists(select 1 from tw_identity.data_intake_gate where workflow_conditional_admission_enabled or workflow_decisions_enabled or workflow_retention_enabled) then raise exception 'Admission open by default';end if;
  foreach role_name in array array['anon','authenticated','tw_attachment_service','tw_attachment_cleanup'] loop
   if has_function_privilege(role_name,'tw_identity.workflow_initial_admission(uuid,uuid,integer,integer,boolean)','execute')
    or has_function_privilege(role_name,'tw_identity.workflow_applicant_admission(uuid,uuid)','execute')
@@ -60,7 +60,7 @@ begin
    'routes',jsonb_build_array(jsonb_build_object('routeId',r1,'when',rule)),'fallbackRouteIds',jsonb_build_array(r2)))),
   jsonb_build_object('stepId',s2,'additional','[]'::jsonb,'primary',jsonb_build_object('templateId',additional_id,'conditions',jsonb_build_object(
    'visibility','[]'::jsonb,'routes','[]'::jsonb,'fallbackRouteIds',jsonb_build_array(r3,r4))))));
- update tw_identity.data_intake_gate set workflow_decisions_enabled=true,workflow_outcome_directions_enabled=true,workflow_publication_enabled=true,workflow_advanced_publication_enabled=true,
+ update tw_identity.data_intake_gate set workflow_retention_enabled=true,workflow_owner_deletion_enabled=true,workflow_decisions_enabled=true,workflow_outcome_directions_enabled=true,workflow_publication_enabled=true,workflow_advanced_publication_enabled=true,
   workflow_instances_enabled=true,workflow_guidance_enabled=true,workflow_history_enabled=true,workflow_transitions_enabled=true,workflow_advanced_routes_enabled=true where singleton;
  perform admission_test.as_actor(1);
  bad:=jsonb_set(definition,'{steps,0,primary,definition,fields,1,required}','false');
