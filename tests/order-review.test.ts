@@ -21,12 +21,12 @@ const invoiceId=randomUUID(),payerId=randomUUID(),claimId=randomUUID(),checkoutI
 const amount=123456, now=1800000000000;
 const claim={invoiceId,claimId,merchantReference,payableMinor:amount,currency:'PHP' as const};
 const target={...claim,checkoutId,createdAt:now-10000};
-const cfg={merchantReference,secretKey:['sk','live','synthetic_fixture_only'].join('_'),paymentMethods:['card'] as const};
+const cfg={merchantReference,secretKey:['sk','live','synthetic_fixture_only'].join('_'),paymentMethods:['qrph'] as const};
 const signal=new AbortController().signal;
-const payment={type:'payment',id:'pay_fixture',attributes:{status:'paid',amount,currency:'PHP',refunded:false,disputed:false,refunds:[],paid_at:now/1000-2}};
+const payment={type:'payment',id:'pay_fixture',attributes:{status:'paid',source:{type:'qrph'},amount,currency:'PHP',refunded:false,disputed:false,refunds:[],paid_at:now/1000-2}};
 const session=(payments:unknown[]=[])=>({data:{type:'checkout_session',id:checkoutId,attributes:{
  livemode:true,status:'active',reference_number:'tw-'+invoiceId,checkout_url:'https://checkout.paymongo.com/fixture',
- line_items:[{amount,currency:'PHP',quantity:1}],payments}}});
+ payment_method_types:['qrph'],line_items:[{amount,currency:'PHP',quantity:1}],payments}}});
 test('a reviewed price must match the retrieved session before handoff. Resume never posts a second time',async()=>{
  let created=0,finished=0;
  const provider:typeof fetch=async(url,init)=>{
@@ -34,6 +34,7 @@ test('a reviewed price must match the retrieved session before handoff. Resume n
   if(init?.method==='POST'){
    created++;assert.equal(url,'https://api.paymongo.com/v2/checkout_sessions');
    const attrs=JSON.parse(String(init.body)).data.attributes;
+   assert.deepEqual(attrs.payment_method_types,['qrph']);
    assert.equal(attrs.line_items[0].amount,amount);assert.equal(attrs.reference_number,'tw-'+invoiceId);assert.equal(attrs.pass_on_fees,false);
   }else assert.equal(url,'https://api.paymongo.com/v1/checkout_sessions/'+checkoutId);
   return Response.json(session());
@@ -50,7 +51,7 @@ test('a reviewed price must match the retrieved session before handoff. Resume n
 test('mismatched amounts, disputes, refunds or duplicate payments cannot settle',async()=>{
  let count=0;
  const read=(items:unknown[])=>createPaymentReconciliation(cfg,{target:async()=>target,settle:async()=>{count++;return invoiceId;}},async()=>Response.json(session(items)),()=>now)(invoiceId,payerId,signal);
- for(const changes of [{amount:1},{currency:'USD'},{disputed:true},{refunded:true},{refunds:[{}]},{livemode:false}]){
+ for(const changes of [{amount:1},{currency:'USD'},{source:{type:'card'}},{disputed:true},{refunded:true},{refunds:[{}]},{livemode:false}]){
   await assert.rejects(read([{...payment,attributes:{...payment.attributes,...changes}}]));
  }
  await assert.rejects(read([payment,payment]));
