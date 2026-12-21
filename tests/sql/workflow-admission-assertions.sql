@@ -136,3 +136,82 @@ begin
  if jsonb_array_length(tw_identity.workflow_my_decisions(o,null,5)->'items')<>0 then raise exception 'Frozen approval visible';end if;
 end $$;
 rollback;
+
+-- Synthetic digests only. Exercise public reads with no authenticated actor.
+begin;
+do $$
+declare v tw_identity.workflow_visits%rowtype;n tw_identity.workflow_decision_notices%rowtype;
+ a text:=repeat('a',64);b text:=repeat('b',64);c text:=repeat('c',64);d text:=repeat('d',64);p jsonb;q jsonb;link uuid;role_name text;
+begin
+ select * into strict n from tw_identity.workflow_decision_notices;
+ select * into strict v from tw_identity.workflow_visits where id=n.visit_id;
+ foreach role_name in array array['anon','authenticated','tw_attachment_service','tw_attachment_cleanup'] loop
+  if has_table_privilege(role_name,'tw_identity.workflow_status_links','SELECT,INSERT,UPDATE,DELETE')
+   or has_function_privilege(role_name,'tw_identity.workflow_shared_status(text)','EXECUTE')
+   or has_function_privilege(role_name,'tw_identity.workflow_status_share(uuid,uuid,uuid,uuid,uuid,text,text,uuid,boolean)','EXECUTE')
+  then raise exception 'Sharing rights exposed';end if;
+ end loop;
+ perform admission_test.as_actor(2);
+ begin perform tw_identity.workflow_status_share(n.org_id,v.group_id,n.application_id,v.id,n.id,'create',a,null,true);
+  raise exception 'Sharing default open';exception when insufficient_privilege then null;end;
+ update tw_identity.data_intake_gate set workflow_status_sharing_enabled=true where singleton;
+ begin perform tw_identity.workflow_status_share(n.org_id,v.group_id,n.application_id,v.id,n.id,'create',a,null,true);
+  raise exception 'Missing policy';exception when insufficient_privilege then null;end;
+ insert into tw_identity.workflow_status_policies values(v.org_id,v.group_id,v.version);
+ begin perform tw_identity.workflow_status_share(n.org_id,v.group_id,n.application_id,v.id,n.id,'create',a,null,false);
+  raise exception 'Missing consent';exception when invalid_parameter_value then null;end;
+ p:=tw_identity.workflow_status_share(n.org_id,v.group_id,n.application_id,v.id,n.id,'create',a,null,true);
+ link:=(p->>'linkId')::uuid;
+ if p ?| array['secret','token','token_digest'] or link is null then raise exception 'Private share receipt';end if;
+ begin perform tw_identity.workflow_status_share(n.org_id,v.group_id,n.application_id,v.id,n.id,'create',b,null,true);
+  raise exception 'Second simultaneous link';exception when insufficient_privilege then null;end;
+ perform set_config('request.jwt.claims','{}',true);
+ if tw_identity.workflow_shared_status(a) is distinct from '{"status":"approved"}'::jsonb
+  or tw_identity.workflow_shared_status(b) is not null then raise exception 'Unexpected public projection';end if;
+ perform admission_test.as_actor(4);
+ begin perform tw_identity.workflow_status_share(n.org_id,v.group_id,n.application_id,v.id,n.id,'revoke',null,link,true);
+  raise exception 'Wrong actor revoked';exception when insufficient_privilege then null;end;
+ perform admission_test.as_actor(2);
+ q:=tw_identity.workflow_status_share(n.org_id,v.group_id,n.application_id,v.id,n.id,'revoke',null,link,true);
+ if q->>'linkId' is not null or tw_identity.workflow_shared_status(a) is not null or
+  tw_identity.workflow_status_share(n.org_id,v.group_id,n.application_id,v.id,n.id,'revoke',null,link,true) is distinct from q
+  or (select count(*) from tw_identity.audit where event='workflow_status_link_revoked')<>1
+ then raise exception 'Revocation replay failed';end if;
+ insert into tw_identity.workflow_status_links(visit_id,token_digest,issued_at,expires_at)
+ values(v.id,b,now()-interval '2 hours',now()-interval '1 hour');
+ if tw_identity.workflow_shared_status(b) is not null then raise exception 'Expired link';end if;
+ perform tw_identity.workflow_status_share(n.org_id,v.group_id,n.application_id,v.id,n.id,'create',c,null,true);
+ perform tw_identity.workflow_status_share(n.org_id,v.group_id,n.application_id,v.id,n.id,'revoke',null,link,true);
+ if tw_identity.workflow_shared_status(c) is null then raise exception 'Older revocation removed replacement';end if;
+ perform admission_test.as_actor(1);
+ perform tw_identity.workflow_retention_command(v.org_id,v.group_id,v.id,v.revision,0,'archive','Review',null,gen_random_uuid(),true);
+ insert into tw_identity.workflow_retention_checks(visit_id,revision,visit_revision,valid_until,retain_until,external_hold,active_links,shared_references,unsettled)
+ values(v.id,1,v.revision,now()+interval '1 hour',now(),false,0,0,false) returning id into link;
+ p:=tw_identity.workflow_retention_page(v.org_id,v.group_id,'archived',null,5);
+ if p#>'{items,0,blockers}' is distinct from '["live_links"]'::jsonb then raise exception 'Active share missing from review';end if;
+ begin perform tw_identity.workflow_retention_command(v.org_id,v.group_id,v.id,v.revision,1,'request_deletion','Review',link,gen_random_uuid(),true);
+  raise exception 'Deletion despite sharing';exception when insufficient_privilege then null;end;
+ perform tw_identity.workflow_retention_command(v.org_id,v.group_id,v.id,v.revision,1,'hold','Hold',null,gen_random_uuid(),true);
+ perform tw_identity.workflow_retention_command(v.org_id,v.group_id,v.id,v.revision,2,'release_hold','Release',null,gen_random_uuid(),true);
+ if tw_identity.workflow_shared_status(c) is not null then raise exception 'Released hold revived link';end if;
+ perform admission_test.as_actor(2);
+ perform tw_identity.workflow_status_share(n.org_id,v.group_id,n.application_id,v.id,n.id,'create',d,null,true);
+ delete from tw_identity.workflow_status_policies where group_id=v.group_id;
+ insert into tw_identity.workflow_status_policies values(v.org_id,v.group_id,v.version);
+ if tw_identity.workflow_shared_status(d) is not null then raise exception 'Policy change revived link';end if;
+ perform tw_identity.workflow_status_share(n.org_id,v.group_id,n.application_id,v.id,n.id,'create',repeat('e',64),null,true);
+ insert into tw_identity.workflow_retention_checks(visit_id,revision,visit_revision,valid_until,retain_until,external_hold,active_links,shared_references,unsettled)
+ values(v.id,3,v.revision,now()+interval '1 hour',now(),true,0,0,false);
+ begin perform tw_identity.workflow_status_share(n.org_id,v.group_id,n.application_id,v.id,n.id,'create',repeat('f',64),null,true);
+  raise exception 'External hold allowed sharing';exception when insufficient_privilege then null;end;
+ insert into tw_identity.workflow_retention_checks(visit_id,revision,visit_revision,valid_until,retain_until,external_hold,active_links,shared_references,unsettled)
+ values(v.id,3,v.revision,now()+interval '1 hour',now(),false,0,0,false);
+ if tw_identity.workflow_shared_status(repeat('e',64)) is not null then raise exception 'Cleared external hold revived link';end if;
+ perform tw_identity.workflow_status_share(n.org_id,v.group_id,n.application_id,v.id,n.id,'create',repeat('f',64),null,true);
+ update tw_identity.data_intake_gate set workflow_instances_enabled=false where singleton;
+ if tw_identity.workflow_shared_status(repeat('f',64)) is not null then raise exception 'Inactive workflow exposed';end if;
+ update tw_identity.data_intake_gate set workflow_instances_enabled=true,workflow_status_sharing_enabled=false where singleton;
+ update tw_identity.data_intake_gate set workflow_status_sharing_enabled=true where singleton;
+ if tw_identity.workflow_shared_status(repeat('f',64)) is not null then raise exception 'Shutdown revived link';end if;
+end $$;
+rollback;

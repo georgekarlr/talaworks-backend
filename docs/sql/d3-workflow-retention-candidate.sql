@@ -36,6 +36,11 @@ create trigger workflow_retention_event_immutable before update or delete on tw_
 create trigger workflow_retention_check_immutable before update or delete on tw_identity.workflow_retention_checks
  for each row execute function tw_identity.workflow_immutable_record();
 
+create trigger workflow_hold_revoke after insert on tw_identity.workflow_retention_events
+ for each row when (new.action='hold') execute function tw_identity.workflow_close_status_links();
+create trigger workflow_external_hold_revoke after insert on tw_identity.workflow_retention_checks
+ for each row when (new.external_hold) execute function tw_identity.workflow_close_status_links();
+
 -- Serialize trusted check publication with changes to the same visit.
 create function tw_identity.workflow_guard_retention_check() returns trigger
 language plpgsql security definer set search_path='' as $$
@@ -92,11 +97,11 @@ begin
  if st='archived' then
   if not exists(select 1 from tw_identity.data_intake_gate where singleton and workflow_owner_deletion_enabled)
    then blocks:=array_append(blocks,'disabled');end if;
+  if (tw_identity.workflow_live_status_link(v.id)).id is not null or c.active_links>0 then blocks:=array_append(blocks,'live_links');end if;
   if c.id is null or c.valid_until<=clock_timestamp() then blocks:=array_append(blocks,'review_required');
   else
    if c.retain_until>clock_timestamp() then blocks:=array_append(blocks,'deadline');end if;
    if c.external_hold then blocks:=array_append(blocks,'external_hold');end if;
-   if c.active_links>0 then blocks:=array_append(blocks,'live_links');end if;
    if c.shared_references>0 then blocks:=array_append(blocks,'shared_files');end if;
    if c.unsettled then blocks:=array_append(blocks,'unsettled');end if;
   end if;
