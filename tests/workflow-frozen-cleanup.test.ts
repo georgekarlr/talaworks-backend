@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {verifyFrozenCharge} from '../src/workflow/workflow-frozen-cleanup.ts';
+import {recoverFrozenCharge,verifyFrozenCharge} from '../src/workflow/workflow-frozen-cleanup.ts';
 const id=(n:number)=>'00000000-0000-4000-8000-'+String(n).padStart(12,'0');
 const job={deletionId:id(1),checkId:id(2),reservationId:id(3)};
 const physical={destinationId:id(4),mode:'talaworks_managed' as const,fingerprint:'a'.repeat(64)};
@@ -45,4 +45,22 @@ test('uncertain proof, cancellation or binding change during verification preven
   await assert.rejects(verifyFrozenCharge(repo,binding,job,abort.signal),{message:'FROZEN_CLEANUP_UNCONFIRMED'});
  }
  assert.equal(writes,0);
+});
+
+test('restart lookup uses only the immutable job IDs and distinguishes absence from failure',async()=>{
+ const {abort}=fixture();
+ let calls=0;
+ const repo={async lookup(q:typeof job){
+  calls++;assert.ok(Object.isFrozen(q));assert.deepEqual(q,job);return receipt;
+ }};
+ assert.deepEqual(await recoverFrozenCharge(repo,job,abort.signal),receipt);
+ assert.equal(await recoverFrozenCharge({lookup:async()=>null},job,abort.signal),null);
+ await assert.rejects(recoverFrozenCharge(repo,{...job,checkId:'bad'},abort.signal),/UNCONFIRMED/);
+ await assert.rejects(recoverFrozenCharge(repo,target,abort.signal),/UNCONFIRMED/);
+ assert.equal(calls,1);
+ for(const extra of [{checkId:id(9)},{deletionId:id(9)},{reservationId:id(9)},{bytes:-1},{state:'deleted'},{objectId:id(5)}]){
+  await assert.rejects(recoverFrozenCharge({lookup:async()=>({...receipt,...extra})},job,abort.signal),/UNCONFIRMED/);
+ }
+ await assert.rejects(recoverFrozenCharge({lookup:async()=>{throw Error('private');}},job,abort.signal),{message:'FROZEN_CLEANUP_UNCONFIRMED'});
+ await assert.rejects(recoverFrozenCharge({lookup:async()=>{abort.abort();return null;}},job,abort.signal),/UNCONFIRMED/);
 });

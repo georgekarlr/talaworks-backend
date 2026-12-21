@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {verifyFrozenCharge} from '../src/workflow/workflow-frozen-cleanup.ts';
+import {recoverFrozenCharge,verifyFrozenCharge} from '../src/workflow/workflow-frozen-cleanup.ts';
 
 // Interleave two workers at the provider boundary. The PGlite connection
 // serializes SQL. Only the independent PostgreSQL runner tests row waits.
@@ -51,7 +51,23 @@ export async function checkFrozenCleanup(db,row,r,binding,signal){
  assert.equal(reads,2);
  assert.equal(calls.length,3);
  assert.deepEqual(calls[1],calls[2]);
- assert.deepEqual(await settle(calls[1],true),results[1].value);
+ const restarted={async lookup(q){
+  return (await row('select tw_identity.workflow_frozen_receipt($1,$2,$3) as result',[q.deletionId,q.checkId,q.reservationId])).result;
+ }};
+ const durableJob=JSON.parse(JSON.stringify(fresh));
+ calls.length=0;
+ assert.deepEqual(await recoverFrozenCharge(restarted,durableJob,signal),results[1].value);
+ assert.equal(calls.length,0);
+ assert.equal(reads,2);
+ const verify=async()=> (await row('select tw_identity.workflow_verify_frozen_inventory($1,$2) as result',[id,fresh.checkId])).result;
+ const inventory=await verify();
+ assert.equal(inventory.files,1);
+ assert.deepEqual(await verify(),inventory);
+ const {history}=await row('select tw_identity.workflow_retention_history($1,$2,$3,4,null,5) as history',[r.org_id,r.group_id,r.visit_id]);
+ assert.deepEqual(history.fileReview,inventory);
+ assert.equal(history.pending,true);
+ assert.equal((await row("select count(*)::int as n from tw_identity.audit where event='workflow_frozen_inventory_verified'")).n,1);
+ console.log('PASS receipt recovered with job IDs alone, one verified file and record still frozen');
  assert.equal(await charge(),0);
  assert.equal((await row("select count(*)::int as n from tw_identity.audit where event='workflow_frozen_charge_released'")).n,1);
  console.log('PASS frozen charge held during a late hold, overlapping absence checks, one release and recovered confirmation');

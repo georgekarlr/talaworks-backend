@@ -132,6 +132,15 @@ begin
   or (select count(*) from tw_identity.audit where event='workflow_owner_deletion_requested')<>1
   or (select count(*) from tw_identity.workflow_decision_notices)<>1
  then raise exception 'Freeze receipt mismatch';end if;
+ if tw_identity.workflow_retention_history(o,g,v.id,6,null,3)->'fileReview' is distinct from 'null'::jsonb
+ then raise exception 'Empty queue incorrectly verified';end if;
+ update tw_identity.data_intake_gate set workflow_frozen_cleanup_enabled=true,workflow_attachment_ownership_enabled=true,
+  workflow_attachment_reservations_enabled=true,workflow_verified_files_enabled=true where singleton;
+ insert into tw_identity.workflow_retention_checks(visit_id,revision,visit_revision,valid_until,retain_until,external_hold,active_links,shared_references,unsettled)
+ values(v.id,6,9,clock_timestamp()+interval '1 hour',now(),false,0,0,false) returning id into review;
+ p:=tw_identity.workflow_verify_frozen_inventory((select id from tw_identity.workflow_owner_deletions where visit_id=v.id),review);
+ if p->>'files' is distinct from '0' or tw_identity.workflow_retention_history(o,g,v.id,6,null,3)->'fileReview' is distinct from p
+ then raise exception 'Empty file review';end if;
  perform admission_test.as_actor(2);
  if jsonb_array_length(tw_identity.workflow_my_decisions(o,null,5)->'items')<>0 then raise exception 'Frozen approval visible';end if;
 end $$;

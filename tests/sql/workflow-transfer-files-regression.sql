@@ -143,6 +143,8 @@ begin
  if tw_identity.workflow_retire_draft_file(c.org,c.g,c.app,c.visit,c.step,c.unit_id,c.file_field,3,1,3,rid,'cancelled',true) is distinct from p
   or tw_identity.destination_charged_bytes(c.storage_id)<>0 or exists(select 1 from tw_identity.workflow_active_reservations)
  then raise exception 'Cancellation replay or charge';end if;
+ if not exists(select 1 from tw_identity.workflow_disposal_evidence where reservation_id=rid and proven and kind='cancelled')
+ then raise exception 'Missing evidence for never-claimed reservation';end if;
  begin perform tw_identity.workflow_claim_upload(rid);raise exception 'Retired upload claimed';exception when insufficient_privilege then null;end;
  perform tw_identity.workflow_reserve_attachment(c.org,c.g,c.app,c.visit,c.step,c.unit_id,4,1,4,c.file_field,gen_random_uuid(),6,'text/plain',repeat('a',64));
  p:=tw_identity.workflow_recovery_page(c.org,c.g,c.app,c.visit,c.step,c.unit_id,c.file_field,5,1,5,null,1);
@@ -245,6 +247,8 @@ begin
   raise exception 'Wrong generation';exception when insufficient_privilege then null;end;
  perform tw_identity.workflow_file_absence(t,false);
  if tw_identity.destination_charged_bytes(c.storage_id)<>6 then raise exception 'Marker released capacity';end if;
+ if exists(select 1 from tw_identity.workflow_disposal_evidence where reservation_id=e.reservation_id and proven)
+ then raise exception 'Unsettled marker counted as proof';end if;
  -- The slot is reusable before cleanup, but both objects are charged. An
  -- absence marker from the earlier draft cannot release after a revision.
  begin
@@ -263,6 +267,8 @@ begin
   or tw_identity.destination_charged_bytes(c.storage_id)<>0 or (select count(*) from tw_identity.audit where event='workflow_file_released')<>1
   or (select revision from tw_identity.workflow_visits where id=c.visit)<>6
  then raise exception 'Release replay changed';end if;
+ if not exists(select 1 from tw_identity.workflow_disposal_evidence where reservation_id=e.reservation_id and proven and kind='detached')
+ then raise exception 'Detached release omitted from inventory';end if;
 end $$;
 rollback to detached_upload;
 release detached_upload;
@@ -367,7 +373,12 @@ begin
  select revision into strict vr from tw_identity.workflow_visits where id=c.visit;
  rid:=(c.receipt->>'reservationId')::uuid;
  foreach role_name in array array['anon','authenticated','tw_attachment_service','tw_attachment_cleanup'] loop
-  if has_table_privilege(role_name,'tw_identity.workflow_frozen_absences','SELECT,INSERT,UPDATE,DELETE')
+  if has_table_privilege(role_name,'tw_identity.workflow_frozen_inventories','SELECT,INSERT,UPDATE,DELETE')
+   or has_table_privilege(role_name,'tw_identity.workflow_disposal_evidence','SELECT')
+   or has_function_privilege(role_name,'tw_identity.workflow_retention_history(uuid,uuid,uuid,integer,integer,integer)','EXECUTE')
+   or has_function_privilege(role_name,'tw_identity.workflow_frozen_receipt(uuid,uuid,uuid)','EXECUTE')
+   or has_function_privilege(role_name,'tw_identity.workflow_verify_frozen_inventory(uuid,uuid)','EXECUTE')
+   or has_table_privilege(role_name,'tw_identity.workflow_frozen_absences','SELECT,INSERT,UPDATE,DELETE')
    or has_function_privilege(role_name,'tw_identity.workflow_frozen_target(uuid,uuid,uuid)','EXECUTE')
    or has_function_privilege(role_name,'tw_identity.workflow_settle_frozen_absence(jsonb,boolean)','EXECUTE')
   then raise exception 'Frozen cleanup permissions';end if;
@@ -379,8 +390,26 @@ begin
  begin perform tw_identity.workflow_frozen_target(d,k,rid);raise exception 'Pre-freeze review reused';exception when insufficient_privilege then null;end;
  k:=admission_test.review_frozen();
  perform admission_test.as_actor(3);
+ begin perform tw_identity.workflow_retention_history(c.org,c.g,c.visit,2,null,5);raise exception 'Manager read history';exception when insufficient_privilege then null;end;
+ begin perform tw_identity.workflow_frozen_receipt(d,k,rid);raise exception 'Manager recovered receipt';exception when insufficient_privilege then null;end;
+ begin perform tw_identity.workflow_verify_frozen_inventory(d,k);raise exception 'Manager verified inventory';exception when insufficient_privilege then null;end;
  begin perform tw_identity.workflow_frozen_target(d,k,rid);raise exception 'Manager cleanup';exception when insufficient_privilege then null;end;
  perform admission_test.as_actor(1);
+ begin perform tw_identity.workflow_retention_history(c.org,c.g,(select id from tw_identity.workflow_visits where group_id=c.dest),0,null,5);
+  raise exception 'Cross-group history';exception when insufficient_privilege then null;end;
+ if tw_identity.workflow_frozen_receipt(d,k,rid) is not null then raise exception 'Receipt before release';end if;
+ begin perform tw_identity.workflow_verify_frozen_inventory(d,k);
+  raise exception 'Verified before release';exception when insufficient_privilege then null;end;
+ -- Simulate an incomplete ledger. Roll back the synthetic rows after the assertion.
+ begin
+  insert into tw_identity.workflow_file_retirements(reservation_id,kind,visit_revision,step_revision,submission_revision)
+   values(rid,'owner_deletion',vr,1,1);
+  insert into tw_identity.workflow_file_releases(reservation_id,reason,visit_revision,step_revision,submission_revision)
+   values(rid,'verified_absent',vr,1,1);
+  if tw_identity.destination_charged_bytes(c.storage_id)<>0 then raise exception 'Missing release fixture';end if;
+  perform tw_identity.workflow_verify_frozen_inventory(d,k);
+  raise exception 'Verified without absence proof';
+ exception when insufficient_privilege then if sqlerrm<>'File verification incomplete' then raise;end if;end;
  target:=tw_identity.workflow_frozen_target(d,k,rid);
  if tw_identity.workflow_settle_frozen_absence(target,true) is not null then raise exception 'Unexpected receipt';end if;
  begin perform tw_identity.workflow_settle_frozen_absence(target||'{"generation":"wrong"}'::jsonb,false);
@@ -435,6 +464,31 @@ begin
   or (select revision from tw_identity.workflow_visits where id=c.visit)<>vr
   or tw_identity.workflow_retention_page(c.org,c.g,'deletion_pending',null,5)#>>'{items,0,chargedBytes}' is distinct from '0'
  then raise exception 'Incorrect frozen accounting';end if;
+ if tw_identity.workflow_frozen_receipt(d,(target->>'checkId')::uuid,rid) is distinct from receipt
+ then raise exception 'Recovery after restart';end if;
+ begin perform tw_identity.workflow_frozen_receipt(d,gen_random_uuid(),rid);raise exception 'Wrong receipt';
+ exception when insufficient_privilege then null;end;
+ perform tw_identity.workflow_retention_command(c.org,c.g,c.visit,vr,4,'hold','Final review',null,gen_random_uuid(),true);
+ begin perform tw_identity.workflow_verify_frozen_inventory(d,(target->>'checkId')::uuid);
+  raise exception 'Hold allowed final verification';exception when insufficient_privilege then null;end;
+ if tw_identity.workflow_frozen_receipt(d,(target->>'checkId')::uuid,rid) is distinct from receipt
+ then raise exception 'Hold lost historical receipt';end if;
+ perform tw_identity.workflow_retention_command(c.org,c.g,c.visit,vr,5,'release_hold','Resolved',null,gen_random_uuid(),true);
+ declare review uuid:=admission_test.review_frozen();proof jsonb;history jsonb;
+ begin
+  proof:=tw_identity.workflow_verify_frozen_inventory(d,review);
+  history:=tw_identity.workflow_retention_history(c.org,c.g,c.visit,6,null,2);
+  if proof->>'files' is distinct from '1' or proof is distinct from tw_identity.workflow_verify_frozen_inventory(d,review)
+   or history->'fileReview' is distinct from proof or history->>'pending' is distinct from 'true'
+   or history->>'nextBefore' is distinct from '5' or history#>>'{items,0,reason}' is distinct from 'Resolved'
+   or history#>>'{items,1,action}' is distinct from 'hold' or history#>>'{items,0,byYou}' is distinct from 'true'
+   or not tw_identity.workflow_exact_keys(history#>'{items,0}',array['action','at','byYou','reason','revision'])
+   or (select count(*) from tw_identity.audit where event='workflow_frozen_inventory_verified')<>1
+   or tw_identity.workflow_retention_history(c.org,c.g,c.visit,6,5,2)#>>'{items,0,revision}' is distinct from '4'
+  then raise exception 'Final verification or history mismatch';end if;
+  begin perform tw_identity.workflow_retention_history(c.org,c.g,c.visit,4,null,2);
+   raise exception 'History drift';exception when serialization_failure then null;end;
+ end;
  perform admission_test.as_actor(2);
  if jsonb_array_length(tw_identity.workflow_my_decisions(c.org,null,5)->'items')<>1 then raise exception 'Other visit affected';end if;
 end $$;

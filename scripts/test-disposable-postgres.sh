@@ -140,6 +140,7 @@ sql_sequence=(
   docs/sql/d3-workflow-status-sharing-candidate.sql
   docs/sql/d3-workflow-retention-candidate.sql
   docs/sql/d3-workflow-frozen-cleanup-candidate.sql
+  docs/sql/d3-workflow-cleanup-history-candidate.sql
   docs/sql/d3-workflow-conditional-admission-candidate.sql
   tests/sql/workflow-transfer-files-regression.sql
 )
