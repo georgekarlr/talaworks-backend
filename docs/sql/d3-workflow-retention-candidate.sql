@@ -48,9 +48,12 @@ declare v tw_identity.workflow_visits%rowtype;e tw_identity.workflow_retention_e
 begin
  select * into strict v from tw_identity.workflow_visits where id=new.visit_id for update;
  select * into e from tw_identity.workflow_retention_events where visit_id=v.id order by revision desc limit 1;
- if not found or e.state<>'archived' or e.revision<>new.revision or new.visit_revision<>v.revision
+ if not found or e.state not in ('archived','deletion_pending') or e.revision<>new.revision or new.visit_revision<>v.revision
   or new.checked_at>clock_timestamp() or not isfinite(new.valid_until) or not isfinite(new.retain_until)
-  or exists(select 1 from tw_identity.workflow_owner_deletions where visit_id=v.id)
+  or (e.state='deletion_pending')<>exists(select 1 from tw_identity.workflow_owner_deletions where visit_id=v.id)
+  or (e.state='deletion_pending' and new.checked_at<e.recorded_at)
+  or exists(select 1 from tw_identity.workflow_retention_checks c where c.visit_id=v.id
+     and (c.check_order>=new.check_order or c.checked_at>new.checked_at))
  then raise exception 'Retention check unavailable' using errcode='42501';end if;
  return new;
 end $$;
@@ -94,7 +97,7 @@ begin
  if st<>'archived' then blocks:=array_append(blocks,st);end if;
  if e.hold_reason is not null then blocks:=array_append(blocks,'owner_hold');end if;
  if writing then blocks:=array_append(blocks,'unresolved_file');end if;
- if st='archived' then
+ if st in ('archived','deletion_pending') then
   if not exists(select 1 from tw_identity.data_intake_gate where singleton and workflow_owner_deletion_enabled)
    then blocks:=array_append(blocks,'disabled');end if;
   if (tw_identity.workflow_live_status_link(v.id)).id is not null or c.active_links>0 then blocks:=array_append(blocks,'live_links');end if;
@@ -167,7 +170,7 @@ begin
   item:=tw_identity.workflow_retention_item(v);st:=item->>'state';hold:=item->>'holdReason';
   if v.revision is distinct from p_vr or (item->>'revision')::int is distinct from p_revision or p_revision>=2147483647
    then raise exception 'Retention revision changed' using errcode='40001';end if;
-  if st='deletion_pending' then raise exception 'Deletion already pending' using errcode='42501';end if;
+  if st='deletion_pending' and p_action not in ('hold','release_hold') then raise exception 'Deletion already pending' using errcode='42501';end if;
   if p_action='archive' and st='closed' then st:='archived';
   elsif p_action='restore' and st='archived' then st:='closed';
   elsif p_action='hold' and hold is null then hold:=p_reason;

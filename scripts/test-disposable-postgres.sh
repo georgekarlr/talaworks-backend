@@ -139,6 +139,7 @@ sql_sequence=(
   docs/sql/d3-workflow-final-decisions-candidate.sql
   docs/sql/d3-workflow-status-sharing-candidate.sql
   docs/sql/d3-workflow-retention-candidate.sql
+  docs/sql/d3-workflow-frozen-cleanup-candidate.sql
   docs/sql/d3-workflow-conditional-admission-candidate.sql
   tests/sql/workflow-transfer-files-regression.sql
 )
@@ -156,7 +157,7 @@ if [[ "${1:-}" == "--pilot" ]]; then
   sql_sequence=("${pilot_sequence[@]}")
   check_sql_delimiters "${sql_sequence[@]}"
 else
-  check_sql_delimiters "${sql_sequence[@]}" tests/sql/restricted-tls-fixture.sql tests/sql/restricted-output-denials.sql tests/sql/multipart-fixture.sql tests/sql/workflow-attachment-race-fixture.sql tests/sql/workflow-object-identity-audit.sql tests/sql/workflow-admission-fixture.sql tests/sql/workflow-admission-assertions.sql tests/sql/workflow-admission-ordered.sql
+  check_sql_delimiters "${sql_sequence[@]}" tests/sql/restricted-tls-fixture.sql tests/sql/restricted-output-denials.sql tests/sql/multipart-fixture.sql tests/sql/workflow-attachment-race-fixture.sql tests/sql/workflow-object-identity-audit.sql tests/sql/workflow-admission-fixture.sql tests/sql/workflow-admission-assertions.sql tests/sql/workflow-admission-ordered.sql tests/sql/workflow-sharing-race-fixture.sql tests/sql/workflow-sharing-ordered.sql
 fi
 if [[ "${1:-}" == "--check-only" ]]; then
   echo "Static delimiter check passed; SQL has NOT been executed."
@@ -226,6 +227,14 @@ for file in "${sql_sequence[@]}"; do
       run_disposable_workflow_admission_concurrency
     )
     pg psql -X -v ON_ERROR_STOP=1 -h "$work/socket" -p 55432 -U fixture -d postgres -c "DROP DATABASE workflow_admission_races"
+    pg psql -X -v ON_ERROR_STOP=1 -h "$work/socket" -p 55432 -U fixture -d postgres -c "CREATE DATABASE workflow_frozen_races TEMPLATE postgres"
+    (
+      admin() { pg psql -X -q -v ON_ERROR_STOP=1 -h "$work/socket" -p 55432 -U fixture -d workflow_frozen_races "$@"; }
+      source scripts/disposable-concurrency.sh
+      source scripts/disposable-workflow-admission-concurrency.sh
+      run_disposable_workflow_frozen_concurrency
+    )
+    pg psql -X -v ON_ERROR_STOP=1 -h "$work/socket" -p 55432 -U fixture -d postgres -c "DROP DATABASE workflow_frozen_races"
   fi
   if [[ "$file" == tests/sql/workflow-transfer-files-regression.sql ]]; then
     pg psql -X -v ON_ERROR_STOP=1 -h "$work/socket" -p 55432 -U fixture -d postgres -c "CREATE DATABASE workflow_upload_races TEMPLATE postgres"

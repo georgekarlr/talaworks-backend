@@ -1,3 +1,4 @@
+import {checkFrozenCleanup} from './check-workflow-frozen-cleanup.mjs';
 // Isolated byte-level rehearsal. SQL owns scopes, claims, generations and
 // commits. Only the private object store is simulated in memory.
 import {verifyWorkflowDownloads,competeForUpload} from './check-workflow-downloads.mjs';
@@ -99,8 +100,16 @@ export async function verifyWorkflowFiles(db,fixture){
  assert.equal(page.items[0].attachmentId,committed.attachmentId);
  assert.equal(commits,1);
  const download=await verifyWorkflowDownloads(db,row,r,committed.attachmentId,bindings[0]);
+ // The draft-detachment scenario rolls SQL back to its savepoint. Restore
+ // the synthetic object too, before testing a separate frozen visit.
+ const snapshot=object;
  const released=await recovery.detached(committed.attachmentId,{...binding,store},signal);
- await db.exec(finish);
+ object=snapshot;
+ const [frozen,settlement]=finish.split('-- BEGIN synthetic settlement');
+ assert.ok(frozen&&settlement);
+ await db.exec(frozen);
+ await checkFrozenCleanup(db,row,r,{...binding,store},signal);
+ await db.exec('rollback;');
  console.log('PASS verified file readback, corrupted bytes refused, one commit and one transfer');
  return {page,detail,download,recovery:{organizationId:r.org_id,groupId:r.group_id,...unused,...released}};
 }

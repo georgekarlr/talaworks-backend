@@ -23,6 +23,8 @@ def inputs():
     yield 'tests/sql/workflow-admission-fixture.sql'
     yield 'tests/sql/workflow-admission-ordered.sql'
     yield 'tests/sql/workflow-admission-assertions.sql'
+    yield 'tests/sql/workflow-sharing-race-fixture.sql'
+    yield 'tests/sql/workflow-sharing-ordered.sql'
 
 
 def main():

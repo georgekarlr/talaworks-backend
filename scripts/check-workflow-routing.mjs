@@ -32,6 +32,9 @@ try{
  await db.exec(read('tests/sql/workflow-admission-fixture.sql'));
  await run(db,filePreview);
  await db.exec(read('tests/sql/workflow-admission-assertions.sql'));
+ await db.exec(read('tests/sql/workflow-sharing-race-fixture.sql'));
+ await db.exec(read('tests/sql/workflow-sharing-ordered.sql'));
+ console.log('PASS ordered share, revoke, public read, deletion and replay outcomes (no row contention)');
 }finally{await db.close();}
 }
 

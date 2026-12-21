@@ -350,4 +350,102 @@ begin
  if tw_identity.workflow_my_decisions(c.org,null,5)#>>'{items,0,visitId}' is distinct from v::text
  then raise exception 'Source request hid receiving decision';end if;
 end $$;
+
+-- BEGIN frozen cleanup
+create function admission_test.review_frozen(held boolean default false) returns uuid language sql as $$
+ insert into tw_identity.workflow_retention_checks(visit_id,revision,visit_revision,valid_until,retain_until,external_hold,active_links,shared_references,unsettled)
+ select v.id,e.revision,v.revision,clock_timestamp()+interval '10 minutes',now(),held,0,0,false
+ from tw_identity.workflow_visits v join admission_test.file_case c on c.visit=v.id
+ join tw_identity.workflow_retention_events e on e.visit_id=v.id order by e.revision desc limit 1 returning id
+$$;
+-- BEGIN synthetic settlement
+do $$
+declare c admission_test.file_case%rowtype;d uuid;rid uuid;k uuid;vr int;target jsonb;receipt jsonb;role_name text;
+begin
+ select * into strict c from admission_test.file_case;
+ select id into strict d from tw_identity.workflow_owner_deletions where visit_id=c.visit;
+ select revision into strict vr from tw_identity.workflow_visits where id=c.visit;
+ rid:=(c.receipt->>'reservationId')::uuid;
+ foreach role_name in array array['anon','authenticated','tw_attachment_service','tw_attachment_cleanup'] loop
+  if has_table_privilege(role_name,'tw_identity.workflow_frozen_absences','SELECT,INSERT,UPDATE,DELETE')
+   or has_function_privilege(role_name,'tw_identity.workflow_frozen_target(uuid,uuid,uuid)','EXECUTE')
+   or has_function_privilege(role_name,'tw_identity.workflow_settle_frozen_absence(jsonb,boolean)','EXECUTE')
+  then raise exception 'Frozen cleanup permissions';end if;
+ end loop;
+ perform admission_test.as_actor(1);
+ begin perform tw_identity.workflow_frozen_target(d,null,rid);raise exception 'Gate open';exception when insufficient_privilege then null;end;
+ update tw_identity.data_intake_gate set workflow_frozen_cleanup_enabled=true where singleton;
+ select id into strict k from tw_identity.workflow_retention_checks where visit_id=c.visit;
+ begin perform tw_identity.workflow_frozen_target(d,k,rid);raise exception 'Pre-freeze review reused';exception when insufficient_privilege then null;end;
+ k:=admission_test.review_frozen();
+ perform admission_test.as_actor(3);
+ begin perform tw_identity.workflow_frozen_target(d,k,rid);raise exception 'Manager cleanup';exception when insufficient_privilege then null;end;
+ perform admission_test.as_actor(1);
+ target:=tw_identity.workflow_frozen_target(d,k,rid);
+ if tw_identity.workflow_settle_frozen_absence(target,true) is not null then raise exception 'Unexpected receipt';end if;
+ begin perform tw_identity.workflow_settle_frozen_absence(target||'{"generation":"wrong"}'::jsonb,false);
+  raise exception 'Wrong generation';exception when insufficient_privilege then null;end;
+ k:=admission_test.review_frozen(true);
+ begin perform tw_identity.workflow_settle_frozen_absence(target,false);
+  raise exception 'Old target accepted';exception when insufficient_privilege then null;end;
+ begin perform tw_identity.workflow_frozen_target(d,k,rid);raise exception 'External hold ignored';exception when insufficient_privilege then null;end;
+end $$;
+
+create table admission_test.frozen_job(target jsonb not null);
+create function admission_test.frozen_race(cmd text) returns void language plpgsql as $$
+declare c admission_test.file_case%rowtype;d uuid;rid uuid;vr int;target jsonb;receipt jsonb;
+begin
+ select * into strict c from admission_test.file_case;
+ select id into strict d from tw_identity.workflow_owner_deletions where visit_id=c.visit;
+ select revision into strict vr from tw_identity.workflow_visits where id=c.visit;
+ rid:=(c.receipt->>'reservationId')::uuid;
+ perform admission_test.as_actor(1);
+ if cmd='pin' then
+  delete from admission_test.frozen_job;
+  insert into admission_test.frozen_job values(tw_identity.workflow_frozen_target(d,admission_test.review_frozen(),rid));
+  return;
+ end if;
+ select j.target into strict target from admission_test.frozen_job j;
+ if cmd='hold' then
+  perform tw_identity.workflow_retention_command(c.org,c.g,c.visit,vr,2,'hold','Late appeal',null,gen_random_uuid(),true);
+  return;
+ elsif cmd='resume' then
+  perform tw_identity.workflow_retention_command(c.org,c.g,c.visit,vr,3,'release_hold','Reviewed',null,gen_random_uuid(),true);
+ elsif cmd='settle' then
+  receipt:=tw_identity.workflow_settle_frozen_absence(target,false);
+  if receipt->>'state' is distinct from 'released' then raise exception 'Bad receipt';end if;
+  return;
+ elsif cmd not in ('blocked','assert') then raise exception 'Invalid fixture command';
+ end if;
+ if cmd in ('blocked','resume') then
+  begin perform tw_identity.workflow_settle_frozen_absence(target,false);
+   raise exception 'Superseded clearance accepted';
+  exception when insufficient_privilege then
+   if sqlerrm<>'Fresh clearance required' then raise;end if;
+  end;
+  if tw_identity.destination_charged_bytes(c.storage_id)<>6 then raise exception 'Premature credit';end if;
+  return;
+ end if;
+ receipt:=tw_identity.workflow_settle_frozen_absence(target,true);
+ if receipt->>'state' is distinct from 'released' or receipt is distinct from tw_identity.workflow_settle_frozen_absence(target,true)
+  or receipt is distinct from tw_identity.workflow_settle_frozen_absence(target,false)
+  or tw_identity.destination_charged_bytes(c.storage_id)<>0
+  or (select count(*) from tw_identity.audit where event='workflow_frozen_charge_released')<>1
+  or (select count(*) from tw_identity.workflow_frozen_absences)<>1
+  or (select revision from tw_identity.workflow_visits where id=c.visit)<>vr
+  or tw_identity.workflow_retention_page(c.org,c.g,'deletion_pending',null,5)#>>'{items,0,chargedBytes}' is distinct from '0'
+ then raise exception 'Incorrect frozen accounting';end if;
+ perform admission_test.as_actor(2);
+ if jsonb_array_length(tw_identity.workflow_my_decisions(c.org,null,5)->'items')<>1 then raise exception 'Other visit affected';end if;
+end $$;
+
+select admission_test.frozen_race('pin');
+-- BEGIN ordered cleanup
+select admission_test.frozen_race('hold');
+select admission_test.frozen_race('blocked');
+select admission_test.frozen_race('resume');
+select admission_test.frozen_race('pin');
+select admission_test.frozen_race('settle');
+select admission_test.frozen_race('settle');
+select admission_test.frozen_race('assert');
 rollback;
