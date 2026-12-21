@@ -1,3 +1,4 @@
+import {nativeSession} from './fixtures/native-session.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {once} from 'node:events';
@@ -23,7 +24,7 @@ function fixture(leak=false){
  const auth:typeof fetch=async(input)=>{
   const path=new URL(String(input)).pathname;
   if(path==='/auth/v1/user')return Response.json({id:principal,email:'fixture@example.invalid',email_confirmed_at:'2026-01-01'});
-  if(path==='/rest/v1/rpc/tw_c2_session')return Response.json({principal:{principalId:principal},session:{principalId:principal,sessionId:session,authMethod:'native_tala'},identities:[{principalId:principal}]});
+  if(path==='/rest/v1/rpc/tw_c2_session')return Response.json(nativeSession(principal,session));
   throw Error('unexpected auth call');
  };
  const attachment:AttachmentService={async reserve(){throw Error();},async transfer(){throw Error();},async fileLifecycle(){throw Error();}};
@@ -113,4 +114,19 @@ test('authenticated capability discovery matches applicant and staff route admis
   },service,factory);
  }
  assert.deepEqual(f.calls,[]);
+});
+
+test('optional owned part service is used only after geometry validation; legacy upload is not invoked',async()=>{
+ const f=fixture();let owned=0;
+ const factory:MultipartServiceFactory=verify=>({...f.factory(verify),async uploadPart(){throw Error('ordinary path forbidden');},async uploadOwnedPart(s,sid,g,handle){
+  assert.deepEqual(await verify(),{principalId:principal,sessionId:session});assert.equal(s.reservationId,reservation);assert.equal(sid,sessionId);assert.deepEqual(g,{partNumber:1,offset:0,bytes:geometry.partBytes});assert.deepEqual(Object.keys(handle),[]);owned++;
+  return {...uploading,confirmedParts:1,confirmedBytes:geometry.partBytes};
+ }});
+ await withApp(f,config,async request=>{
+  await denied(await request(route+'/'+sessionId+'/part',{headers:{'content-type':'application/octet-stream','x-talaworks-part-number':'1','x-talaworks-part-offset':'1'},body:Buffer.alloc(1)}),400,'INVALID_REQUEST');
+  assert.equal(owned,0);
+  const r=await request(route+'/'+sessionId+'/part',{headers:{'content-type':'application/octet-stream','x-talaworks-part-number':'1','x-talaworks-part-offset':'0'},body:Buffer.alloc(geometry.partBytes,9)});
+  assert.equal(r.status,200);assert.equal((await r.json()).confirmedParts,1);
+ },f.attachment,factory);
+ assert.equal(owned,1);assert.deepEqual(f.calls,['status','status']);
 });

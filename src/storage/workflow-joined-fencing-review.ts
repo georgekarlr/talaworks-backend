@@ -52,7 +52,7 @@ export function reviewJoinedFencing(input:Input){
   exact(entry,'identity,events,closures');
   if(!Array.isArray(entry.events)||!Array.isArray(entry.closures)||entry.closures.length>4096)return fail();
   eventCount+=entry.events.length;if(eventCount>16384)return fail();
-  const i=entry.identity,objectId=i.scope.objectId,identityDigest=fencingReviewHead(i,[]).journalDigest;
+  const i:Identity=entry.identity,objectId=i.scope.objectId,identityDigest=fencingReviewHead(i,[]).journalDigest;
   if(members.get(objectId)!==identityDigest||seenObjects.has(objectId)||seenPhysical.has(i.physicalKeyDigest))return fail();
   seenObjects.add(objectId);seenPhysical.add(i.physicalKeyDigest);
   const head=fencingReviewHead(i,entry.events),j=reviewFencingJournal(i.scope,entry.events);

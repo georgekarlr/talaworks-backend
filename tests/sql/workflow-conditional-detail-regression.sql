@@ -69,6 +69,20 @@ begin
  q:=tw_identity.workflow_unit_detail(org,g,journey,visit_id_var,step_instance,primary_unit,'applicant');
  if q->'form' is distinct from form or q->'answers' is distinct from basic or q->'conditional' is distinct from jsonb_build_object('visibilityRules',primary_cfg->'visibility','fieldVisibility',expected) then raise exception 'Applicant draft projection mismatch';end if;
  if tw_identity.workflow_history_unit_detail(org,g,journey,visit_id_var,step_instance,primary_unit,'applicant') is distinct from q then raise exception 'Applicant draft history mismatch';end if;
+ -- Publish a replacement with a new title and a different visibility rule.
+ -- Version two requires details for this draft's amount, version one does not.
+ perform set_config('request.jwt.claims',jsonb_build_object('sub',owner_id,'session_id','10000000-0000-4000-8000-000000000001')::text,true);
+ update tw_identity.groups set status='paused' where id=g;
+ perform tw_identity.workflow_publish(org,g,2,gen_random_uuid(),
+  jsonb_set(definition,'{steps,0,primary,definition,title}','"Revised application"'),true,guidance,
+  jsonb_set(conditions,'{steps,0,primary,conditions,visibility}',additional_cfg->'visibility'));
+ if not exists(select 1 from tw_identity.workflow_versions where org_id=org and group_id=g and version=2 and sealed_at is not null
+  and advanced_conditions#>'{steps,0,primary,conditions,visibility}'=additional_cfg->'visibility')
+ then raise exception 'Replacement not sealed';end if;
+ update tw_identity.groups set status='active' where id=g;
+ perform set_config('request.jwt.claims',jsonb_build_object('sub',applicant,'session_id','10000000-0000-4000-8000-000000000002')::text,true);
+ if tw_identity.workflow_unit_detail(org,g,journey,visit_id_var,step_instance,primary_unit,'applicant') is distinct from q
+ then raise exception 'Republishing changed an existing draft';end if;
  perform set_config('request.jwt.claims',jsonb_build_object('sub',manager,'session_id','10000000-0000-4000-8000-000000000003')::text,true);
  q:=tw_identity.workflow_unit_detail(org,g,journey,visit_id_var,step_instance,primary_unit,'staff');
  if q->'answers' is distinct from 'null'::jsonb or q->'conditional' is distinct from jsonb_build_object('visibilityRules',primary_cfg->'visibility','fieldVisibility',null) then raise exception 'Staff draft visibility leak';end if;
@@ -91,6 +105,7 @@ begin
  -- Advanced route gate remains off in this read fixture.
  p:=tw_identity.workflow_request_additional(org,g,journey,visit_id_var,step_instance,4,additional_id,gen_random_uuid(),true,'Additional proof');
  extra_unit:=(p->>'submissionId')::uuid;
+ if tw_identity.workflow_step_ready(visit_id_var,step_instance) is distinct from false then raise exception 'Required request did not block advancement';end if;
  q:=tw_identity.workflow_unit_detail(org,g,journey,visit_id_var,step_instance,extra_unit,'staff');
  if q->'answers' is distinct from 'null'::jsonb or q->'conditional' is distinct from jsonb_build_object('visibilityRules',additional_cfg->'visibility','fieldVisibility',null) then raise exception 'Staff saw draft visibility or wrong additional rules';end if;
  perform set_config('request.jwt.claims',jsonb_build_object('sub',applicant,'session_id','10000000-0000-4000-8000-000000000002')::text,true);
@@ -99,6 +114,7 @@ begin
  if not exists(select 1 from tw_identity.workflow_submission_units where id=extra_unit and submitted_visibility=jsonb_build_object('visibleFieldIds',jsonb_build_array(category,amount,details),'hiddenFieldIds','[]'::jsonb)) then raise exception 'Additional snapshot mismatch';end if;
  perform set_config('request.jwt.claims',jsonb_build_object('sub',manager,'session_id','10000000-0000-4000-8000-000000000003')::text,true);
  perform tw_identity.workflow_accept_submission(org,g,journey,visit_id_var,step_instance,extra_unit,6,2);
+ if tw_identity.workflow_step_ready(visit_id_var,step_instance) is distinct from true then raise exception 'Accepted requirements still block advancement';end if;
  q:=tw_identity.workflow_history_unit_detail(org,g,journey,visit_id_var,step_instance,extra_unit,'staff');
  if q->'conditional' is distinct from jsonb_build_object('visibilityRules',additional_cfg->'visibility','fieldVisibility',jsonb_build_object('visibleFieldIds',jsonb_build_array(category,amount,details),'hiddenFieldIds','[]'::jsonb)) then raise exception 'Additional accepted projection mismatch';end if;
  perform set_config('request.jwt.claims',jsonb_build_object('sub',owner_id,'session_id','10000000-0000-4000-8000-000000000001')::text,true);

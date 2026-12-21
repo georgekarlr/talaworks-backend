@@ -44,6 +44,7 @@ sql_sequence=(
   tests/sql/data-intake-regression.sql
   docs/sql/d1-data-processing-candidate.sql
   tests/sql/data-processing-regression.sql
+  tests/sql/core-pilot-authorization-regression.sql
   docs/sql/d2-attachment-planning-candidate.sql
   tests/sql/attachment-plan-regression.sql
   docs/sql/d2-attachment-publication-candidate.sql
@@ -54,9 +55,9 @@ sql_sequence=(
   tests/sql/attachment-service-regression.sql
   docs/sql/d2-attachment-cleanup-candidate.sql
   tests/sql/attachment-cleanup-regression.sql
-  docs/sql/d2-file-lifecycle-candidate.sql
   docs/sql/d2-cleanup-worker-candidate.sql
   docs/sql/d2-attachment-download-candidate.sql
+  docs/sql/d2-file-lifecycle-candidate.sql
   docs/sql/d2-runtime-preflight-candidate.sql
   tests/sql/attachment-final-boundary-regression.sql
   tests/sql/attachment-runtime-preflight-regression.sql
@@ -133,12 +134,33 @@ sql_sequence=(
   tests/sql/workflow-attachment-ownership-regression.sql
   docs/sql/d3-workflow-attachment-reservation-candidate.sql
   tests/sql/workflow-attachment-reservation-regression.sql
+  docs/sql/d3-workflow-verified-files-candidate.sql
+  docs/sql/d3-workflow-upload-recovery-candidate.sql
+  docs/sql/d3-workflow-final-decisions-candidate.sql
+  docs/sql/d3-workflow-status-sharing-candidate.sql
+  docs/sql/d3-workflow-retention-candidate.sql
+  docs/sql/d3-workflow-frozen-cleanup-candidate.sql
+  docs/sql/d3-workflow-cleanup-history-candidate.sql
+  tests/sql/workflow-erasure-rehearsal.sql
+  docs/sql/d3-workflow-conditional-admission-candidate.sql
+  tests/sql/workflow-transfer-files-regression.sql
 )
-if [[ $# -gt 1 || ($# -eq 1 && "$1" != "--check-only" && "$1" != "--tls" && "$1" != "--tls-node") ]]; then
-  echo "Usage: bash scripts/test-disposable-postgres.sh [--check-only|--tls|--tls-node]" >&2
+if [[ $# -gt 1 || ($# -eq 1 && "$1" != "--check-only" && "$1" != "--pilot" && "$1" != "--tls" && "$1" != "--tls-node") ]]; then
+  echo "Usage: bash scripts/test-disposable-postgres.sh [--check-only|--pilot|--tls|--tls-node]" >&2
   exit 2
 fi
-check_sql_delimiters "${sql_sequence[@]}" tests/sql/restricted-tls-fixture.sql tests/sql/restricted-output-denials.sql tests/sql/multipart-fixture.sql tests/sql/workflow-attachment-race-fixture.sql tests/sql/workflow-object-identity-audit.sql
+if [[ "${1:-}" == "--pilot" ]]; then
+  pilot_sequence=()
+  for file in "${sql_sequence[@]}"; do
+    pilot_sequence+=("$file")
+    [[ "$file" != tests/sql/core-pilot-authorization-regression.sql ]] || break
+  done
+  [[ "${pilot_sequence[-1]}" == tests/sql/core-pilot-authorization-regression.sql ]]
+  sql_sequence=("${pilot_sequence[@]}")
+  check_sql_delimiters "${sql_sequence[@]}"
+else
+  check_sql_delimiters "${sql_sequence[@]}" tests/sql/restricted-tls-fixture.sql tests/sql/restricted-output-denials.sql tests/sql/multipart-fixture.sql tests/sql/workflow-attachment-race-fixture.sql tests/sql/workflow-object-identity-audit.sql tests/sql/workflow-admission-fixture.sql tests/sql/workflow-admission-assertions.sql tests/sql/workflow-admission-ordered.sql tests/sql/workflow-sharing-race-fixture.sql tests/sql/workflow-sharing-ordered.sql
+fi
 if [[ "${1:-}" == "--check-only" ]]; then
   echo "Static delimiter check passed; SQL has NOT been executed."
   exit 0
@@ -198,6 +220,34 @@ for file in "${sql_sequence[@]}"; do
     )
     pg psql -X -v ON_ERROR_STOP=1 -h "$work/socket" -p 55432 -U fixture -d postgres -c "DROP DATABASE multipart_races"
   fi
+  if [[ "$file" == docs/sql/d3-workflow-conditional-admission-candidate.sql ]]; then
+    pg psql -X -v ON_ERROR_STOP=1 -h "$work/socket" -p 55432 -U fixture -d postgres -c "CREATE DATABASE workflow_admission_races TEMPLATE postgres"
+    (
+      admin() { pg psql -X -q -v ON_ERROR_STOP=1 -h "$work/socket" -p 55432 -U fixture -d workflow_admission_races "$@"; }
+      source scripts/disposable-concurrency.sh
+      source scripts/disposable-workflow-admission-concurrency.sh
+      run_disposable_workflow_admission_concurrency
+    )
+    pg psql -X -v ON_ERROR_STOP=1 -h "$work/socket" -p 55432 -U fixture -d postgres -c "DROP DATABASE workflow_admission_races"
+    pg psql -X -v ON_ERROR_STOP=1 -h "$work/socket" -p 55432 -U fixture -d postgres -c "CREATE DATABASE workflow_frozen_races TEMPLATE postgres"
+    (
+      admin() { pg psql -X -q -v ON_ERROR_STOP=1 -h "$work/socket" -p 55432 -U fixture -d workflow_frozen_races "$@"; }
+      source scripts/disposable-concurrency.sh
+      source scripts/disposable-workflow-admission-concurrency.sh
+      run_disposable_workflow_frozen_concurrency
+    )
+    pg psql -X -v ON_ERROR_STOP=1 -h "$work/socket" -p 55432 -U fixture -d postgres -c "DROP DATABASE workflow_frozen_races"
+  fi
+  if [[ "$file" == tests/sql/workflow-transfer-files-regression.sql ]]; then
+    pg psql -X -v ON_ERROR_STOP=1 -h "$work/socket" -p 55432 -U fixture -d postgres -c "CREATE DATABASE workflow_upload_races TEMPLATE postgres"
+    (
+      admin() { pg psql -X -q -v ON_ERROR_STOP=1 -h "$work/socket" -p 55432 -U fixture -d workflow_upload_races "$@"; }
+      source scripts/disposable-concurrency.sh
+      source scripts/disposable-workflow-upload-concurrency.sh
+      run_disposable_workflow_upload_concurrency
+    )
+    pg psql -X -v ON_ERROR_STOP=1 -h "$work/socket" -p 55432 -U fixture -d postgres -c "DROP DATABASE workflow_upload_races"
+  fi
   if [[ "$file" == tests/sql/workflow-attachment-reservation-regression.sql ]]; then
     # Keep committed synthetic race data and temporary gate changes separate
     # from later TLS fixtures and the canonical baseline database.
@@ -211,6 +261,40 @@ for file in "${sql_sequence[@]}"; do
     pg psql -X -v ON_ERROR_STOP=1 -h "$work/socket" -p 55432 -U fixture -d postgres -c "DROP DATABASE workflow_attachment_races"
   fi
 done
+if [[ "${1:-}" == "--pilot" ]]; then
+  echo "PASS disposable core pilot SQL authorization sequence (${#sql_sequence[@]} inputs); hosted verification remains separate."
+  # Exercise exact selected later hosted function definitions on explicit
+  # minimal fixture dependencies. Never apply full hosted migrations here.
+  check_sql_delimiters tests/sql/hosted-pilot-function-subset-regression.sql tests/sql/hosted-pilot-quota-regression.sql tests/sql/hosted-pilot-quota-meter-assertion.sql tests/sql/hosted-pilot-quota-race-setup.sql tests/sql/hosted-pilot-enrollment-regression.sql tests/sql/hosted-pilot-storage-accounting-regression.sql tests/sql/hosted-pilot-multipart-regression.sql tests/sql/hosted-pilot-publication-regression.sql tests/sql/hosted-pilot-removal-regression.sql tests/sql/hosted-pilot-recovery-regression.sql tests/sql/hosted-pilot-staff-output-regression.sql tests/sql/hosted-pilot-output-release-regression.sql
+  python3 scripts/extract-hosted-pilot-functions.py --fixture > "$work/reviewed-functions.sql"
+  python3 scripts/extract-hosted-pilot-functions.py --quota > "$work/quota-functions.sql"
+  python3 scripts/extract-hosted-pilot-functions.py --enrollment > "$work/enrollment-functions.sql"
+  python3 scripts/extract-hosted-pilot-functions.py --observation > "$work/observation-functions.sql"
+  python3 scripts/extract-hosted-pilot-functions.py --multipart > "$work/multipart-functions.sql"
+  python3 scripts/extract-hosted-pilot-functions.py --spend > "$work/spend-functions.sql"
+  python3 scripts/extract-hosted-pilot-functions.py --publication > "$work/publication-functions.sql"
+  python3 scripts/extract-hosted-pilot-functions.py --removal > "$work/removal-functions.sql"
+  python3 scripts/extract-hosted-pilot-functions.py --recovery > "$work/recovery-functions.sql"
+  python3 scripts/extract-hosted-pilot-functions.py --staff-output > "$work/staff-output-functions.sql"
+  python3 scripts/extract-hosted-pilot-functions.py --output-release > "$work/output-release-functions.sql"
+  python3 scripts/hosted-migration-preflight.py --fixture-check > "$work/migration-preflight-check.sql"
+  python3 scripts/generate-removal-replay-correction.py --fixture-check > "$work/removal-correction-check.sql"
+  python3 scripts/generate-identifier-correction.py --fixture-check > "$work/identifier-correction-check.sql"
+  pg psql -X -v ON_ERROR_STOP=1 -v identifier_correction_check="$work/identifier-correction-check.sql" -v removal_correction_check="$work/removal-correction-check.sql" -v migration_preflight_check="$work/migration-preflight-check.sql" -v output_release_functions="$work/output-release-functions.sql" -v staff_output_functions="$work/staff-output-functions.sql" -v recovery_functions="$work/recovery-functions.sql" -v removal_functions="$work/removal-functions.sql" -v publication_functions="$work/publication-functions.sql" -v spend_functions="$work/spend-functions.sql" -v multipart_functions="$work/multipart-functions.sql" -v observation_functions="$work/observation-functions.sql" -v enrollment_functions="$work/enrollment-functions.sql" -v quota_functions="$work/quota-functions.sql" -v reviewed_functions="$work/reviewed-functions.sql" -h "$work/socket" -p 55432 -U fixture -d postgres -f tests/sql/hosted-pilot-function-subset-regression.sql
+  echo "PASS selected hosted session, paid admission, quota, enrollment, storage accounting, multipart, publication, removal, recovery, staff-output and output-release regression; full hosted migration replay remains separate."
+  pg psql -X -v ON_ERROR_STOP=1 -h "$work/socket" -p 55432 -U fixture -d postgres -f tests/sql/hosted-pilot-event-trigger-acl-regression.sql
+  # The previous invocation rolled back. The following invocation prepares
+  # committed synthetic rows only inside this newly initialized private
+  # cluster so separate PostgreSQL sessions can observe contention.
+  pg psql -X -v ON_ERROR_STOP=1 -v quota_race=1 -v quota_functions="$work/quota-functions.sql" -v reviewed_functions="$work/reviewed-functions.sql" -h "$work/socket" -p 55432 -U fixture -d postgres -f tests/sql/hosted-pilot-function-subset-regression.sql
+  (
+    admin() { pg psql -X -q -v ON_ERROR_STOP=1 -h "$work/socket" -p 55432 -U fixture -d postgres "$@"; }
+    source scripts/disposable-concurrency.sh
+    source scripts/disposable-pilot-quota-concurrency.sh
+    run_pilot_quota_concurrency
+  )
+  exit 0
+fi
 echo "Disposable SQL sequence and configured reservation races completed; provider verification remains separate."
 
 if $tls; then

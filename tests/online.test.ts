@@ -40,7 +40,10 @@ test('encrypted authentication, replay rejection, canonical session, and scoped 
   assert.equal(logged.status,200);assert.equal((await logged.json()).principal.principalId,uid);
   assert.equal((await post('/api/v1/auth/sign-in',envelope)).status,400);assert.equal(signIns,1);
   assert.equal((await fetch(base+'/api/v1/organizations')).status,401);
-  assert.equal((await post('/api/v1/organizations',{name:'New organization',ownerId:sid},true)).status,201);
+  const createsBefore=calls.filter(c=>c.url.endsWith('/rpc/tw_c2_create_org')).length;
+  assert.equal((await post('/api/v1/organizations',{name:'New organization',ownerId:sid},true)).status,400);
+  assert.equal(calls.filter(c=>c.url.endsWith('/rpc/tw_c2_create_org')).length,createsBefore);
+  assert.equal((await post('/api/v1/organizations',{name:'New organization'},true)).status,201);
   assert.deepEqual(JSON.parse(String(calls.at(-1)!.init!.body)),{p_name:'New organization'});
   assert.equal((await fetch(base+'/api/v1/groups',{headers:{authorization:'Bearer '+token}})).status,503);
   assert.equal((await fetch(base+'/api/v1/organizations',{headers:{origin:'https://other.example.org'}})).status,403);

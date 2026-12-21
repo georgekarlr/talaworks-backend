@@ -43,6 +43,14 @@ begin
  return coalesce((q->'routeIds') ? p_route::text,false);
 end $$;
 
+create function tw_identity.workflow_transfer_admitted(r tw_identity.workflow_routes) returns boolean
+language sql stable security definer set search_path='' as $$
+ select exists(select 1 from tw_identity.workflow_admissions x join tw_identity.workflow_versions y using(org_id,group_id,version) where x.org_id=r.org_id and x.group_id=r.target_group_id and x.version=r.target_version and y.sealed_at is not null and y.advanced_conditions is null
+    and (y.guidance_definition is null or exists(select 1 from tw_identity.data_intake_gate where singleton and workflow_guidance_enabled)))
+$$;
+revoke all on function tw_identity.workflow_transfer_admitted(tw_identity.workflow_routes)
+ from public,anon,authenticated,tw_attachment_service,tw_attachment_cleanup;
+
 create or replace function tw_identity.workflow_route_operational(v tw_identity.workflow_visits,s tw_identity.workflow_step_instances,r tw_identity.workflow_routes,p_applicant uuid,p_role text) returns boolean
 language plpgsql security definer set search_path='' as $$
 begin
@@ -54,10 +62,9 @@ begin
   return v.visit_number<2147483647
    and tw_identity.workflow_route_is_accepted(v.org_id,v.group_id,v.version,s.step_id,r.id)
    and tw_identity.workflow_destination_eligible(v.org_id,r.target_group_id,p_applicant)
-   and exists(select 1 from tw_identity.workflow_admissions x join tw_identity.workflow_versions y using(org_id,group_id,version) where x.org_id=v.org_id and x.group_id=r.target_group_id and x.version=r.target_version and y.sealed_at is not null and y.advanced_conditions is null
-    and (y.guidance_definition is null or exists(select 1 from tw_identity.data_intake_gate where singleton and workflow_guidance_enabled)))
+   and tw_identity.workflow_transfer_admitted(r)
    and not exists(select 1 from tw_identity.intake_rule_versions where org_id=v.org_id and group_id=r.target_group_id)
-   and not exists(select 1 from tw_identity.workflow_visits q join tw_identity.workflow_applications z on z.id=q.application_id where q.org_id=v.org_id and q.group_id=r.target_group_id and z.applicant_id=p_applicant);
+   and not tw_identity.workflow_already_visited(v.org_id,r.target_group_id,p_applicant);
  elsif r.kind='next_step' then
   return s.sequence<2147483647 and exists(select 1 from tw_identity.workflow_steps x join tw_identity.workflow_steps y using(org_id,group_id,version) where x.org_id=v.org_id and x.group_id=v.group_id and x.version=v.version and x.id=r.target_step_id and y.id=s.step_id and x.position>y.position);
  end if;
@@ -89,7 +96,7 @@ begin
  on (rr.org_id,rr.group_id,rr.version)=(vv.org_id,vv.group_id,vv.version)
  join tw_identity.workflow_step_instances ss on ss.visit_id=vv.id and ss.step_id=rr.step_id
  where vv.org_id=p_org and vv.group_id=p_group and vv.application_id=p_application and vv.id=p_visit and ss.id=p_step and rr.id=p_route
- and exists(select 1 from tw_identity.workflow_versions w where w.org_id=vv.org_id and w.group_id=vv.group_id and w.version=vv.version and w.sealed_at is not null);
+ and exists(select 1 from tw_identity.workflow_versions sealed where sealed.org_id=vv.org_id and sealed.group_id=vv.group_id and sealed.version=vv.version and sealed.sealed_at is not null);
  if not found then raise exception 'Route unavailable' using errcode='42501';end if;
  if r.kind<>'next_step' and role_name not in ('Owner','Manager','Approver') then raise exception 'Decision authority required' using errcode='42501';end if;
  if r.kind='next_group' then
@@ -183,7 +190,10 @@ begin
    if tw_identity.workflow_route_operational(v,s,r,j.applicant_id,role_name) is distinct from true then continue;end if;
    select z.value into rg from jsonb_array_elements(coalesce(w.guidance_definition->'steps','[]'::jsonb)) g cross join lateral jsonb_array_elements(g.value->'routes') z where g.value->>'stepId'=s.step_id::text and z.value->>'routeId'=r.id::text;
    items:=items||jsonb_build_array(jsonb_build_object('routeId',r.id,'kind',r.kind,'targetGroupId',r.target_group_id,'targetVersion',r.target_version,'targetStepId',r.target_step_id,
-    'defaultDirections',coalesce(rg->'directions','""'::jsonb),'allowDocuments',coalesce(rg->'allowDocuments','false'::jsonb)));
+    'defaultDirections',coalesce(rg->'directions','""'::jsonb),'allowDocuments',coalesce(rg->'allowDocuments','false'::jsonb))
+    ||case when r.kind='next_group' then jsonb_build_object('targetGroupName',
+      (select name from tw_identity.groups where org_id=v.org_id and id=r.target_group_id))
+     else '{}'::jsonb end);
 
   end loop;
  end if;

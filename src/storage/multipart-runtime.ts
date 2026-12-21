@@ -48,6 +48,8 @@ export async function prepareMultipartService(pool:TransferPool,config:Pick<Runt
   const repo=createMultipartRepository(pool,verified,manifest);
   const upload=createMultipartOrchestrator(repo,id=>uploads.get(id));
   const commit=createMultipartCommitService(pool,verified,bindings);
-  return Object.freeze({...upload,commit});
+  // Keep the legacy Linux service on its ordinary mutable-buffer contract.
+  const {uploadOwnedPart:unusedOwnedPart,...ordinary}=upload;
+  return Object.freeze({...ordinary,commit});
  };
 }

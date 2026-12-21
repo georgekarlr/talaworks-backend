@@ -3,7 +3,7 @@
 import {ApiError} from '../http/gateway.ts';
 import type {UserStorageRequestPorts} from '../storage/user-storage-rpc.ts';
 import type {RuntimeDestination} from '../storage/destination-manifest.ts';
-import type {LedgerRequestContext} from './ledger-request-admission.ts';
+import type {LedgerRequestContext} from './workflow-ledger-request-admission.ts';
 import type {UserStorageServingConfig} from './user-storage-serving-composition.ts';
 import {storageMetadataRpcForRoute} from './canonical-identity-rpcs.ts';
 import type {MetadataRpc} from './storage-metadata-adapter.ts';

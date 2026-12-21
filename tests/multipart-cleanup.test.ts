@@ -17,7 +17,7 @@ function fixture(initial:'start'|'upload'|'absent',fault?:string){
  const row=()=>({accountId:'account',bucketId:'bucket123',fileName:fault==='suffix'?name+'extra':name,fileId:fault==='foreign-id'?'other':providerId,action:state,contentType:'application/octet-stream',contentLength:state==='start'?0:target.bytes,contentSha1:'none',fileInfo:{tw_session_id:fault==='wrong-session'?uid(99):sessionId,tw_sha256:target.sha256}});
  const http:typeof fetch=async(input,init)=>{
   const method=new URL(String(input)).pathname.split('/')[3];calls.push(method);
-  assert.equal(init?.redirect,'error');assert.equal(init?.cache,'no-store');
+  assert.equal(init?.redirect,'manual');assert.equal(init?.cache,'no-store');
   if(method==='b2_authorize_account')return Response.json({accountId:'account',authorizationToken:'token',apiInfo:{storageApi:{apiUrl:'https://api001.backblazeb2.com',downloadUrl:'https://f001.backblazeb2.com',allowed:{buckets:[{id:'bucket123'}],namePrefix:'fixture/'+destinationId+'/',capabilities:['listFiles','deleteFiles','listBuckets',...(fault==='no-write'?[]:['writeFiles']),...(fault==='broad'?['bypassGovernance']:[])]}}}});
   if(method==='b2_list_buckets')return Response.json({buckets:[{bucketId:'bucket123',bucketType:fault==='public'?'allPublic':'allPrivate'}]});
   const b=JSON.parse(String(init?.body));

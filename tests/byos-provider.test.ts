@@ -6,7 +6,7 @@ const input={destinationId:'10000000-0000-4000-8000-000000000001',accountId:'acc
 function fixture(kind:string){
  const calls:string[]=[];
  const http:typeof fetch=async(url,init)=>{
-  const u=new URL(String(url)),method=u.pathname.split('/').at(-1)!;calls.push(method);assert.equal(init?.redirect,'error');
+  const u=new URL(String(url)),method=u.pathname.split('/').at(-1)!;calls.push(method);assert.equal(init?.redirect,'manual');
   if(method==='b2_authorize_account'){
    const key=Buffer.from(new Headers(init?.headers).get('Authorization')!.slice(6),'base64').toString().split(':')[0];
    const transfer=key==='transfer';

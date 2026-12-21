@@ -57,6 +57,7 @@ begin
   if (r.org_id,r.group_id,r.version,r.application_id,r.applicant_id,r.visit_id,r.step_id,r.step_instance_id,r.form_id,r.destination_id,r.binding_mode,r.binding_fingerprint,r.field_id,r.expected_bytes,r.expected_mime,r.expected_sha256,r.visit_revision,r.step_revision,r.submission_revision)
    is distinct from (v.org_id,v.group_id,v.version,v.application_id,a,v.id,s.step_id,s.id,u.form_id,d.id,d.mode,fp,p_field,p_bytes,p_mime,p_sha256,p_visit_revision,p_step_revision,p_unit_revision)
    or not exists(select 1 from tw_identity.workflow_attachment_reservation_receipts where reservation_id=r.id)
+   or exists(select 1 from tw_identity.workflow_file_retirements where reservation_id=r.id)
    or r.expires_at<=clock_timestamp()
   then raise exception 'Workflow reservation key conflict or expired' using errcode='40001';end if;
   if (v.revision::bigint,s.revision,u.revision::bigint) is distinct from (r.visit_revision::bigint+1,r.step_revision,r.submission_revision::bigint+1)

@@ -16,7 +16,7 @@ begin
 end $guard$;
 alter table tw_identity.multipart_upload_sessions add column finished_generation text,
  add constraint multipart_finished_generation check(finished_generation is null or
- (state='finalize_pending' and finished_generation=provider_file_id and finished_generation ~ '^[A-Za-z0-9._-]{1,512}$'));
+ (state='finalize_pending' and finished_generation=provider_file_id and char_length(finished_generation) between 1 and 512 and finished_generation ~ '^[A-Za-z0-9._-]+$'));
 
 -- Do not let single-object marker, commit or cleanup functions accidentally
 -- consume a multipart claim. A later dedicated atomic commit/cleanup migration
@@ -97,7 +97,7 @@ declare s tw_identity.multipart_upload_sessions%rowtype;p tw_identity.multipart_
 begin
  select * into strict s from tw_identity.multipart_upload_sessions where id=p_session for update;
  if s.transfer_attempt_id is distinct from p_attempt or s.object_id is distinct from p_object or s.destination_id is distinct from p_destination or s.binding_fingerprint is distinct from p_fingerprint or s.binding_mode is distinct from p_mode
- or p_provider is null or p_provider !~ '^[A-Za-z0-9._-]{1,512}$' then raise exception 'Multipart evidence mismatch' using errcode='42501';end if;
+ or p_provider is null or (char_length(p_provider) not between 1 and 512 or p_provider !~ '^[A-Za-z0-9._-]+$') then raise exception 'Multipart evidence mismatch' using errcode='42501';end if;
  if p_kind='start' then
   perform tw_identity.multipart_record_started(s.id,p_provider);
  elsif p_kind='part' then

@@ -94,7 +94,7 @@ async function fixture(mode:Mode,work:(f:{http:typeof fetch;calls:string[];write
   const address=server.address();assert.ok(address&&typeof address!=='string');
   const http:typeof fetch=(input,init)=>{
    const u=new URL(String(input));assert.ok([api,download,pod,auth].includes(u.origin));
-   assert.equal(init?.redirect,'error');assert.equal(init?.cache,'no-store');
+   assert.equal(init?.redirect,'manual');assert.equal(init?.cache,'no-store');
    const headers=new Headers(init?.headers);headers.set('x-fixture-origin',u.origin);
    return fetch('http://127.0.0.1:'+address.port+u.pathname+u.search,{...init,headers});
   };

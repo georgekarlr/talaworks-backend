@@ -18,7 +18,7 @@ import {parseClosedRetirement,parseClosedRetirementReceipt,parseClosedReservatio
 import {parseRecoveryCandidateInput,parseRecoveryCandidatePage} from '../storage/workflow-recovery-candidates-contract.ts';
 import {parseRecoveryPageInput,parseRecoveryJobsPage,parseRecoveryRenewReceipt} from '../storage/workflow-attachment-recovery-continuation.ts';
 import {parseWorkflowRecoveryCommand} from '../storage/workflow-attachment-recovery-contract.ts';
-import {createLedgerRequestAdmission,withinStorageDeadline,type LedgerRequestContext} from './ledger-request-admission.ts';
+import {createLedgerRequestAdmission,withinStorageDeadline,type LedgerRequestContext} from './workflow-ledger-request-admission.ts';
 import {normalizeStorageRequest} from './storage-request.ts';
 import {workflowRecoveryRoute,planWorkflowRecoveryRequest,WORKFLOW_RECOVERY_HEADERS,type WorkflowRecoverySurface} from './workflow-recovery-route.ts';
 type ProofSecrets=Readonly<{publishableKey:string;proofKey:Uint8Array}>;

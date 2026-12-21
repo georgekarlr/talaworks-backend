@@ -3,11 +3,12 @@ import {createHash} from 'node:crypto';
 import {ApiError} from './gateway.ts';
 import type {VerifiedActor} from '../storage/transfer-repository.ts';
 import type {prepareMultipartService} from '../storage/multipart-runtime.ts';
-import {validateMultipartScope,type MultipartScope} from '../storage/multipart-orchestrator.ts';
+import {createMultipartBodyCollector,validateMultipartScope,type MultipartScope,type OwnedMultipartBody,type PartGeometry} from '../storage/multipart-orchestrator.ts';
 import {parseMultipartProgress,type PartIntent} from '../storage/multipart-contract.ts';
 import {MAX_STAGED_BYTES} from '../storage/staged-object-verifier.ts';
 import {isAttachmentMime} from '../storage/attachment-formats.ts';
-export type MultipartServiceFactory=Awaited<ReturnType<typeof prepareMultipartService>>;
+type LegacyMultipartFactory=Awaited<ReturnType<typeof prepareMultipartService>>;
+export type MultipartServiceFactory=(verify:Parameters<LegacyMultipartFactory>[0])=>ReturnType<LegacyMultipartFactory>&{uploadOwnedPart?:(scope:MultipartScope,sessionId:string,geometry:PartGeometry,body:OwnedMultipartBody,signal:AbortSignal)=>Promise<ReturnType<typeof parseMultipartProgress>>};
 const invalid=():never=>{throw new ApiError(400,'INVALID_REQUEST');};
 const unavailable=():never=>{throw new ApiError(503,'MULTIPART_OUTCOME_UNCONFIRMED');};
 const uuid=(v:unknown):v is string=>typeof v==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(v);
@@ -48,6 +49,21 @@ async function readPart(req:IncomingMessage,bytes:number,signal:AbortSignal){
   }
   if(signal.aborted||used!==bytes||!req.complete)return invalid();
   return buffer;
+ }finally{signal.removeEventListener('abort',abort);}
+}
+async function readOwnedPart(req:IncomingMessage,bytes:number,signal:AbortSignal){
+ if(signal.aborted)return unavailable();
+ const collector=createMultipartBodyCollector(bytes);let used=0;
+ const abort=()=>req.destroy();
+ signal.addEventListener('abort',abort,{once:true});
+ try{
+  for await(const chunk of req){
+   const b=chunk instanceof Uint8Array?chunk:Buffer.from(chunk);
+   if(signal.aborted||b.length>bytes-used)return invalid();
+   collector.append(b);used+=b.length;
+  }
+  if(signal.aborted||used!==bytes||!req.complete)return invalid();
+  return collector.seal();
  }finally{signal.removeEventListener('abort',abort);}
 }
 function progress(raw:unknown,sessionId:string|null){
@@ -96,6 +112,10 @@ export function createMultipartHttpHandler(factory:MultipartServiceFactory){
    // Check scope and expected part geometry before reading the binary body.
    const p=progress(await service.status(scope,sid,signal),sid);
    if(p.state!=='uploading'||part.partNumber>p.partCount||part.offset!==(part.partNumber-1)*p.partBytes||part.bytes!==Math.min(p.partBytes,p.bytes-part.offset))return invalid();
+   if(service.uploadOwnedPart){
+    const body=await readOwnedPart(req,part.bytes,signal);
+    return progress(await service.uploadOwnedPart(scope,sid,part,body,signal),sid);
+   }
    const bytes=await readPart(req,part.bytes,signal);
    const intent:PartIntent={...part,sha1:createHash('sha1').update(bytes).digest('hex'),sha256:createHash('sha256').update(bytes).digest('hex')};
    return progress(await service.uploadPart(scope,sid,intent,bytes,signal),sid);

@@ -1,6 +1,6 @@
-// Stage-1 exact capability envelope. This module is not a serving entrypoint.
+// Shared exact capability envelope. This module is not a serving entrypoint.
 export const WORKER_CONTRACT_VERSION='2026-11-30.v1';
-const baseKeys=['acceptedInvitationFlow','groupDirectory','groupIntakeSettings','dataIntake','dataProcessing','attachmentPlanning'] as const;
+const baseKeys=['acceptedInvitationFlow','organizationProfileEditing','organizationOwnershipTransfer','organizationMultiGroupAssignment','groupInvitationAcceptance','groupDirectory','groupIntakeSettings','dataIntake','dataProcessing','attachmentPlanning'] as const;
 export const STORAGE_CAPABILITY_KEYS=Object.freeze(['attachmentDownload','fileLifecycle','attachmentPages','draftAttachmentPages','approvalOutputManagement','staffOutputPages','staffOutputTransfers','attachmentMultipart','staffOutputMultipart','approvalOutputDownloads','releasedOutputPages','attachmentTransfer'] as const);
 type CapabilityKey=typeof baseKeys[number]|typeof STORAGE_CAPABILITY_KEYS[number];
 const allKeys=[...baseKeys,...STORAGE_CAPABILITY_KEYS].sort().join(',');

@@ -1,5 +1,7 @@
-// Unregistered v2 single-transfer composition using only a request-bound RPC port.
-import type {CanonicalTransferRpc} from './canonical-transfer-rpc-contract.ts';
+// Unregistered v2 single-transfer composition. Separate fixed RPC client
+// so legacy machine operations are not silently broadened.
+import {createCanonicalMachineRpc,type CanonicalTransferRpc} from './canonical-machine-rpc.ts';
+import {createHostedMachineTokenProvider,type HostedMachineConfig} from './hosted-machine-token-provider.ts';
 import {createCanonicalProviderAttempt,type CanonicalDispatchPort,type CanonicalProviderScope,type CanonicalDispatchIntent} from './canonical-provider-attempt.ts';
 import {buildDestinationManifest,parseScopedByosKeyConfig,type ByosTransferConfig} from './destination-manifest.ts';
 import {claimProjection,receipt} from './transfer-projections.ts';
@@ -16,12 +18,17 @@ type Config=Readonly<{
  verifyActor:()=>Promise<VerifiedActor>;intentKey:Uint8Array;
  // Dedicated trusted transports. No legacy runtime or generic proxy.
  providerHttp:typeof fetch;
-}>&Readonly<{rpc:CanonicalTransferRpc}>;
+}>&(Readonly<{rpc:CanonicalTransferRpc}>|Readonly<{machine:HostedMachineConfig;machineHttp:typeof fetch}>);
 type Request=Readonly<{submissionId:string;draftId:string|null;reservationId:string;caseRevision:number|null;revision:number;bytes:Uint8Array}>;
 export function createCanonicalSingleTransfer(config:Config){
  if(!(config.intentKey instanceof Uint8Array)||config.intentKey.byteLength!==32||
  typeof config.verifyActor!=='function'||typeof config.providerHttp!=='function')return fail();
- const rpc=config.rpc;if(typeof rpc!=='function')return fail();
+ const rpcFactory=(()=>{
+  if('rpc' in config){const rpc=config.rpc;if(typeof rpc!=='function')return fail();return ()=>rpc;}
+  if(config.machine.purpose!=='transfer'||typeof config.machineHttp!=='function')return fail();
+  const machine=Object.freeze({...config.machine}),http=config.machineHttp;
+  return ()=>createCanonicalMachineRpc(machine,createHostedMachineTokenProvider(machine,http),http);
+ })();
  const managed=config.managed.map(parseScopedByosKeyConfig),byos=config.byos.map(parseScopedByosKeyConfig);
  const manifest=Object.freeze(buildDestinationManifest(managed,byos).map(x=>Object.freeze(x)));
  const destinations=new Map([...managed,...byos].map(x=>[x.destinationId,Object.freeze(x)]));
@@ -31,6 +38,7 @@ export function createCanonicalSingleTransfer(config:Config){
    !(rev(input.caseRevision)||input.draftId!==null&&input.caseRevision===null)||!rev(input.revision)||input.draftId===null&&input.caseRevision!==input.revision||
    !(input.bytes instanceof Uint8Array)||input.bytes.byteLength<1||input.bytes.byteLength>MAX_STAGED_BYTES||signal.aborted)return fail();
   const {submissionId,draftId,reservationId,caseRevision,revision}=input,body=Buffer.from(input.bytes);
+  const rpc=rpcFactory();
   let actor:Readonly<VerifiedActor>|undefined;
   const common={p_manifest:manifest};
   async function live(){
