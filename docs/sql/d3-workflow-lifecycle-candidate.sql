@@ -37,9 +37,9 @@ begin
  if not found then raise exception 'Workflow unavailable' using errcode='42501';end if;
 end $$;
 -- Independently validate SQL answers, rather than trusting browser/TS checks.
--- Until the verified storage bridge exists, every attachment-bearing form is
--- draft-only, even when all attachment fields are optional.
-create function tw_identity.workflow_validate_answers(p_form jsonb,p_answers jsonb,p_complete boolean) returns void
+-- NULL means no authoritative attachment evidence is available. Only the
+-- private storage-aware validator supplies a boolean after checking every field.
+create function tw_identity.workflow_validate_answer_values(p_form jsonb,p_answers jsonb,p_complete boolean,p_has_files boolean) returns void
 language plpgsql set search_path='' as $$
 declare f jsonb;x jsonb;k text;kind text;item jsonb;seen text[];value_text text;d date;meaningful boolean:=false;
 begin
@@ -49,7 +49,7 @@ begin
  for f in select value from jsonb_array_elements(p_form->'fields') loop
   k:=f->>'id';kind:=f->>'type';x:=p_answers->k;
   if kind='attachment' then
-   if p_complete then raise exception 'Verified attachment integration unavailable' using errcode='42501';end if;
+   if p_complete and p_has_files is null then raise exception 'Verified attachment integration unavailable' using errcode='42501';end if;
    continue;
   end if;
   if x is null or x='null'::jsonb then
@@ -86,8 +86,15 @@ begin
    elsif p_complete and (f->>'required')::boolean then raise exception 'Required answer missing' using errcode='22023';end if;
   else raise exception 'Unsupported answer' using errcode='22023';end if;
  end loop;
- if p_complete and not meaningful then raise exception 'Meaningful submission required' using errcode='22023';end if;
+ if p_complete and not meaningful and p_has_files is not true then raise exception 'Meaningful submission required' using errcode='22023';end if;
 end $$;
+create function tw_identity.workflow_validate_answers(p_form jsonb,p_answers jsonb,p_complete boolean) returns void
+language sql set search_path='' as $$
+ select tw_identity.workflow_validate_answer_values(p_form,p_answers,p_complete,null::boolean)
+$$;
+revoke all on function tw_identity.workflow_validate_answer_values(jsonb,jsonb,boolean,boolean)
+ from public,anon,authenticated,tw_attachment_service,tw_attachment_cleanup;
+
 create function tw_identity.workflow_unit_receipt(v tw_identity.workflow_visits,s tw_identity.workflow_step_instances,u tw_identity.workflow_submission_units) returns jsonb
 language sql stable set search_path='' as $$
  select jsonb_build_object('applicationId',v.application_id,'visitId',v.id,'visitRevision',v.revision,

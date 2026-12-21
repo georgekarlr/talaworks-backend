@@ -3,7 +3,9 @@
 -- integrated. No grants, activation or change to existing sealed versions.
 begin;
 alter table tw_identity.data_intake_gate add column workflow_advanced_publication_enabled boolean not null default false;
+alter table tw_identity.data_intake_gate add column workflow_verified_files_enabled boolean not null default false;
 alter table tw_identity.workflow_versions add column advanced_conditions jsonb,
+ add column attachment_destination_id uuid,
  add constraint workflow_advanced_conditions_shape check(advanced_conditions is null or
   (publication_definition is not null and jsonb_typeof(advanced_conditions)='object' and octet_length(advanced_conditions::text)<=262144));
 
@@ -46,7 +48,7 @@ begin
  end loop;
 end $$;
 
-create function tw_identity.workflow_publish(p_org uuid,p_group uuid,p_revision integer,p_key uuid,p_definition jsonb,p_confirm boolean,p_guidance jsonb,p_conditions jsonb) returns jsonb
+create function tw_identity.workflow_publish(p_org uuid,p_group uuid,p_revision integer,p_key uuid,p_definition jsonb,p_confirm boolean,p_guidance jsonb,p_conditions jsonb,p_destination uuid) returns jsonb
 language plpgsql security definer set search_path='' as $$
 declare a uuid:=tw_identity.actor();g tw_identity.groups%rowtype;v tw_identity.workflow_versions%rowtype;ver integer;
  s jsonb;f jsonb;r jsonb;sid uuid;fid uuid;rid uuid;seen uuid[]:='{}';reachable uuid[];destinations text[];route_key text;
@@ -62,16 +64,23 @@ begin
  if not found or g.owner_id is distinct from a or tw_identity.data_staff_role(p_org,p_group,a) is distinct from 'Owner' then raise exception 'Access denied' using errcode='42501';end if;
  select * into v from tw_identity.workflow_versions where org_id=p_org and group_id=p_group and publication_key=p_key;
  if found then
-  if v.sealed_at is null or v.published_by is distinct from a or v.publication_revision-1 is distinct from p_revision or v.publication_definition is distinct from p_definition or v.guidance_definition is distinct from p_guidance or v.advanced_conditions is distinct from p_conditions then raise exception 'Publication key conflict' using errcode='40001';end if;
+  if v.sealed_at is null or v.published_by is distinct from a or v.publication_revision-1 is distinct from p_revision or v.publication_definition is distinct from p_definition or v.guidance_definition is distinct from p_guidance or v.advanced_conditions is distinct from p_conditions or v.attachment_destination_id is distinct from p_destination then raise exception 'Publication key conflict' using errcode='40001';end if;
   return tw_identity.workflow_publication_receipt(v);
  end if;
  if g.status<>'paused' then raise exception 'Pause group before publication' using errcode='42501';end if;
  if g.revision is distinct from p_revision or g.revision>=2147483647 then raise exception 'Revision conflict' using errcode='40001';end if;
  if not tw_identity.workflow_exact_keys(p_definition,array['steps','title']) or octet_length(p_definition::text)>262144 or not tw_identity.workflow_text(p_definition->'title',80,true) or jsonb_typeof(p_definition->'steps') is distinct from 'array' then raise exception 'Invalid workflow definition' using errcode='22023';end if;
  if jsonb_array_length(p_definition->'steps')=0 then raise exception 'No workflow steps' using errcode='22023';end if;
+ if p_destination is not null then
+  perform 1 from tw_identity.data_intake_gate where singleton and workflow_verified_files_enabled for share;
+  if not found or p_conditions is null then raise exception 'File publication unavailable' using errcode='42501';end if;
+  perform 1 from tw_identity.attachment_destinations d where d.org_id=p_org and d.group_id=p_group
+   and d.id=p_destination and tw_identity.runtime_destination_registered(d.id) for update;
+  if not found then raise exception 'File destination unavailable' using errcode='42501';end if;
+ end if;
  select coalesce(max(version),0)+1 into ver from tw_identity.workflow_versions where org_id=p_org and group_id=p_group;
- insert into tw_identity.workflow_versions(org_id,group_id,version,title,published_by,publication_key,publication_revision,publication_definition,guidance_definition,advanced_conditions)
- values(p_org,p_group,ver,p_definition->>'title',a,p_key,p_revision+1,p_definition,p_guidance,p_conditions);
+ insert into tw_identity.workflow_versions(org_id,group_id,version,title,published_by,publication_key,publication_revision,publication_definition,guidance_definition,advanced_conditions,attachment_destination_id)
+ values(p_org,p_group,ver,p_definition->>'title',a,p_key,p_revision+1,p_definition,p_guidance,p_conditions,p_destination);
  -- First materialize all local steps/forms; later resolve only forward edges.
  for s in select value from jsonb_array_elements(p_definition->'steps') loop
   pos:=pos+1;
@@ -118,6 +127,10 @@ begin
    insert into tw_identity.workflow_routes(org_id,group_id,version,step_id,id,kind,target_group_id,target_version,target_step_id) values(p_org,p_group,ver,sid,rid,k,tg,tv,ts);
   end loop;
  end loop;
+ if p_destination is not null and not exists(
+  select 1 from tw_identity.workflow_forms t cross join lateral jsonb_array_elements(t.definition->'fields') x
+  where t.org_id=p_org and t.group_id=p_group and t.version=ver and x.value->>'type'='attachment')
+ then raise exception 'File destination without a file field' using errcode='22023';end if;
  if p_guidance is not null then perform tw_identity.workflow_validate_guidance(p_org,p_group,ver,p_guidance);end if;
  if p_conditions is not null then perform tw_identity.workflow_validate_advanced_publication(p_org,p_group,ver,p_conditions);end if;
  update tw_identity.workflow_versions set sealed_at=clock_timestamp() where org_id=p_org and group_id=p_group and version=ver returning * into v;
@@ -126,7 +139,12 @@ begin
  return tw_identity.workflow_publication_receipt(v);
 end $$;
 
--- Preserve the exact existing seven- and six-argument call contracts.
+-- Preserve unbound publication contracts and replay checks.
+create function tw_identity.workflow_publish(p_org uuid,p_group uuid,p_revision integer,p_key uuid,p_definition jsonb,p_confirm boolean,p_guidance jsonb,p_conditions jsonb) returns jsonb
+language sql security definer set search_path='' as $$
+ select tw_identity.workflow_publish(p_org,p_group,p_revision,p_key,p_definition,p_confirm,p_guidance,p_conditions,null::uuid)
+$$;
+
 -- The six-argument wrapper already delegates to this seven-argument wrapper.
 -- Neither may replay an advanced publication while dropping its conditions.
 create or replace function tw_identity.workflow_publish(p_org uuid,p_group uuid,p_revision integer,p_key uuid,p_definition jsonb,p_confirm boolean,p_guidance jsonb) returns jsonb
@@ -156,6 +174,7 @@ begin
 end $$;
 
 revoke all on function tw_identity.workflow_require_advanced_publication(),tw_identity.workflow_validate_advanced_publication(uuid,uuid,integer,jsonb),
+ tw_identity.workflow_publish(uuid,uuid,integer,uuid,jsonb,boolean,jsonb,jsonb,uuid),
  tw_identity.workflow_publish(uuid,uuid,integer,uuid,jsonb,boolean,jsonb,jsonb),tw_identity.workflow_publish(uuid,uuid,integer,uuid,jsonb,boolean,jsonb),
  tw_identity.workflow_guard_advanced_admission(),tw_identity.workflow_guard_visit_version()
  from public,anon,authenticated,tw_attachment_service,tw_attachment_cleanup;

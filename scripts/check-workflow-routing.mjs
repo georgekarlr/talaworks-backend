@@ -3,10 +3,11 @@
 import {readFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
 import assert from 'node:assert/strict';
+import {verifyWorkflowFiles} from './check-workflow-files.mjs';
 const {PGlite}=createRequire(import.meta.url)(process.env.TALAWORKS_TEST_PGLITE||'@electric-sql/pglite');
 const read=path=>readFileSync(new URL('../'+path,import.meta.url),'utf8');
 const sequence=read('scripts/test-disposable-postgres.sh').match(/sql_sequence=\(([^)]*)\)/)[1].trim().split(/\s+/);
-const end=sequence.indexOf('docs/sql/d3-workflow-conditional-admission-candidate.sql');
+const end=sequence.indexOf('tests/sql/workflow-transfer-files-regression.sql');
 assert.ok(end>0);
 export async function withWorkflowDatabase(run){
 const db=new PGlite();
@@ -25,10 +26,11 @@ try{
   catch(error){throw new Error([file,error.message,error.detail,error.where,error.position].filter(Boolean).join('\n'));}
   if(file.startsWith('tests/sql/workflow-')){passed++;console.log('PASS',file);}
  }
- assert.ok(passed>=15);
+ assert.ok(passed>=16);
+ const filePreview=await verifyWorkflowFiles(db,read('tests/sql/workflow-transfer-files-regression.sql'));
  console.log(passed,'workflow SQL regressions passed');
  await db.exec(read('tests/sql/workflow-admission-fixture.sql'));
- await run(db);
+ await run(db,filePreview);
  await db.exec(read('tests/sql/workflow-admission-assertions.sql'));
 }finally{await db.close();}
 }

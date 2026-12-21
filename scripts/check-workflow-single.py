@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def inputs():
     runner = (ROOT / 'scripts/test-disposable-postgres.sh').read_text()
     sequence = runner.split('sql_sequence=(', 1)[1].split(')', 1)[0].split()
-    last = 'docs/sql/d3-workflow-conditional-admission-candidate.sql'
+    last = 'tests/sql/workflow-transfer-files-regression.sql'
     for name in sequence[:sequence.index(last) + 1]:
         if name.startswith(('docs/sql/', 'tests/sql/auth-fixture', 'tests/sql/workflow-')):
             yield name

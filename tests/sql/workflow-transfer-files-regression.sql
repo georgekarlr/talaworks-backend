@@ -1,0 +1,182 @@
+-- Isolated candidate regression. All staff, files and storage bindings are synthetic.
+begin;
+insert into auth.users(id,email,email_confirmed_at)
+select ('00000000-0000-4000-8000-'||lpad(i::text,12,'0'))::uuid,'workflow'||i||'@example.invalid',now() from generate_series(1,4) i;
+insert into auth.sessions(id,user_id)
+select ('10000000-0000-4000-8000-'||lpad(i::text,12,'0'))::uuid,('00000000-0000-4000-8000-'||lpad(i::text,12,'0'))::uuid from generate_series(1,4) i;
+insert into tw_identity.principals(id) select id from auth.users where email like 'workflow%@example.invalid';
+insert into tw_identity.identities(principal_id,issuer,subject,kind,verified_at)
+select id,'talaworks://auth',id::text,'native_tala',email_confirmed_at from auth.users where email like 'workflow%@example.invalid';
+
+create schema admission_test;
+create function admission_test.as_actor(n int) returns void language sql as $$
+ select set_config('request.jwt.claims',jsonb_build_object(
+  'sub','00000000-0000-4000-8000-'||lpad(n::text,12,'0'),
+  'session_id','10000000-0000-4000-8000-'||lpad(n::text,12,'0'))::text,true);
+$$;
+
+create table admission_test.file_case(org uuid,g uuid,dest uuid,app uuid,visit uuid,step uuid,unit_id uuid,
+ number_field uuid,file_field uuid,forward uuid,answers jsonb,receipt jsonb);
+
+do $$
+declare org uuid:='20000000-0000-4000-8000-000000000001';g uuid:=gen_random_uuid();dest uuid:=gen_random_uuid();dst uuid:=gen_random_uuid();
+ owner_id uuid:='00000000-0000-4000-8000-000000000001';applicant uuid:='00000000-0000-4000-8000-000000000002';
+ manager uuid:='00000000-0000-4000-8000-000000000003';receiver uuid:='00000000-0000-4000-8000-000000000004';
+ a uuid:=gen_random_uuid();b uuid:=gen_random_uuid();fa uuid:=gen_random_uuid();fb uuid:=gen_random_uuid();
+ amount uuid:=gen_random_uuid();proof uuid:=gen_random_uuid();forward uuid:=gen_random_uuid();reject_id uuid:=gen_random_uuid();approve_id uuid:=gen_random_uuid();
+ pub uuid:=gen_random_uuid();app uuid;visit uuid;inst uuid;unit_id uuid;form jsonb;d jsonb;cfg jsonb;rule jsonb;p jsonb;answers jsonb;role_name text;
+begin
+ if exists(select 1 from tw_identity.data_intake_gate where workflow_verified_files_enabled or workflow_conditional_transfers_enabled)
+ then raise exception 'New gates enabled by default';end if;
+ foreach role_name in array array['anon','authenticated','tw_attachment_service','tw_attachment_cleanup'] loop
+  if has_table_privilege(role_name,'tw_identity.workflow_verified_files','SELECT,INSERT,UPDATE,DELETE')
+   or has_function_privilege(role_name,'tw_identity.workflow_commit_verified_file(uuid,uuid,uuid,text,bigint,text,text,uuid,text)','EXECUTE')
+   or has_function_privilege(role_name,'tw_identity.workflow_publish(uuid,uuid,integer,uuid,jsonb,boolean,jsonb,jsonb,uuid)','EXECUTE')
+   or has_function_privilege(role_name,'tw_identity.workflow_file_page(uuid,uuid,uuid,uuid,uuid,uuid,uuid,integer,text,boolean,uuid,integer)','EXECUTE')
+   or has_function_privilege(role_name,'tw_identity.workflow_claim_upload(uuid)','EXECUTE')
+  then raise exception 'Private workflow rights exposed';end if;
+ end loop;
+ insert into tw_identity.organizations(id,name,owner_id) values(org,'Guidance fixture',owner_id);
+ insert into tw_identity.memberships(org_id,principal_id,can_create_groups) values(org,owner_id,true),(org,manager,false);
+ insert into tw_identity.groups(id,org_id,name,owner_id,status) values(g,org,'Guided registration',owner_id,'paused');
+ insert into tw_identity.group_grants(org_id,group_id,principal_id,preset) values(org,g,owner_id,'Owner'),(org,g,manager,'Manager');
+ insert into tw_identity.group_intake_settings(org_id,group_id,eligibility_mode) values(org,g,'allowlist');
+ insert into tw_identity.group_applicants(org_id,group_id,principal_id,added_by) values(org,g,applicant,owner_id);
+
+ insert into tw_identity.memberships(org_id,principal_id,can_create_groups) values(org,receiver,true);
+ insert into tw_identity.groups(id,org_id,name,owner_id,status) values(dest,org,'Verification',receiver,'paused');
+ insert into tw_identity.group_grants(org_id,group_id,principal_id,preset) values(org,dest,receiver,'Owner');
+ insert into tw_identity.group_intake_settings(org_id,group_id,eligibility_mode) values(org,dest,'allowlist');
+ insert into tw_identity.group_applicants(org_id,group_id,principal_id,added_by) values(org,dest,applicant,receiver);
+ insert into tw_identity.attachment_destinations(id,org_id,group_id,mode,label,quota_bytes) values(dst,org,g,'talaworks_managed','Storage',1000);
+ insert into tw_identity.managed_destination_bindings(destination_id,provider,fingerprint) values(dst,'b2_native_v4',repeat('a',64));
+ update tw_identity.attachment_destinations set enabled=true,verified_at=now() where id=dst;
+ update tw_identity.data_intake_gate set workflow_publication_enabled=true,workflow_advanced_publication_enabled=true,
+  workflow_instances_enabled=true,workflow_guidance_enabled=true,workflow_history_enabled=true,workflow_chat_enabled=true,
+  workflow_transitions_enabled=true,workflow_advanced_routes_enabled=true,workflow_conditional_admission_enabled=true,
+  workflow_attachment_ownership_enabled=true,workflow_attachment_reservations_enabled=true where singleton;
+ form:=jsonb_build_object('title','Review','instructions','','fields',jsonb_build_array(
+  jsonb_build_object('id',amount,'type','number','label','Count','description','','required',true)));
+ perform admission_test.as_actor(4);
+ d:=jsonb_build_object('title','Verification','steps',jsonb_build_array(jsonb_build_object('id',b,'title','Check','allowAdditional',false,
+  'additional','[]'::jsonb,'primary',jsonb_build_object('id',fb,'definition',form),'routes',jsonb_build_array(jsonb_build_object('id',approve_id,'kind','approve')))));
+ cfg:=jsonb_build_object('steps',jsonb_build_array(jsonb_build_object('stepId',b,'additional','[]'::jsonb,
+  'primary',jsonb_build_object('templateId',fb,'conditions',jsonb_build_object('visibility','[]'::jsonb,'routes','[]'::jsonb,'fallbackRouteIds',jsonb_build_array(approve_id))))));
+ perform tw_identity.workflow_publish(org,dest,1,gen_random_uuid(),d,true,null,cfg);
+ perform admission_test.as_actor(1);
+ form:=jsonb_insert(form,'{fields,1}',jsonb_build_object('id',proof,'type','attachment','label','Proof','description','','required',true,
+  'minFiles',1,'maxFiles',1,'maxBytes',800,'allowedMimeTypes',jsonb_build_array('text/plain')));
+ d:=jsonb_build_object('title','Application','steps',jsonb_build_array(jsonb_build_object('id',a,'title','Registration','allowAdditional',false,
+  'additional','[]'::jsonb,'primary',jsonb_build_object('id',fa,'definition',form),'routes',jsonb_build_array(
+   jsonb_build_object('id',forward,'kind','next_group','targetGroupId',dest,'targetVersion',1,'targetStepId',b),
+   jsonb_build_object('id',reject_id,'kind','reject')))));
+ rule:=jsonb_build_object('kind','compare','fieldId',amount,'op','gte','value',1);
+ cfg:=jsonb_build_object('steps',jsonb_build_array(jsonb_build_object('stepId',a,'additional','[]'::jsonb,'primary',jsonb_build_object('templateId',fa,
+  'conditions',jsonb_build_object('visibility',jsonb_build_array(jsonb_build_object('fieldId',proof,'when',rule)),
+   'routes',jsonb_build_array(jsonb_build_object('routeId',forward,'when',rule)),'fallbackRouteIds',jsonb_build_array(reject_id))))));
+ begin perform tw_identity.workflow_publish(org,g,1,pub,d,true,null,cfg,dst);raise exception 'Disabled file publication';exception when insufficient_privilege then null;end;
+ update tw_identity.data_intake_gate set workflow_verified_files_enabled=true,workflow_conditional_transfers_enabled=true where singleton;
+ perform tw_identity.workflow_publish(org,g,1,pub,d,true,null,cfg,dst);
+ begin perform tw_identity.workflow_publish(org,g,1,pub,d,true,null,cfg);raise exception 'Destination changed on replay';exception when serialization_failure then null;end;
+ if not (tw_identity.workflow_initial_admission(org,g,1,2,false)->'blockers' ? 'cross-group-owner-acceptance-missing') then raise exception 'Acceptance not required';end if;
+ perform admission_test.as_actor(4);
+ perform tw_identity.workflow_accept_route(org,g,1,a,forward,dest,2,true);
+ perform admission_test.as_actor(1);
+ if not (tw_identity.workflow_initial_admission(org,g,1,2,false)->'blockers' ? 'cross-group-admission-missing') then raise exception 'Missing destination selected';end if;
+ perform admission_test.as_actor(4);
+ perform tw_identity.workflow_initial_admission(org,dest,1,3,true);
+ update tw_identity.groups set status='active' where id=dest;
+ perform admission_test.as_actor(1);
+ perform tw_identity.workflow_initial_admission(org,g,1,2,true);
+ update tw_identity.groups set status='active' where id=g;
+ perform admission_test.as_actor(2);
+ p:=tw_identity.workflow_start(org,g,1,gen_random_uuid());
+ app:=(p->>'applicationId')::uuid;visit:=(p->>'visitId')::uuid;inst:=(p->>'stepInstanceId')::uuid;unit_id:=(p->>'submissionId')::uuid;
+ answers:=jsonb_build_object(amount::text,1);
+ begin perform tw_identity.workflow_reserve_attachment(org,g,app,visit,inst,unit_id,1,1,1,proof,gen_random_uuid(),6,'text/plain',repeat('c',64));
+  raise exception 'Hidden field accepted';exception when insufficient_privilege then null;end;
+ perform tw_identity.workflow_save_submission(org,g,app,visit,inst,unit_id,1,1,answers,false);
+ begin perform tw_identity.workflow_save_submission(org,g,app,visit,inst,unit_id,2,2,answers,true);
+  raise exception 'Required file skipped';exception when invalid_parameter_value then null;end;
+ p:=tw_identity.workflow_reserve_attachment(org,g,app,visit,inst,unit_id,2,1,2,proof,gen_random_uuid(),6,'text/plain',encode(sha256(convert_to('sample','UTF8')),'hex'));
+ begin perform tw_identity.workflow_save_submission(org,g,app,visit,inst,unit_id,3,3,answers,true);raise exception 'Reservation counted as upload';exception when insufficient_privilege then null;end;
+ begin perform tw_identity.workflow_save_submission(org,g,app,visit,inst,unit_id,3,3,answers,false);raise exception 'Pending upload invalidated';exception when insufficient_privilege then null;end;
+ insert into admission_test.file_case values(org,g,dest,app,visit,inst,unit_id,amount,proof,forward,answers,p);
+end $$;
+
+-- BEGIN synthetic readback
+do $$
+declare r tw_identity.workflow_attachment_reservations%rowtype;attempt uuid;p jsonb;
+begin
+ perform admission_test.as_actor(2);
+ select * into strict r from tw_identity.workflow_attachment_reservations;
+ attempt:=tw_identity.workflow_claim_upload(r.id);
+ begin perform tw_identity.workflow_claim_upload(r.id);raise exception 'Duplicate claim';exception when unique_violation then null;end;
+ perform tw_identity.workflow_mark_stored(r.id,attempt,r.object_id,'generation-1');
+ begin perform tw_identity.workflow_commit_verified_file(r.id,r.object_id,attempt,'generation-1',6,'text/plain',repeat('b',64),r.destination_id,r.binding_fingerprint);
+  raise exception 'Digest mismatch accepted';exception when insufficient_privilege then null;end;
+ perform admission_test.as_actor(4);
+ begin perform tw_identity.workflow_commit_verified_file(r.id,r.object_id,attempt,'generation-1',6,'text/plain',r.expected_sha256,r.destination_id,r.binding_fingerprint);
+  raise exception 'Different actor committed';exception when insufficient_privilege then null;end;
+ perform admission_test.as_actor(2);
+ p:=tw_identity.workflow_commit_verified_file(r.id,r.object_id,attempt,'generation-1',6,'text/plain',r.expected_sha256,r.destination_id,r.binding_fingerprint);
+ if tw_identity.workflow_commit_verified_file(r.id,r.object_id,attempt,'generation-1',6,'text/plain',r.expected_sha256,r.destination_id,r.binding_fingerprint) is distinct from p
+ then raise exception 'Commit replay changed';end if;
+end $$;
+-- END synthetic readback
+
+do $$
+declare c admission_test.file_case%rowtype;v uuid;inst uuid;unit_id uuid;p jsonb;q jsonb;k uuid:=gen_random_uuid();
+begin
+ select * into strict c from admission_test.file_case;
+ if (select count(*) from tw_identity.workflow_verified_files)<>1 or (select count(*) from tw_identity.audit where event='workflow_file_verified')<>1
+  or (select tw_identity.destination_charged_bytes(destination_id) from tw_identity.workflow_attachment_reservations)<>6
+ then raise exception 'File evidence or storage charge mismatch';end if;
+ perform admission_test.as_actor(2);
+ begin perform tw_identity.workflow_file_page(c.org,c.g,c.app,c.visit,c.step,c.unit_id,c.file_field,3,'applicant',false,null,10);raise exception 'Stale file page';exception when insufficient_privilege then null;end;
+ perform admission_test.as_actor(3);
+ begin perform tw_identity.workflow_file_page(c.org,c.g,c.app,c.visit,c.step,c.unit_id,c.file_field,4,'staff',false,null,10);raise exception 'Draft files exposed';exception when insufficient_privilege then null;end;
+ perform admission_test.as_actor(2);
+ begin perform tw_identity.workflow_save_submission(c.org,c.g,c.app,c.visit,c.step,c.unit_id,4,4,jsonb_build_object(c.number_field::text,0),true);
+  raise exception 'Hidden committed proof submitted';exception when insufficient_privilege then null;end;
+ begin perform tw_identity.workflow_save_submission(c.org,c.g,c.app,c.visit,c.step,c.unit_id,4,4,jsonb_build_object(c.number_field::text,0),false);
+  raise exception 'Hidden committed proof saved';exception when insufficient_privilege then null;end;
+ perform tw_identity.workflow_save_submission(c.org,c.g,c.app,c.visit,c.step,c.unit_id,4,4,c.answers,true);
+ perform admission_test.as_actor(3);
+ p:=tw_identity.workflow_file_page(c.org,c.g,c.app,c.visit,c.step,c.unit_id,c.file_field,5,'staff',false,null,1);
+ if jsonb_array_length(p->'items') is distinct from 1 or p->'nextAfter' is distinct from 'null'::jsonb
+  or not tw_identity.workflow_exact_keys(p#>'{items,0}',array['attachmentId','bytes','fieldId','mime','state']) then raise exception 'Unexpected file projection';end if;
+ perform tw_identity.workflow_accept_submission(c.org,c.g,c.app,c.visit,c.step,c.unit_id,5,5);
+ p:=tw_identity.workflow_available_routes(c.org,c.g,c.app,c.visit,c.step);
+ if jsonb_array_length(p->'routes')<>1 or p#>>'{routes,0,targetGroupName}' is distinct from 'Verification' or p#>>'{routes,0,routeId}' is distinct from c.forward::text then raise exception 'Wrong transfer preview %',p;end if;
+ update tw_identity.data_intake_gate set workflow_conditional_transfers_enabled=false where singleton;
+ begin perform tw_identity.workflow_transition(c.org,c.g,c.app,c.visit,c.step,c.forward,6,3,k,false);raise exception 'Disabled transfer';exception when insufficient_privilege then null;end;
+ update tw_identity.data_intake_gate set workflow_conditional_transfers_enabled=true where singleton;
+ update tw_identity.groups set status='paused' where id=c.dest;
+ begin perform tw_identity.workflow_transition(c.org,c.g,c.app,c.visit,c.step,c.forward,6,3,k,false);raise exception 'Paused transfer';exception when insufficient_privilege then null;end;
+ update tw_identity.groups set status='active' where id=c.dest;
+ delete from tw_identity.group_applicants where group_id=c.dest;
+ begin perform tw_identity.workflow_transition(c.org,c.g,c.app,c.visit,c.step,c.forward,6,3,k,false);raise exception 'Ineligible transfer';exception when insufficient_privilege then null;end;
+ if (select count(*) from tw_identity.workflow_visits)<>1 or exists(select 1 from tw_identity.workflow_transition_receipts) then raise exception 'Partial transfer';end if;
+ insert into tw_identity.group_applicants(org_id,group_id,principal_id,added_by)
+  select c.org,c.dest,j.applicant_id,g.owner_id from tw_identity.workflow_applications j,tw_identity.groups g where j.id=c.app and g.id=c.dest;
+ p:=tw_identity.workflow_transition(c.org,c.g,c.app,c.visit,c.step,c.forward,6,3,k,false);
+ if p->>'outcome' is distinct from 'next_group' or tw_identity.workflow_transition(c.org,c.g,c.app,c.visit,c.step,c.forward,6,3,k,false) is distinct from p
+  or (select count(*) from tw_identity.workflow_visits)<>2 then raise exception 'Transfer replay failed';end if;
+ select id into strict v from tw_identity.workflow_visits where application_id=c.app and group_id=c.dest and version=1;
+ select id into strict inst from tw_identity.workflow_step_instances where visit_id=v;
+ select id into strict unit_id from tw_identity.workflow_submission_units where visit_id=v;
+ perform admission_test.as_actor(4);
+ begin perform tw_identity.workflow_file_page(c.org,c.g,c.app,c.visit,c.step,c.unit_id,c.file_field,6,'staff',true,null,10);raise exception 'Source files exposed';exception when insufficient_privilege then null;end;
+ begin perform tw_identity.workflow_history_unit_detail(c.org,c.g,c.app,c.visit,c.step,c.unit_id,'staff');raise exception 'Source answers exposed';exception when insufficient_privilege then null;end;
+ begin perform tw_identity.workflow_chat_page(c.org,c.g,c.app,c.visit,'staff',null,10);raise exception 'Prior conversation exposed';exception when insufficient_privilege then null;end;
+ if exists(select 1 from tw_identity.workflow_attachment_reservations where visit_id=v) then raise exception 'Source proof copied';end if;
+ perform admission_test.as_actor(2);
+ perform tw_identity.workflow_save_submission(c.org,c.dest,c.app,v,inst,unit_id,1,1,c.answers,true);
+ perform admission_test.as_actor(4);
+ perform tw_identity.workflow_accept_submission(c.org,c.dest,c.app,v,inst,unit_id,2,2);
+ q:=tw_identity.workflow_available_routes(c.org,c.dest,c.app,v,inst);
+ p:=tw_identity.workflow_transition(c.org,c.dest,c.app,v,inst,(q#>>'{routes,0,routeId}')::uuid,3,3,gen_random_uuid(),false);
+ if p->>'visitState' is distinct from 'approved' then raise exception 'Receiving decision failed';end if;
+end $$;
+rollback;

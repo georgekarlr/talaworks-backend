@@ -6,9 +6,8 @@ alter table tw_identity.data_intake_gate add column workflow_attachment_ownershi
 
 -- A destination must be selected at publication, before sealing. The existing
 -- version immutability guard prevents retroactively binding a sealed version.
--- Existing publication signatures leave this column NULL.
+-- The publication overload supplies the destination before sealing.
 alter table tw_identity.workflow_versions
- add column attachment_destination_id uuid,
  add constraint workflow_attachment_version_destination_fk foreign key(org_id,group_id,attachment_destination_id)
   references tw_identity.attachment_destinations(org_id,group_id,id),
  add constraint workflow_attachment_version_destination_key unique(org_id,group_id,version,attachment_destination_id);

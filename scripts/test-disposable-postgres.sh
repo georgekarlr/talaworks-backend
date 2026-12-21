@@ -134,7 +134,9 @@ sql_sequence=(
   tests/sql/workflow-attachment-ownership-regression.sql
   docs/sql/d3-workflow-attachment-reservation-candidate.sql
   tests/sql/workflow-attachment-reservation-regression.sql
+  docs/sql/d3-workflow-verified-files-candidate.sql
   docs/sql/d3-workflow-conditional-admission-candidate.sql
+  tests/sql/workflow-transfer-files-regression.sql
 )
 if [[ $# -gt 1 || ($# -eq 1 && "$1" != "--check-only" && "$1" != "--pilot" && "$1" != "--tls" && "$1" != "--tls-node") ]]; then
   echo "Usage: bash scripts/test-disposable-postgres.sh [--check-only|--pilot|--tls|--tls-node]" >&2
