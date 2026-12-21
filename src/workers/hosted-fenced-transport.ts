@@ -27,7 +27,7 @@ const fail=():never=>{throw Error('HOSTED_FENCED_TRANSPORT_UNAVAILABLE');};
 const hash=(x:unknown):x is string=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const positive=(x:unknown):x is number=>typeof x==='number'&&Number.isSafeInteger(x)&&x>0;
 const exact=(x:unknown,k:string)=>!!x&&typeof x==='object'&&!Array.isArray(x)&&Object.keys(x).sort().join(',')===k;
-function snapshot(r:HostedOutboundRequest):HostedOutboundRequest{
+function snapshot(r:HostedOutboundRequest){
  if(!exact(r,'body,headers,method,url')||typeof r.url!=='string'||r.url.length>8192||
  !Array.isArray(r.headers)||r.headers.length>32||!(r.body===null||r.body instanceof Uint8Array&&r.body.byteLength<=MAX_STAGED_BYTES)||
  r.method==='GET'&&r.body!==null)return fail();

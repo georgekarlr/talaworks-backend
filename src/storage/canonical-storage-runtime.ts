@@ -71,8 +71,9 @@ export function canonicalStorageCapabilities(config:SharedRuntimeConfig){
 function createCanonicalStorageRuntimeWithPorts(config:SharedRuntimeConfig,makePorts:()=>CanonicalStoragePorts,providerHttp:typeof fetch){
  if(!(config.intentKey instanceof Uint8Array)||config.intentKey.byteLength!==32||typeof makePorts!=='function'||typeof providerHttp!=='function')return fail();
  const intentKey=new Uint8Array(config.intentKey);
- const capabilities=canonicalStorageCapabilities(config);
- if(!capabilities)return null;
+ const available=canonicalStorageCapabilities(config);
+ if(!available)return null;
+ const capabilities=available;
  if(!Array.isArray(config.managed??[])||!Array.isArray(config.byos??[])||(config.managed?.length??0)+(config.byos?.length??0)>32)return fail();
  const managed=(config.managed??[]).map(parseScopedByosKeyConfig),byos=(config.byos??[]).map(parseScopedByosKeyConfig);
  const manifest=Object.freeze(buildDestinationManifest(managed,byos).map(b=>Object.freeze(b)));
@@ -121,7 +122,8 @@ function createCanonicalStorageRuntimeWithPorts(config:SharedRuntimeConfig,makeP
   }
   async function uploadOutput(submissionId:string,draftId:string,input:TransferInput,signal:AbortSignal){
    const result=await upload(submissionId,draftId,input,signal);
-   if(!('draftId' in result)||result.draftId!==draftId)return fail();return result;
+   if(!('draftId' in result)||result.draftId!==draftId)return fail();
+   return Object.freeze({...result,draftId});
   }
   function multipart(staffDomain:boolean){
    const service=createCanonicalMultipartTransfer(canonical);

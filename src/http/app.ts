@@ -1,14 +1,12 @@
 import {standardPricing} from '../domain/standard-pricing.ts';
 import {projectOrganizationDetail} from './organization-detail.ts';
-import {checkoutCommand} from './annual-checkout.ts';
-import type {OwnerCheckout} from '../billing/annual-checkout-service.ts';
 import {staffPageRequest,staffPageProjection,staffCommandInput,staffCommandReceipt} from './staff-output-page.ts';
 import {parseOutputCommand} from '../storage/output-management-repository.ts';
 import { createServer } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type {VerifiedActor} from '../storage/transfer-repository.ts';
 import { ApiError } from './gateway.ts';
-import type { OnlineConfig } from './gateway.ts';
+import type { OnlineConfig, OnlineGateway } from './gateway.ts';
 import type { CredentialPurpose } from './credentials.ts';
 import {createIdentityRuntime,type IdentityRuntime} from './identity-runtime.ts';
 import { groupDirectoryInput } from './group-directory.ts';
@@ -66,7 +64,11 @@ function authThrottle() {
     buckets.set(key,old?{...old,count:old.count+1}:{count:1,until:now+60000});
   };
 }
-export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch, attachmentService?: AttachmentService, multipartFactory?: MultipartServiceFactory, identity:IdentityRuntime=createIdentityRuntime(config,fetcher),storageAdmission?:(req:IncomingMessage,token:string)=>VerifiedActor,annualBilling?:OwnerCheckout) {
+// Only the annual Worker supplies a command. The base API has no provider implementation.
+export type AnnualCommand=(gateway:OnlineGateway,token:string,organizationId:string,
+ body:Record<string,unknown>,signal:AbortSignal)=>Promise<unknown>;
+
+export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch, attachmentService?: AttachmentService, multipartFactory?: MultipartServiceFactory, identity:IdentityRuntime=createIdentityRuntime(config,fetcher),storageAdmission?:(req:IncomingMessage,token:string)=>VerifiedActor,annualBilling?:AnnualCommand) {
   const {gateway,credentials}=identity;
   const throttle=authThrottle();
   const multipartHandler=config?.multipartHttpEnabled===true&&multipartFactory?createMultipartHttpHandler(multipartFactory):undefined;
@@ -453,7 +455,7 @@ export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch, 
           const controller=new AbortController();
           res.once('close',()=>controller.abort());
           const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(45000)]);
-          return json(res,200,await checkoutCommand(annualBilling,gateway,token,oid,input,signal));
+          return json(res,200,await annualBilling(gateway,token,oid,input,signal));
         }
         if(org[2]==='annual-review' && !org[3] && (method==='GET'||method==='POST')) {
           const data=method==='POST'?await body(req):null;

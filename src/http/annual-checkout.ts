@@ -4,6 +4,10 @@ import {ApiError} from './gateway.ts';
 import type {OnlineGateway} from './gateway.ts';
 import type {OwnerCheckout} from '../billing/annual-checkout-service.ts';
 
+export function bindCheckout(service:OwnerCheckout|undefined){
+ return service ? checkoutCommand.bind(undefined,service) : undefined;
+}
+
 const valid=(value:unknown):value is number=>typeof value==='number'&&Number.isSafeInteger(value)&&value>0;
 export async function checkoutCommand(service:OwnerCheckout,gateway:OnlineGateway,token:string,
   organizationId:string,body:Record<string,unknown>,signal:AbortSignal){

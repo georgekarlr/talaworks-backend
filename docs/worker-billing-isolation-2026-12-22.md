@@ -1,0 +1,47 @@
+# Worker billing isolation and backend verification
+
+22 December 2026 · Manila · Based on [backend reconciliation](https://github.com/georgekarlr/talaworks-backend/commit/13e38f3a516edfddf1db296fb414ab319650c981)
+
+**Local verification passed. Deployment remains on hold.** Both inactive Worker graphs now pass the billing exclusion check. The strict backend TypeScript check passes on a clean install. This resolves the two source issues in the [reconciliation report](backend-reconciliation-2026-12-22.md).
+
+## Packaging decision
+
+The old compatibility entry imported the annual owner service, webhook receiver and private reader. The HTTP application also imported checkout validation directly. The canonical entry depended on compatibility, so both bundles included the same 13 billing modules even with checkout disabled.
+
+The HTTP application now accepts an optional checkout command. Only the annual profile binds the command when the existing review and service checks pass. The compatibility and canonical profiles cannot acquire a command through configuration alone.
+
+| Worker entry | Billing modules in local esbuild graph | Behavior |
+| --- | ---: | --- |
+| [Compatibility](../src/workers/compatibility-entry.ts) | 0 | Annual status stays read-only. No webhook receiver or payment reader. |
+| [Canonical](../src/workers/canonical-production-entry.ts) | 0 | Uses the inactive API with separate storage controls. Graph verification only for this entry. |
+| [Annual compatibility](../src/workers/annual-compatibility-entry.ts) | 13 | Keeps the gated QR Ph checkout, notification receiver and named reader. Built for local review only. |
+
+**Do not replace a Worker that handles payment notifications or reader calls with the inactive artifact.** The review workflow packages only the inactive compatibility entry. Before a release, identify the current webhook destination and named service bindings, verify the intended target and rollback artifact, and keep checkout closed pending separate approval. This change creates no routes, service bindings or provider configuration in a hosted environment.
+
+## Other fixes
+
+- The Worker capability validator now accepts the explicit false approval publication flag returned by the HTTP server. It still accepts the older envelope and rejects active publication, unexpected flags and invalid values. This resolved a local 503 on capability discovery.
+- Storage test sessions use the same synthetic active identity fields as the backend integration tests. Revocation and changed-session denials remain covered.
+- Updated receipt types, connection and TLS checks, captured request state and admission handling. Dependency versions for TypeScript and Node and PostgreSQL types are locked. Runtime dependency versions are unchanged.
+
+## Local results
+
+| Check | Result |
+| --- | --- |
+| TypeScript 7.1.2 | Zero diagnostics across 320 TypeScript source and declaration files. The earlier exploratory check reported 35. The project includes JavaScript modules for inference and uses a narrow Node adapter declaration for platform imports. JavaScript behavior is tested separately. |
+| Backend tests | 909 passed independently on Node 22.18.0 and 24.24.0. No skips or cancellations. |
+| Builds | esbuild 0.25.12 built the three profiles and 13 test bundles. The original exclusion check passed before its coverage was extended to notification and reader imports. |
+| Worker runtime | Miniflare 4.20260730.0 passed compatibility, annual isolation, read-only status, capability discovery, application routing, simulated private transfers, cleanup, concurrency, recovery and Durable Object checks. |
+| Payments | Local QR Ph activation, owner checkout, closed checkout, renewal, retry, late review, receipt upgrade and overage recovery passed using synthetic provider responses and disposable data. |
+
+## Repeating the checks
+
+Use Node 22.18 or newer with a clean checkout. Keep optional platform packages installed for the TypeScript compiler.
+
+```sh
+npm ci --ignore-scripts
+npm run typecheck
+npm test
+```
+
+The [Workers review workflow](../.github/workflows/workers-review.yml) builds the profiles and runs the graph checks before the runtime suite. Local verification used its pinned tools and test fixtures. No hosted CI run, production traffic change, database migration, payment or physical file transfer was performed. Protected account acceptance, multi-session PostgreSQL tests and release authorization remain open.

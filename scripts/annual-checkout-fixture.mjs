@@ -7,6 +7,7 @@ import {createHmac,randomUUID} from 'node:crypto';
 import {once} from 'node:events';
 import {DatabaseSync} from 'node:sqlite';
 import {reviewedAnnualCheckout} from '../src/workers/annual-billing-boundary.ts';
+import {bindCheckout} from '../src/http/annual-checkout.ts';
 import {createApp} from '../src/http/app.ts';
 import {privateCheckout,scheduledReconciliation} from '../src/workers/private-annual-runtime.ts';
 import {annualStore} from '../src/billing/annual-store.ts';
@@ -121,7 +122,7 @@ export async function fixture(enabled=true,monitor=false){
   const port=reviewedAnnualCheckout({TALAWORKS_WORKER_API_REVIEWED:'true',TALAWORKS_WORKER_PUBLIC_API_REVIEWED:'true',
     TALAWORKS_WORKER_ORGANIZATION_REVIEWED:'true',TALAWORKS_ANNUAL_CHECKOUT_REVIEWED:enabled?'true':'false',
     TALAWORKS_ANNUAL_BILLING:{annualCheckout:(owner,command)=>privateCheckout(runtime,owner,command,provider)}});
-  const app=createApp(settings,auth,undefined,undefined,undefined,undefined,port);
+  const app=createApp(settings,auth,undefined,undefined,undefined,undefined,bindCheckout(port));
   app.listen(0,'127.0.0.1');await once(app,'listening');
   const base='http://127.0.0.1:'+app.address().port+'/api/v1/organizations/'+org;
   function attempt(status,patch={}){

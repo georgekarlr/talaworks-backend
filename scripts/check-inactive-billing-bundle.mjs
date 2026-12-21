@@ -4,7 +4,9 @@ import {pathToFileURL} from 'node:url';
 
 const entrypoints=['src/workers/compatibility-entry.ts','src/workers/canonical-production-entry.ts'];
 const inactiveWorkers=/(?:^|\/)src\/workers\/(?:billing-canonical-[^/]+|billing-(?:provider-)?serving|billing-release-policy)\.ts$/;
-const forbidden=path=>inactiveWorkers.test(path)||/(?:^|\/)src\/billing\/[^/]+\.ts$/.test(path);
+const annualWorker=/(?:^|\/)src\/workers\/(?:annual-[^/]+|private-annual-[^/]+|paymongo-webhook)\.[cm]?[jt]s$/;
+const forbidden=path=>inactiveWorkers.test(path)||annualWorker.test(path)||
+ /(?:^|\/)src\/(?:billing\/.+|http\/annual-checkout)\.[cm]?[jt]s$/.test(path);
 const record=value=>value!==null&&typeof value==='object'&&!Array.isArray(value);
 const normalize=value=>value.replaceAll('\\','/');
 const matches=(path,expected)=>normalize(path)===expected||normalize(path).endsWith('/'+expected);

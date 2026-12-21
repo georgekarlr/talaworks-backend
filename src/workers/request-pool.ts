@@ -1,11 +1,11 @@
 import type {RestrictedPool,RestrictedPoolConfig} from '../storage/restricted-pool.ts';
 import type {TransactionConnection} from '../storage/transfer-repository.ts';
 type DriverClient={
- connect():Promise<void>;
+ connect():Promise<unknown>;
  query(sql:string,params?:unknown[]):Promise<{rows:Record<string,unknown>[]}>;
  end():Promise<void>;
  on(event:'error',handler:()=>void):unknown;
- connection?:{stream?:{authorized?:boolean;encrypted?:boolean}};
+ connection?:{stream?:unknown};
 };
 export type WorkerClientFactory=(options:Record<string,unknown>)=>DriverClient;
 const fail=():never=>{throw Error('WORKER_DATABASE_UNCONFIRMED');};
@@ -38,7 +38,10 @@ export function createWorkerRequestPool(config:RestrictedPoolConfig,makeClient:W
     await c.connect();
     // Do not infer transport verification from a successful socket or SQL
     // query. Reject unsupported/missing TLS introspection on this candidate.
-    if(closed||broken||c.connection?.stream?.encrypted!==true||c.connection?.stream?.authorized!==true)return fail();
+    const stream=c.connection?.stream;
+    if(closed||broken||!stream||typeof stream!=='object'||
+      !('encrypted' in stream)||stream.encrypted!==true||
+      !('authorized' in stream)||stream.authorized!==true)return fail();
     const r=await c.query("SELECT session_user AS login, current_user AS role, current_database() AS db, coalesce((SELECT ssl FROM pg_catalog.pg_stat_ssl WHERE pid=pg_backend_pid()),false) AS tls");
     if(closed||broken||r.rows.length!==1||r.rows[0].login!==config.user||r.rows[0].role!==config.user||r.rows[0].db!=='postgres'||r.rows[0].tls!==true)return fail();
     const checked=c;

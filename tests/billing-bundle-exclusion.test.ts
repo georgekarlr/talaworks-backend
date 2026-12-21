@@ -44,3 +44,15 @@ test('rejects direct imports of inactive payment code without a billing Worker w
   }
  }
 });
+
+test('isolates annual checkout, notification and reader code even without a provider import',()=>{
+ for(const entry of [compatibility,canonical]){
+  for(const path of ['src/http/annual-checkout.ts','src/workers/annual-compatibility-entry.ts',
+   'src/workers/annual-owner-edge.ts','src/workers/paymongo-webhook.mjs',
+   'src/workers/annual-checkout-reader.mjs','src/workers/private-annual-entry.mjs','src/billing/nested/provider.mjs']){
+   denied(fixture(entry,[path]),entry);
+   const meta=fixture(entry);
+   denied({...meta,inputs:{...meta.inputs,[path]:{bytes:1,imports:[]}}},entry);
+  }
+ }
+});

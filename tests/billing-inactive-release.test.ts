@@ -26,5 +26,11 @@ test('existing exact compatibility capability contract rejects an unexpected che
  const capabilities=Object.fromEntries(keys.map(k=>[k,false]));
  const envelope={contractVersion:WORKER_CONTRACT_VERSION,capabilities};
  assert.deepEqual(assertStorageFreeCapabilities(envelope),capabilities);
+ const current={...capabilities,approvalRulePublication:false};
+ assert.deepEqual(assertStorageFreeCapabilities({...envelope,capabilities:current}),current);
+ for(const approvalRulePublication of [true,null,'false',0]){
+  assert.throws(()=>assertStorageFreeCapabilities({...envelope,capabilities:{...current,approvalRulePublication}}),/CAPABILITY_CONTRACT_UNAVAILABLE/);
+ }
+ assert.throws(()=>assertStorageFreeCapabilities({...envelope,capabilities:{...current,attachmentTransfer:true}}),/CAPABILITY_CONTRACT_UNAVAILABLE/);
  assert.throws(()=>assertStorageFreeCapabilities({...envelope,capabilities:{...capabilities,paymongoCheckout:true}}),/CAPABILITY_CONTRACT_UNAVAILABLE/);
 });

@@ -3,12 +3,16 @@ export const WORKER_CONTRACT_VERSION='2026-11-30.v1';
 const baseKeys=['acceptedInvitationFlow','organizationProfileEditing','organizationOwnershipTransfer','organizationMultiGroupAssignment','groupInvitationAcceptance','groupDirectory','groupIntakeSettings','dataIntake','dataProcessing','attachmentPlanning'] as const;
 export const STORAGE_CAPABILITY_KEYS=Object.freeze(['attachmentDownload','fileLifecycle','attachmentPages','draftAttachmentPages','approvalOutputManagement','staffOutputPages','staffOutputTransfers','attachmentMultipart','staffOutputMultipart','approvalOutputDownloads','releasedOutputPages','attachmentTransfer'] as const);
 type CapabilityKey=typeof baseKeys[number]|typeof STORAGE_CAPABILITY_KEYS[number];
-const allKeys=[...baseKeys,...STORAGE_CAPABILITY_KEYS].sort().join(',');
+const legacyKeys=[...baseKeys,...STORAGE_CAPABILITY_KEYS].sort().join(',');
+const currentKeys=[...baseKeys,...STORAGE_CAPABILITY_KEYS,'approvalRulePublication'].sort().join(',');
 const record=(x:unknown):x is Record<string,unknown>=>!!x&&typeof x==='object'&&!Array.isArray(x);
 const fail=():never=>{throw Error('CAPABILITY_CONTRACT_UNAVAILABLE');};
 function parse(raw:unknown){
  if(!record(raw)||Object.keys(raw).sort().join(',')!=='capabilities,contractVersion'||raw.contractVersion!==WORKER_CONTRACT_VERSION||
-  !record(raw.capabilities)||Object.keys(raw.capabilities).sort().join(',')!==allKeys||Object.values(raw.capabilities).some(v=>typeof v!=='boolean'))return fail();
+  !record(raw.capabilities)||Object.values(raw.capabilities).some(v=>typeof v!=='boolean'))return fail();
+ // Older API builds omit this flag. A storage-free build must never enable it.
+ const keys=Object.keys(raw.capabilities).sort().join(',');
+ if(keys!==legacyKeys&&(keys!==currentKeys||raw.capabilities.approvalRulePublication!==false))return fail();
  return {...raw.capabilities} as Record<CapabilityKey,boolean>;
 }
 export function assertStorageFreeCapabilities(raw:unknown){

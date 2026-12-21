@@ -1,3 +1,4 @@
+import {nativeSession} from '../fixtures/native-session.ts';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {generateKeyPair,exportJWK,SignJWT} from 'jose';
@@ -48,7 +49,7 @@ const outboundService=async req=>{
    assert.ok(extra||['Bearer '+staffToken,'Bearer '+applicantToken].includes(auth));
    const staff=auth==='Bearer '+staffToken,id=extra?.id??(staff?principal:applicant),sid=extra?.sid??(staff?actorSession:applicantSession);
    if(op==='user')return Response.json({id,email:'fixture@example.invalid',email_confirmed_at:'2026-01-01',is_anonymous:false});
-   return Response.json({principal:{principalId:id},session:{principalId:id,sessionId:sid,authMethod:'native_tala'},identities:[{}]});
+   return Response.json(nativeSession(id,sid));
   }
   if(op==='token'){
    assert.equal(auth,null);assert.equal(u.search,'?grant_type=password');assert.deepEqual(await req.json(),{email:'transfer@example.invalid',password:'x'.repeat(40)});

@@ -23,8 +23,8 @@ type Config=Readonly<{
  identityHttp:typeof fetch;machineHttp:typeof fetch;providerHttp:typeof fetch;
 }>;
 export function createCanonicalServingCandidate(config:Config){
- const env=Object.freeze({...config.env}),base=Object.freeze({...config.base}),machine=readWorkerMachineConfig(env,'transfer');
- if(!machine||machine.url!==base.url||machine.publishableKey!==base.publishableKey||!base.allowedOrigin||
+ const env=Object.freeze({...config.env}),base=Object.freeze({...config.base}),machine=readWorkerMachineConfig(env,'transfer')??fail();
+ if(machine.url!==base.url||machine.publishableKey!==base.publishableKey||!base.allowedOrigin||
  !base.groupDirectoryEnabled||!base.groupIntakeSettingsEnabled||!base.dataIntakeEnabled||!base.dataProcessingEnabled||!base.attachmentPlanningEnabled||
  config.storage.review.enabled!==true||
  typeof config.identityHttp!=='function'||typeof config.machineHttp!=='function'||typeof config.providerHttp!=='function')return fail();

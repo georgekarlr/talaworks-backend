@@ -41,8 +41,8 @@ export function createLedgerRequestAdmission(project:string){
   finally{s.open=false;scopes.delete(lease);}
  }});
  function bind(lease:Readonly<AdmissionLease>,request:Request,actor:VerifiedActor){
-  const s=scopes.get(lease),authorization=request.headers.get('authorization');
-  if(!s||s.authorization!==undefined||!same(lease,actor)||new URL(request.url).pathname!==s.path||request.method!==s.method||
+  const s=scopes.get(lease)??fail(),authorization=request.headers.get('authorization');
+  if(s.authorization!==undefined||!same(lease,actor)||new URL(request.url).pathname!==s.path||request.method!==s.method||
    !authorization||authorization.length>8200||!/^Bearer [A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(authorization))return fail();
   live(s);s.authorization=authorization;
   function transport(lane:Lane,http:typeof fetch):typeof fetch{

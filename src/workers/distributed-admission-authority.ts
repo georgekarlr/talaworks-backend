@@ -35,6 +35,7 @@ function decode(raw:unknown,i:Identity):RecordV1{
  // Reducer verifies entire persisted snapshot (including policy shape).
  return r;
 }
+const isInspection=(c:AdmissionCommand)=>c.type==='inspect';
 const isSettlement=(c:AdmissionCommand)=>c.type==='settled'||c.type==='reconciled';
 // Only a trusted server-owned verifier may authorize these transitions. It
 // must establish canonical outcome AND no continuing execution for this exact
@@ -72,7 +73,7 @@ export function createAdmissionAuthority(input:Identity,store:AdmissionPersisten
   // All entrypoints are INTERNAL, not public request handlers. A trusted
   // adapter must authenticate the caller and construct scope/lease IDs.
   async apply(command:Ordinary){
-   if(!command||isSettlement(command)||command.type==='inspect')return unavailable();
+   if(!command||isSettlement(command)||isInspection(command))return unavailable();
    const r=await execute(command);return Object.freeze({code:r.code,lease:r.lease});
   },
   async settle(command:SettlementCommand){

@@ -1,9 +1,10 @@
+import type {AttachmentMime} from './attachment-formats.ts';
 import {createOwnedBodyBoundary,type OwnedBody} from './owned-binary-body.ts';
 import {createHash} from 'node:crypto';
 import {verifyStagedObject,MAX_STAGED_BYTES,type StagedReservation} from './staged-object-verifier.ts';
 import type {PrivateObjectStore,ObjectGeneration} from './private-object-store.ts';
 export type TransferClaim=StagedReservation&{reservationId:string;destinationId:string;draftRevision:number;attemptId:string};
-export type AttachmentReceipt={attachmentId:string;submissionId:string;slotId:string;revision:number;bytes:number;mime:string};
+export type AttachmentReceipt={attachmentId:string;submissionId:string;slotId:string;revision:number;bytes:number;mime:AttachmentMime};
 export interface TransferRepository<R extends AttachmentReceipt=AttachmentReceipt> {
  // Each method is a separate committed transaction in verified actor context.
  // Claim must be single-use across processes. Never accept actor context from HTTP body.

@@ -50,7 +50,7 @@ function decode(raw:unknown,id:string):RecordV2{
 export function initialPreparedJournal(head:Head){
  return JSON.stringify({version:2,head:checkedPreparedHead(head,head?.authorityId),sequence:0,pending:null});
 }
-export function createPreparedCheckpointJournal(id:string,store:AdmissionPersistence,verifyRecovery:RecoveryVerifier,makeId=randomUUID){
+export function createPreparedCheckpointJournal(id:string,store:AdmissionPersistence,verifyRecovery:RecoveryVerifier,makeId:()=>string=randomUUID){
  if(!uuid(id)||typeof store?.transaction!=='function'||typeof verifyRecovery!=='function'||typeof makeId!=='function')return fail();
  async function change<T>(work:(r:RecordV2)=>{value:T;next:RecordV2}):Promise<T>{
   try{

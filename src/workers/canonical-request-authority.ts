@@ -4,7 +4,7 @@
 import {newAdmissionState,transitionAdmission,type AdmissionState,type AdmissionLease} from './distributed-storage-admission.ts';
 import {durableAdmissionPersistence,type AdmissionObjectStorage} from './durable-admission-persistence.ts';
 import {collectStorageResponse} from './storage-response.ts';
-const fail=():never=>{throw Error('CANONICAL_REQUEST_AUTHORITY_UNAVAILABLE');};
+function fail():never{throw Error('CANONICAL_REQUEST_AUTHORITY_UNAVAILABLE');}
 const uuid=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(v);
 const exact=(v:unknown,k:string)=>!!v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).sort().join(',')===k;
 type Policy=Readonly<{authorityId:string;limit:number;leaseMs:number}>;
@@ -92,9 +92,9 @@ export class CanonicalRequestAdmissionObject{
  private authorityId:string;
  constructor(state:{storage:AdmissionObjectStorage;id:{toString:()=>string}},env:Bindings){
   const authorityId=env.TALAWORKS_CANONICAL_ADMISSION_ID,limit=env.TALAWORKS_CANONICAL_ADMISSION_LIMIT,leaseMs=env.TALAWORKS_CANONICAL_ADMISSION_LEASE_MS;
-  if(!uuid(authorityId)||typeof limit!=='string'||! /^(1|2)$/.test(limit)||typeof leaseMs!=='string'||! /^[1-9][0-9]{3,5}$/.test(leaseMs))return fail();
+  if(!uuid(authorityId)||typeof limit!=='string'||! /^(1|2)$/.test(limit)||typeof leaseMs!=='string'||! /^[1-9][0-9]{3,5}$/.test(leaseMs))fail();
   const expected=env.TALAWORKS_CANONICAL_ADMISSION_OBJECT_ID;
-  if(typeof expected!=='string'||! /^[0-9a-f]{64}$/.test(expected)||state.id?.toString()!==expected)return fail();
+  if(typeof expected!=='string'||! /^[0-9a-f]{64}$/.test(expected)||state.id?.toString()!==expected)fail();
   this.authorityId=authorityId;
   this.apply=createCanonicalRequestAuthority({authorityId,limit:Number(limit),leaseMs:Number(leaseMs)},state.storage);
  }

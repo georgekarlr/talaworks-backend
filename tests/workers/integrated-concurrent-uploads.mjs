@@ -1,3 +1,4 @@
+import {nativeSession} from '../fixtures/native-session.ts';
 // CI-only concurrency fixture: actual application, distinct actor/submission/
 // reservation/object scopes, fixed synthetic Auth and B2 provider responses.
 import assert from 'node:assert/strict';
@@ -87,7 +88,7 @@ const outboundService=async req=>{
  if(u.origin===origin){
   if(op==='user'||op==='tw_c2_session'){
    const f=fixtures.find(f=>auth==='Bearer '+f.token);assert.ok(f);
-   return Response.json(op==='user'?{id:f.principal,email:'fixture@example.invalid',email_confirmed_at:'2026-01-01',is_anonymous:false}:{principal:{principalId:f.principal},session:{principalId:f.principal,sessionId:f.session,authMethod:'native_tala'},identities:[{}]});
+   return Response.json(op==='user'?{id:f.principal,email:'fixture@example.invalid',email_confirmed_at:'2026-01-01',is_anonymous:false}:nativeSession(f.principal,f.session));
   }
   if(op==='token'){
    assert.equal(auth,null);assert.equal(u.search,'?grant_type=password');assert.deepEqual(await req.json(),{email:'transfer@example.invalid',password:'x'.repeat(40)});

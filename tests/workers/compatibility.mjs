@@ -1,3 +1,5 @@
+import {checkAnnualProfiles} from './annual-profiles.mjs';
+import {nativeSession} from '../fixtures/native-session.ts';
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
 import {resolve} from 'node:path';
@@ -26,6 +28,7 @@ const {generateKeyPairSync}=await import('node:crypto');
 const {privateKey}=generateKeyPairSync('rsa',{modulusLength:3072});
 const bindings={TALAWORKS_WORKER_API_REVIEWED:'true',SUPABASE_URL:'https://example.supabase.co',SUPABASE_PUBLISHABLE_KEY:'sb_publishable_test',FRONTEND_ORIGIN:'https://app.example.test',TALAWORKS_AUTH_PRIVATE_KEY_PEM:privateKey.export({type:'pkcs8',format:'pem'}).toString(),TALAWORKS_AUTH_KEY_ID:'test',TALAWORKS_AUTH_CHALLENGE_SECRET:'a'.repeat(64)};
 const runtime=(bindings)=>new Miniflare({modules:true,modulesRoot:process.env.WORKERS_TEST_DIR,scriptPath:resolve(process.env.WORKERS_TEST_DIR,'worker.mjs'),compatibilityDate:'2026-07-30',compatibilityFlags:['nodejs_compat','enable_nodejs_http_server_modules'],cf:false,host:'127.0.0.1',bindings});
+await checkAnnualProfiles(Miniflare,bindings);
 const enabled=runtime({...bindings,TALAWORKS_WORKER_PUBLIC_API_REVIEWED:'true'});
 try{
  const options=await enabled.dispatchFetch('https://talaworks-api.ceintelly.com/api/v1/auth/options');
@@ -239,7 +242,7 @@ try{
   try{
    const res=await capabilityRuntime.dispatchFetch('https://talaworks-api.ceintelly.com/api/v1/capabilities',{headers:{authorization:'Bearer '+accessToken,origin:'https://app.example.test'}});
    assert.equal(res.status,200);assert.equal(res.headers.get('cache-control'),'no-store');
-   const {capabilities:c}=await res.json();assert.equal(c.acceptedInvitationFlow,orgOn);
+   const {capabilities:c}=await res.json();assert.equal(c.acceptedInvitationFlow,orgOn);assert.equal(c.approvalRulePublication,false);
    for(const key of ['organizationProfileEditing','organizationOwnershipTransfer','organizationMultiGroupAssignment','groupInvitationAcceptance','groupDirectory'])assert.equal(c[key],false);
   }finally{await capabilityRuntime.dispose();}
  }
@@ -560,7 +563,7 @@ try{
     }
     if(op==='tw_c2_session'){
      assert.equal(auth,'Bearer '+userToken);
-     sessionChecks++;return Response.json({principal:{principalId:principal},session:{principalId:principal,sessionId:changeSession&&sessionChecks>1?uid(99):actorSession,authMethod:'native_tala'},identities:[{}]});
+     sessionChecks++;return Response.json(nativeSession(principal,changeSession&&sessionChecks>1?uid(99):actorSession));
     }
     if(op==='token'){
      assert.equal(u.search,'?grant_type=password');assert.equal(auth,null);
@@ -705,7 +708,7 @@ try{
      assert.equal(authorization,'Bearer '+userToken);return Response.json({id:principal,email:'fixture@example.invalid',email_confirmed_at:'2026-01-01',is_anonymous:false});
     }
     if(op==='tw_c2_session'){
-     assert.equal(authorization,'Bearer '+userToken);return Response.json({principal:{principalId:principal},session:{principalId:principal,sessionId:actorSession,authMethod:'native_tala'},identities:[{}]});
+     assert.equal(authorization,'Bearer '+userToken);return Response.json(nativeSession(principal,actorSession));
     }
     if(op==='token'){
      assert.equal(u.search,'?grant_type=password');assert.equal(authorization,null);
