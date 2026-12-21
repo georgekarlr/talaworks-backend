@@ -1,6 +1,6 @@
 -- D3.6 private ownership/accounting foundation. No operational reservation
 -- command, publication overload, storage transfer, release, or new grants.
--- Every row is charged indefinitely until a later verified lifecycle exists.
+-- Every reservation remains charged until its own release receipt exists.
 begin;
 alter table tw_identity.data_intake_gate add column workflow_attachment_ownership_enabled boolean not null default false;
 
@@ -46,13 +46,41 @@ create index workflow_attachment_unit_fields on tw_identity.workflow_attachment_
 alter table tw_identity.workflow_attachment_reservations enable row level security;
 revoke all on tw_identity.workflow_attachment_reservations from public,anon,authenticated,tw_attachment_service,tw_attachment_cleanup;
 
+-- A file slot and a storage charge have separate lifetimes. Keep the
+-- original allocation and object identity immutable, even after release.
+create table tw_identity.workflow_file_retirements(
+ reservation_id uuid primary key references tw_identity.workflow_attachment_reservations(id),
+ cleanup_key uuid not null unique default gen_random_uuid(),
+ kind text not null check(kind in ('cancelled','detached','abandoned')),
+ visit_revision integer not null,step_revision integer not null,submission_revision integer not null,
+ retired_at timestamptz not null default clock_timestamp()
+);
+create table tw_identity.workflow_file_releases(
+ reservation_id uuid primary key references tw_identity.workflow_file_retirements(reservation_id),
+ reason text not null check(reason in ('never_claimed','verified_absent')),
+ visit_revision integer not null,step_revision integer not null,submission_revision integer not null,
+ released_at timestamptz not null default clock_timestamp()
+);
+alter table tw_identity.workflow_file_retirements enable row level security;
+alter table tw_identity.workflow_file_releases enable row level security;
+create trigger workflow_retirement_immutable before update or delete on tw_identity.workflow_file_retirements
+ for each row execute function tw_identity.workflow_immutable_record();
+create trigger workflow_release_immutable before update or delete on tw_identity.workflow_file_releases
+ for each row execute function tw_identity.workflow_immutable_record();
+create view tw_identity.workflow_active_reservations with (security_invoker=true) as
+ select r.* from tw_identity.workflow_attachment_reservations r
+ where not exists(select 1 from tw_identity.workflow_file_retirements t where t.reservation_id=r.id);
+revoke all on tw_identity.workflow_file_retirements,tw_identity.workflow_file_releases,tw_identity.workflow_active_reservations
+ from public,anon,authenticated,tw_attachment_service,tw_attachment_cleanup;
+
 -- One authoritative accounting boundary. No parallel D3 quota column,
 -- no double booking into a synthetic D1 submission, no release on expiry.
 create or replace function tw_identity.destination_charged_bytes(p_destination uuid) returns numeric
 language sql stable security definer set search_path='' as $$
  select coalesce((select sum(expected_bytes) from tw_identity.attachment_reservations where destination_id=p_destination and released_at is null),0)
  + coalesce((select sum(expected_bytes) from tw_identity.approval_output_reservations where destination_id=p_destination and released_at is null),0)
- + coalesce((select sum(expected_bytes) from tw_identity.workflow_attachment_reservations where destination_id=p_destination),0)
+ + coalesce((select sum(expected_bytes) from tw_identity.workflow_attachment_reservations r where r.destination_id=p_destination
+  and not exists(select 1 from tw_identity.workflow_file_releases l where l.reservation_id=r.id)),0)
 $$;
 
 -- Owner-private row guard; not a reservation RPC or replay protocol.
@@ -95,8 +123,8 @@ begin
  then raise exception 'Workflow attachment binding unavailable' using errcode='42501';end if;
  if new.expires_at<=clock_timestamp() or new.expires_at>clock_timestamp()+interval '5 minutes' or new.created_at>clock_timestamp()
  then raise exception 'Workflow attachment expiry invalid' using errcode='22023';end if;
- -- All rows are active in this foundation. No expiry-based capacity release.
- select count(*) into n from tw_identity.workflow_attachment_reservations where submission_id=u.id and field_id=new.field_id;
+ -- Only active rows occupy field slots. Expiry alone never releases capacity.
+ select count(*) into n from tw_identity.workflow_active_reservations where submission_id=u.id and field_id=new.field_id;
  if (f->>'maxFiles' is not null and n>=(f->>'maxFiles')::bigint)
  or tw_identity.destination_charged_bytes(d.id)+new.expected_bytes>d.quota_bytes
  then raise exception 'Workflow attachment capacity exceeded' using errcode='40001';end if;

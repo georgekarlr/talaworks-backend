@@ -1,5 +1,6 @@
 // Isolated byte-level rehearsal. SQL owns scopes, claims, generations and
 // commits. Only the private object store is simulated in memory.
+import {recoveryFixture} from './check-workflow-upload-recovery.mjs';
 import assert from 'node:assert/strict';
 import {createWorkflowAttachmentTransfer} from '../src/workflow/workflow-attachment-transfer.ts';
 import {createWorkflowAttachmentCommit} from '../src/workflow/workflow-attachment-commit.ts';
@@ -23,7 +24,9 @@ export async function verifyWorkflowFiles(db,fixture){
  const reserved={...scope,visitRevision:receipt.visitRevision,submissionRevision:receipt.submissionRevision};
  const binding={destinationId:r.destination_id,mode:r.binding_mode,fingerprint:r.binding_fingerprint};
  const target={...request,...binding,scope:reserved,reservationId:r.id,objectId:r.object_id,expiresAt:receipt.expiresAt};
- let object,corrupt=false,puts=0,reads=0;
+ const recovery=recoveryFixture(db,row,r);
+ const unused=await recovery.unused();
+ let object,corrupt=false,puts=0,reads=0,commits=0;
  const signal=new AbortController().signal;
  const store={destinationId:r.destination_id,
   async put(reservation,bytes){
@@ -31,6 +34,11 @@ export async function verifyWorkflowFiles(db,fixture){
    assert.equal(++puts,1);
    object=Buffer.from(bytes);
    return {objectId:r.object_id,generation:'local-1'};
+  },
+  simulateRemoval(){object=undefined;},
+  async verifyAbsent(ref){
+   assert.deepEqual(ref,{objectId:r.object_id,generation:'local-1'});
+   return object===undefined?'verified_absent':'unconfirmed';
   },
   reader(ref){
    assert.deepEqual(ref,{objectId:r.object_id,generation:'local-1'});
@@ -55,11 +63,12 @@ export async function verifyWorkflowFiles(db,fixture){
    return {...target,transferAttemptId:stored.attempt_id,generation:stored.generation,state:'stored'};
   },
   async lookupCommitted(t){
-   const found=await row('select exists(select 1 from tw_identity.workflow_verified_files where reservation_id=$1) as present',[t.reservationId]);
-   // Exact replay goes through the same scoped SQL receipt lookup.
-   return found.present?await this.commitVerified(t):null;
+   const {receipt}=await row('select tw_identity.workflow_verified_receipt($1,$2,$3,$4,$5,$6,$7,$8,$9,true) as receipt',
+    [t.reservationId,t.objectId,t.transferAttemptId,t.generation,t.bytes,t.mime,t.sha256,t.destinationId,t.fingerprint]);
+   return receipt?{target:t,receipt}:null;
   },
   async commitVerified(t){
+   commits++;
    const result=await row('select tw_identity.workflow_commit_verified_file($1,$2,$3,$4,$5,$6,$7,$8,$9) as receipt',
     [t.reservationId,t.objectId,t.transferAttemptId,t.generation,t.bytes,t.mime,t.sha256,t.destinationId,t.fingerprint]);
    return {target:t,receipt:result.receipt};
@@ -80,7 +89,9 @@ export async function verifyWorkflowFiles(db,fixture){
    tw_identity.workflow_unit_detail(org,g,app,visit,step,unit_id,'applicant') as detail from admission_test.file_case`);
  assert.equal(page.items.length,1);
  assert.equal(page.items[0].attachmentId,committed.attachmentId);
+ assert.equal(commits,1);
+ const released=await recovery.detached(committed.attachmentId,{...binding,store},signal);
  await db.exec(finish);
  console.log('PASS verified file readback, corrupted bytes refused, one commit and one transfer');
- return {page,detail};
+ return {page,detail,recovery:{organizationId:r.org_id,groupId:r.group_id,...unused,...released}};
 }

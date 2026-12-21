@@ -54,6 +54,7 @@ begin
  v:=tw_identity.workflow_visit_context(r.org_id,r.group_id,r.application_id,r.visit_id,'applicant');
  select * into strict s from tw_identity.workflow_step_instances where visit_id=v.id and id=r.step_instance_id for update;
  select * into strict u from tw_identity.workflow_submission_units where visit_id=v.id and step_instance_id=s.id and id=r.submission_id for update;
+  if exists(select 1 from tw_identity.workflow_file_retirements where reservation_id=r.id) then raise exception 'Upload retired' using errcode='42501';end if;
   if (v.revision,s.revision,u.revision) is distinct from (r.visit_revision+1,r.step_revision,r.submission_revision+1)
    or greatest(v.revision,u.revision)>=2147483647 then raise exception 'Stale verification' using errcode='40001';end if;
   if u.state not in ('awaiting_submission','draft') or (u.kind='primary' and s.state<>'awaiting_submission')
@@ -88,8 +89,8 @@ end $$;
 
 -- Called by the private commit repository. The browser cannot assert storage
 -- identity, verified content, or an attachment ID. No answers are written here.
-create function tw_identity.workflow_commit_verified_file(p_reservation uuid,p_object uuid,p_attempt uuid,p_generation text,
- p_bytes bigint,p_mime text,p_sha256 text,p_destination uuid,p_fingerprint text) returns jsonb
+create function tw_identity.workflow_verified_receipt(p_reservation uuid,p_object uuid,p_attempt uuid,p_generation text,
+ p_bytes bigint,p_mime text,p_sha256 text,p_destination uuid,p_fingerprint text,p_lookup boolean) returns jsonb
 language plpgsql security definer set search_path='' as $$
 declare r tw_identity.workflow_attachment_reservations%rowtype; e tw_identity.workflow_verified_files%rowtype;
  v tw_identity.workflow_visits%rowtype;
@@ -103,10 +104,12 @@ begin
   or not exists(select 1 from tw_identity.workflow_attachment_reservation_receipts where reservation_id=r.id)
  then raise exception 'Verification does not match reservation' using errcode='42501';end if;
  v:=tw_identity.workflow_visit_context(r.org_id,r.group_id,r.application_id,r.visit_id,'applicant');
+ if exists(select 1 from tw_identity.workflow_file_retirements where reservation_id=r.id) then raise exception 'Upload retired' using errcode='42501';end if;
  select * into e from tw_identity.workflow_verified_files where reservation_id=r.id;
  if found then
   if (e.attempt_id,e.generation) is distinct from (p_attempt,p_generation) then raise exception 'Verification conflict' using errcode='40001';end if;
  else
+  if p_lookup is distinct from false then return null;end if;
   perform tw_identity.workflow_check_upload(r);
   insert into tw_identity.workflow_verified_files(reservation_id,attempt_id,generation)
    values(r.id,p_attempt,p_generation) returning * into e;
@@ -119,6 +122,12 @@ begin
   'bytes',r.expected_bytes,'mime',r.expected_mime,'state','committed');
 end $$;
 
+create function tw_identity.workflow_commit_verified_file(p_reservation uuid,p_object uuid,p_attempt uuid,p_generation text,
+ p_bytes bigint,p_mime text,p_sha256 text,p_destination uuid,p_fingerprint text) returns jsonb
+language sql security definer set search_path='' as $$
+ select tw_identity.workflow_verified_receipt($1,$2,$3,$4,$5,$6,$7,$8,$9,false);
+$$;
+
 -- A second reservation or save must not invalidate a pending upload.
 -- During reservation creation the receipt is inserted after the revision
 -- update, while a commit records its evidence before updating the unit.
@@ -127,14 +136,14 @@ language plpgsql security definer set search_path='' as $$
 declare visibility jsonb;
 begin
  if old.state not in ('awaiting_submission','draft') or new.state not in ('awaiting_submission','draft') then return new;end if;
- if exists(select 1 from tw_identity.workflow_attachment_reservations r
+ if exists(select 1 from tw_identity.workflow_active_reservations r
   join tw_identity.workflow_attachment_reservation_receipts q on q.reservation_id=r.id
   left join tw_identity.workflow_verified_files e on e.reservation_id=r.id
   where r.submission_id=old.id and e.reservation_id is null)
  then raise exception 'Upload in progress' using errcode='42501';end if;
  if new.answers is distinct from old.answers then
   visibility:=tw_identity.workflow_unit_visibility(old,new.answers,false);
-  if exists(select 1 from tw_identity.workflow_attachment_reservations r
+  if exists(select 1 from tw_identity.workflow_active_reservations r
    where r.submission_id=old.id and (visibility->'visibleFieldIds' ? r.field_id::text) is distinct from true)
   then raise exception 'This change hides an attachment' using errcode='42501';end if;
  end if;
@@ -158,14 +167,14 @@ begin
   perform 1 from tw_identity.attachment_destinations where id=dst and org_id=u.org_id and group_id=u.group_id for update;
   if not found or not tw_identity.runtime_destination_registered(dst) then raise exception 'Storage unavailable' using errcode='42501';end if;
  end if;
- if exists(select 1 from tw_identity.workflow_attachment_reservations r
+ if exists(select 1 from tw_identity.workflow_active_reservations r
   left join tw_identity.workflow_verified_files e on e.reservation_id=r.id
   where r.submission_id=u.id and (e.reservation_id is null or r.destination_id<>dst
     or (p->'visibleFieldIds' ? r.field_id::text) is distinct from true
     or (u.state not in ('submitted','accepted') and tw_identity.physical_binding_matches(dst,r.binding_mode,r.binding_fingerprint) is distinct from true)))
  then raise exception 'Pending, hidden or unavailable attachment' using errcode='42501';end if;
  for f in select value from jsonb_array_elements(p#>'{form,fields}') where value->>'type'='attachment' loop
-  select count(*) into n from tw_identity.workflow_attachment_reservations r
+  select count(*) into n from tw_identity.workflow_active_reservations r
    join tw_identity.workflow_verified_files e on e.reservation_id=r.id where r.submission_id=u.id and r.field_id=(f->>'id')::uuid;
   if n<(f->>'minFiles')::bigint or n>(f->>'maxFiles')::bigint then raise exception 'File count outside policy' using errcode='22023';end if;
   any_file:=any_file or n>0;
@@ -191,6 +200,7 @@ end $$;
 revoke all on function tw_identity.workflow_check_upload(tw_identity.workflow_attachment_reservations),
  tw_identity.workflow_claim_upload(uuid),tw_identity.workflow_mark_stored(uuid,uuid,uuid,text),
  tw_identity.workflow_files_enabled(),tw_identity.workflow_check_files(tw_identity.workflow_submission_units,jsonb),
+ tw_identity.workflow_verified_receipt(uuid,uuid,uuid,text,bigint,text,text,uuid,text,boolean),
  tw_identity.workflow_commit_verified_file(uuid,uuid,uuid,text,bigint,text,text,uuid,text)
  from public,anon,authenticated,tw_attachment_service,tw_attachment_cleanup;
 -- Use the existing authorized unit projection for both current and historical
@@ -213,7 +223,7 @@ begin
  then raise exception 'File access unavailable' using errcode='42501';end if;
  with page as (
   select e.attachment_id,r.expected_bytes,r.expected_mime,row_number() over(order by e.attachment_id) n
-  from tw_identity.workflow_attachment_reservations r join tw_identity.workflow_verified_files e on e.reservation_id=r.id
+  from tw_identity.workflow_active_reservations r join tw_identity.workflow_verified_files e on e.reservation_id=r.id
   where (r.org_id,r.group_id,r.application_id,r.visit_id,r.step_instance_id,r.submission_id,r.field_id)
    =(p_org,p_group,p_application,p_visit,p_step,p_unit,p_field) and (p_after is null or e.attachment_id>p_after)
   order by e.attachment_id limit p_limit+1

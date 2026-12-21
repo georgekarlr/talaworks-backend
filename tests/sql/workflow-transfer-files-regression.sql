@@ -16,7 +16,7 @@ create function admission_test.as_actor(n int) returns void language sql as $$
 $$;
 
 create table admission_test.file_case(org uuid,g uuid,dest uuid,app uuid,visit uuid,step uuid,unit_id uuid,
- number_field uuid,file_field uuid,forward uuid,answers jsonb,receipt jsonb);
+ number_field uuid,file_field uuid,forward uuid,answers jsonb,receipt jsonb,storage_id uuid);
 
 do $$
 declare org uuid:='20000000-0000-4000-8000-000000000001';g uuid:=gen_random_uuid();dest uuid:=gen_random_uuid();dst uuid:=gen_random_uuid();
@@ -26,7 +26,7 @@ declare org uuid:='20000000-0000-4000-8000-000000000001';g uuid:=gen_random_uuid
  amount uuid:=gen_random_uuid();proof uuid:=gen_random_uuid();forward uuid:=gen_random_uuid();reject_id uuid:=gen_random_uuid();approve_id uuid:=gen_random_uuid();
  pub uuid:=gen_random_uuid();app uuid;visit uuid;inst uuid;unit_id uuid;form jsonb;d jsonb;cfg jsonb;rule jsonb;p jsonb;answers jsonb;role_name text;
 begin
- if exists(select 1 from tw_identity.data_intake_gate where workflow_verified_files_enabled or workflow_conditional_transfers_enabled)
+ if exists(select 1 from tw_identity.data_intake_gate where workflow_verified_files_enabled or workflow_conditional_transfers_enabled or workflow_upload_recovery_enabled)
  then raise exception 'New gates enabled by default';end if;
  foreach role_name in array array['anon','authenticated','tw_attachment_service','tw_attachment_cleanup'] loop
   if has_table_privilege(role_name,'tw_identity.workflow_verified_files','SELECT,INSERT,UPDATE,DELETE')
@@ -34,6 +34,12 @@ begin
    or has_function_privilege(role_name,'tw_identity.workflow_publish(uuid,uuid,integer,uuid,jsonb,boolean,jsonb,jsonb,uuid)','EXECUTE')
    or has_function_privilege(role_name,'tw_identity.workflow_file_page(uuid,uuid,uuid,uuid,uuid,uuid,uuid,integer,text,boolean,uuid,integer)','EXECUTE')
    or has_function_privilege(role_name,'tw_identity.workflow_claim_upload(uuid)','EXECUTE')
+   or has_function_privilege(role_name,'tw_identity.workflow_file_absence(jsonb,boolean)','EXECUTE')
+   or has_function_privilege(role_name,'tw_identity.workflow_release_file(jsonb,boolean)','EXECUTE')
+   or has_function_privilege(role_name,'tw_identity.workflow_retire_draft_file(uuid,uuid,uuid,uuid,uuid,uuid,uuid,integer,integer,integer,uuid,text,boolean)','EXECUTE')
+   or has_table_privilege(role_name,'tw_identity.workflow_file_releases','SELECT,INSERT,UPDATE,DELETE')
+   or has_table_privilege(role_name,'tw_identity.workflow_file_absences','SELECT,INSERT,UPDATE,DELETE')
+   or has_table_privilege(role_name,'tw_identity.workflow_file_retirements','SELECT,INSERT,UPDATE,DELETE')
   then raise exception 'Private workflow rights exposed';end if;
  end loop;
  insert into tw_identity.organizations(id,name,owner_id) values(org,'Guidance fixture',owner_id);
@@ -101,8 +107,72 @@ begin
  p:=tw_identity.workflow_reserve_attachment(org,g,app,visit,inst,unit_id,2,1,2,proof,gen_random_uuid(),6,'text/plain',encode(sha256(convert_to('sample','UTF8')),'hex'));
  begin perform tw_identity.workflow_save_submission(org,g,app,visit,inst,unit_id,3,3,answers,true);raise exception 'Reservation counted as upload';exception when insufficient_privilege then null;end;
  begin perform tw_identity.workflow_save_submission(org,g,app,visit,inst,unit_id,3,3,answers,false);raise exception 'Pending upload invalidated';exception when insufficient_privilege then null;end;
- insert into admission_test.file_case values(org,g,dest,app,visit,inst,unit_id,amount,proof,forward,answers,p);
+ insert into admission_test.file_case values(org,g,dest,app,visit,inst,unit_id,amount,proof,forward,answers,p,dst);
 end $$;
+
+-- A timeout is not proof of absence. Isolate each scenario from the
+-- successful transfer and admission case below.
+do $$
+declare c admission_test.file_case%rowtype;
+begin
+ select * into strict c from admission_test.file_case;
+ begin perform tw_identity.workflow_recovery_page(c.org,c.g,c.app,c.visit,c.step,c.unit_id,c.file_field,3,1,3,null,10);
+  raise exception 'Recovery enabled by default';exception when insufficient_privilege then null;end;
+end $$;
+update tw_identity.data_intake_gate set workflow_upload_recovery_enabled=true where singleton;
+
+savepoint unused_upload;
+do $$
+declare c admission_test.file_case%rowtype;rid uuid;p jsonb;q jsonb;
+begin
+ select * into strict c from admission_test.file_case;
+ rid:=(c.receipt->>'reservationId')::uuid;
+ perform admission_test.as_actor(4);
+ begin perform tw_identity.workflow_retire_draft_file(c.org,c.g,c.app,c.visit,c.step,c.unit_id,c.file_field,3,1,3,rid,'cancelled',true);
+  raise exception 'Different actor cancelled';exception when insufficient_privilege then null;end;
+ perform admission_test.as_actor(2);
+ p:=tw_identity.workflow_recovery_page(c.org,c.g,c.app,c.visit,c.step,c.unit_id,c.file_field,3,1,3,null,10);
+ if p#>>'{items,0,state}' is distinct from 'reserved' or p#>>'{items,0,canCancel}' is distinct from 'true'
+ then raise exception 'Unused reservation unavailable';end if;
+ begin perform tw_identity.workflow_retire_draft_file(c.org,c.g,c.app,c.visit,c.step,c.unit_id,c.file_field,2,1,2,rid,'cancelled',true);
+  raise exception 'Stale cancellation';exception when serialization_failure then null;end;
+ begin perform tw_identity.workflow_retire_draft_file(c.org,c.g,c.app,c.visit,c.step,c.unit_id,c.file_field,3,1,3,rid,'cancelled',false);
+  raise exception 'No consent';exception when invalid_parameter_value then null;end;
+ p:=tw_identity.workflow_retire_draft_file(c.org,c.g,c.app,c.visit,c.step,c.unit_id,c.file_field,3,1,3,rid,'cancelled',true);
+ if tw_identity.workflow_retire_draft_file(c.org,c.g,c.app,c.visit,c.step,c.unit_id,c.file_field,3,1,3,rid,'cancelled',true) is distinct from p
+  or tw_identity.destination_charged_bytes(c.storage_id)<>0 or exists(select 1 from tw_identity.workflow_active_reservations)
+ then raise exception 'Cancellation replay or charge';end if;
+ begin perform tw_identity.workflow_claim_upload(rid);raise exception 'Retired upload claimed';exception when insufficient_privilege then null;end;
+ perform tw_identity.workflow_reserve_attachment(c.org,c.g,c.app,c.visit,c.step,c.unit_id,4,1,4,c.file_field,gen_random_uuid(),6,'text/plain',repeat('a',64));
+ p:=tw_identity.workflow_recovery_page(c.org,c.g,c.app,c.visit,c.step,c.unit_id,c.file_field,5,1,5,null,1);
+ q:=tw_identity.workflow_recovery_page(c.org,c.g,c.app,c.visit,c.step,c.unit_id,c.file_field,5,1,5,(p->>'nextAfter')::uuid,1);
+ if p->>'nextAfter' is null or q->>'nextAfter' is not null or p#>>'{items,0,state}' is not distinct from q#>>'{items,0,state}'
+  or tw_identity.destination_charged_bytes(c.storage_id)<>6 then raise exception 'Replacement or pagination';end if;
+end $$;
+rollback to unused_upload;
+release unused_upload;
+
+savepoint interrupted_upload;
+do $$
+declare c admission_test.file_case%rowtype;r tw_identity.workflow_attachment_reservations%rowtype;attempt uuid;p jsonb;
+begin
+ select * into strict c from admission_test.file_case;
+ select * into strict r from tw_identity.workflow_attachment_reservations;
+ attempt:=tw_identity.workflow_claim_upload(r.id);
+ begin perform tw_identity.workflow_retire_draft_file(c.org,c.g,c.app,c.visit,c.step,c.unit_id,c.file_field,3,1,3,r.id,'cancelled',true);
+  raise exception 'Claim cancelled';exception when insufficient_privilege then null;end;
+ begin perform tw_identity.workflow_retire_draft_file(c.org,c.g,c.app,c.visit,c.step,c.unit_id,c.file_field,3,1,3,r.id,'abandoned',true);
+  raise exception 'Unknown generation abandoned';exception when insufficient_privilege then null;end;
+ perform tw_identity.workflow_mark_stored(r.id,attempt,r.object_id,'stored-only');
+ perform tw_identity.workflow_retire_draft_file(c.org,c.g,c.app,c.visit,c.step,c.unit_id,c.file_field,3,1,3,r.id,'abandoned',true);
+ p:=tw_identity.workflow_cleanup_target(r.id);
+ if p->>'generation' is distinct from 'stored-only' or tw_identity.destination_charged_bytes(c.storage_id)<>6
+ then raise exception 'Abandoned storage released';end if;
+ begin perform tw_identity.workflow_commit_verified_file(r.id,r.object_id,attempt,'stored-only',6,'text/plain',r.expected_sha256,r.destination_id,r.binding_fingerprint);
+  raise exception 'Late commit after abandonment';exception when insufficient_privilege then null;end;
+end $$;
+rollback to interrupted_upload;
+release interrupted_upload;
 
 -- BEGIN synthetic readback
 do $$
@@ -125,6 +195,47 @@ begin
 end $$;
 -- END synthetic readback
 
+savepoint detached_upload;
+do $$
+declare c admission_test.file_case%rowtype;e tw_identity.workflow_verified_files%rowtype;p jsonb;t jsonb;q jsonb;
+begin
+ select * into strict c from admission_test.file_case;
+ select * into strict e from tw_identity.workflow_verified_files;
+ p:=tw_identity.workflow_retire_draft_file(c.org,c.g,c.app,c.visit,c.step,c.unit_id,c.file_field,4,1,4,e.attachment_id,'detached',true);
+ if p->>'state' is distinct from 'detached-held' or tw_identity.destination_charged_bytes(c.storage_id)<>6
+  or tw_identity.workflow_file_page(c.org,c.g,c.app,c.visit,c.step,c.unit_id,c.file_field,5,'applicant',false,null,10)->'items' is distinct from '[]'::jsonb
+ then raise exception 'Detached draft state';end if;
+ begin perform tw_identity.workflow_save_submission(c.org,c.g,c.app,c.visit,c.step,c.unit_id,5,5,c.answers,true);
+  raise exception 'Detached proof submitted';exception when invalid_parameter_value then null;end;
+ t:=tw_identity.workflow_cleanup_target(e.reservation_id);
+ begin perform tw_identity.workflow_release_file(t,false);raise exception 'No marker';exception when insufficient_privilege then null;end;
+ begin perform tw_identity.workflow_file_absence(t||'{"generation":"other"}'::jsonb,false);
+  raise exception 'Wrong generation';exception when insufficient_privilege then null;end;
+ perform tw_identity.workflow_file_absence(t,false);
+ if tw_identity.destination_charged_bytes(c.storage_id)<>6 then raise exception 'Marker released capacity';end if;
+ -- The slot is reusable before cleanup, but both objects are charged. An
+ -- absence marker from the earlier draft cannot release after a revision.
+ begin
+  p:=tw_identity.workflow_reserve_attachment(c.org,c.g,c.app,c.visit,c.step,c.unit_id,5,1,5,c.file_field,gen_random_uuid(),6,'text/plain',repeat('d',64));
+  if tw_identity.destination_charged_bytes(c.storage_id)<>12 then raise exception 'Missing held charge';end if;
+  perform tw_identity.workflow_retire_draft_file(c.org,c.g,c.app,c.visit,c.step,c.unit_id,c.file_field,6,1,6,(p->>'reservationId')::uuid,'cancelled',true);
+  begin perform tw_identity.workflow_release_file(t,false);raise exception 'Stale marker applied';exception when insufficient_privilege then null;end;
+  if tw_identity.destination_charged_bytes(c.storage_id)<>6 then raise exception 'Stale marker released capacity';end if;
+  raise exception 'Reset replacement' using errcode='Z1001';
+ exception when sqlstate 'Z1001' then null;end;
+ perform admission_test.as_actor(4);
+ begin perform tw_identity.workflow_release_file(t,false);raise exception 'Different actor released';exception when insufficient_privilege then null;end;
+ perform admission_test.as_actor(2);
+ q:=tw_identity.workflow_release_file(t,false);
+ if tw_identity.workflow_release_file(t,false) is distinct from q or tw_identity.workflow_release_file(t,true) is distinct from q
+  or tw_identity.destination_charged_bytes(c.storage_id)<>0 or (select count(*) from tw_identity.audit where event='workflow_file_released')<>1
+  or (select revision from tw_identity.workflow_visits where id=c.visit)<>6
+ then raise exception 'Release replay changed';end if;
+end $$;
+rollback to detached_upload;
+release detached_upload;
+
+
 do $$
 declare c admission_test.file_case%rowtype;v uuid;inst uuid;unit_id uuid;p jsonb;q jsonb;k uuid:=gen_random_uuid();
 begin
@@ -142,6 +253,8 @@ begin
  begin perform tw_identity.workflow_save_submission(c.org,c.g,c.app,c.visit,c.step,c.unit_id,4,4,jsonb_build_object(c.number_field::text,0),false);
   raise exception 'Hidden committed proof saved';exception when insufficient_privilege then null;end;
  perform tw_identity.workflow_save_submission(c.org,c.g,c.app,c.visit,c.step,c.unit_id,4,4,c.answers,true);
+ begin perform tw_identity.workflow_retire_draft_file(c.org,c.g,c.app,c.visit,c.step,c.unit_id,c.file_field,5,1,5,(select attachment_id from tw_identity.workflow_verified_files),'detached',true);
+  raise exception 'Submitted evidence detached';exception when insufficient_privilege then null;end;
  perform admission_test.as_actor(3);
  p:=tw_identity.workflow_file_page(c.org,c.g,c.app,c.visit,c.step,c.unit_id,c.file_field,5,'staff',false,null,1);
  if jsonb_array_length(p->'items') is distinct from 1 or p->'nextAfter' is distinct from 'null'::jsonb
