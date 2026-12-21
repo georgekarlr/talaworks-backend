@@ -184,25 +184,9 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 pg initdb -D "$work/data" -U fixture --auth-local=trust --auth-host=reject --no-locale --encoding=UTF8
-if $tls; then
-  # Dedicated ephemeral certificate, local bind only, no external DB or secrets.
-  pg openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost \
-    -addext 'subjectAltName=DNS:localhost,IP:127.0.0.1' \
-    -keyout "$work/data/server.key" -out "$work/data/server.crt" 2>/dev/null
-  chmod 600 "$work/data/server.key"
-  cp "$work/data/server.crt" "$work/root.crt"
-  # Replace initdb's host reject rules; keep the private Unix socket admin path.
-  cat > "$work/data/pg_hba.conf" <<'HBA'
-local all fixture trust
-hostssl postgres tw_attachment_api_login,tw_attachment_cleanup_login 127.0.0.1/32 scram-sha-256
-hostnossl postgres tw_attachment_api_login,tw_attachment_cleanup_login 127.0.0.1/32 scram-sha-256
-host all all 0.0.0.0/0 reject
-host all all ::/0 reject
-HBA
-  pg pg_ctl -D "$work/data" -l "$work/server.log" -o "-h 127.0.0.1 -k '$work/socket' -p 55432 -c ssl=on" -w start
-else
-  pg pg_ctl -D "$work/data" -l "$work/server.log" -o "-h '' -k '$work/socket' -p 55432" -w start
-fi
+# The core authorization fixture requires listen_addresses to be empty.
+# Keep the bootstrap and regression sequence socket-only in every mode.
+pg pg_ctl -D "$work/data" -l "$work/server.log" -o "-h '' -k '$work/socket' -p 55432" -w start
 run() {
   printf '\n== %s ==\n' "$1"
   pg psql -X -v ON_ERROR_STOP=1 -h "$work/socket" -p 55432 -U fixture -d postgres -f "$1"
@@ -263,6 +247,16 @@ for file in "${sql_sequence[@]}"; do
 done
 if [[ "${1:-}" == "--pilot" ]]; then
   echo "PASS disposable core pilot SQL authorization sequence (${#sql_sequence[@]} inputs); hosted verification remains separate."
+  # Keep committed rows for overlapping staff sessions out of the quota fixtures.
+  pg psql -X -v ON_ERROR_STOP=1 -h "$work/socket" -p 55432 -U fixture -d postgres -c "CREATE DATABASE pilot_staff_races TEMPLATE postgres"
+  (
+    admin() { pg psql -X -q -v ON_ERROR_STOP=1 -h "$work/socket" -p 55432 -U fixture -d pilot_staff_races "$@"; }
+    admin -v staff_race=1 -f tests/sql/core-pilot-authorization-regression.sql
+    source scripts/disposable-concurrency.sh
+    source scripts/disposable-pilot-staff-concurrency.sh
+    run_pilot_staff_concurrency
+  )
+  pg psql -X -v ON_ERROR_STOP=1 -h "$work/socket" -p 55432 -U fixture -d postgres -c "DROP DATABASE pilot_staff_races"
   # Exercise exact selected later hosted function definitions on explicit
   # minimal fixture dependencies. Never apply full hosted migrations here.
   check_sql_delimiters tests/sql/hosted-pilot-function-subset-regression.sql tests/sql/hosted-pilot-quota-regression.sql tests/sql/hosted-pilot-quota-meter-assertion.sql tests/sql/hosted-pilot-quota-race-setup.sql tests/sql/hosted-pilot-enrollment-regression.sql tests/sql/hosted-pilot-storage-accounting-regression.sql tests/sql/hosted-pilot-multipart-regression.sql tests/sql/hosted-pilot-publication-regression.sql tests/sql/hosted-pilot-removal-regression.sql tests/sql/hosted-pilot-recovery-regression.sql tests/sql/hosted-pilot-staff-output-regression.sql tests/sql/hosted-pilot-output-release-regression.sql
@@ -298,6 +292,23 @@ fi
 echo "Disposable SQL sequence and configured reservation races completed; provider verification remains separate."
 
 if $tls; then
+  # All bootstrap sessions have exited. Restart the same cluster only for TLS checks.
+  pg pg_ctl -D "$work/data" -m fast -w stop
+  # Dedicated ephemeral certificate, local bind only, no external DB or secrets.
+  pg openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost \
+    -addext 'subjectAltName=DNS:localhost,IP:127.0.0.1' \
+    -keyout "$work/data/server.key" -out "$work/data/server.crt" 2>/dev/null
+  chmod 600 "$work/data/server.key"
+  cp "$work/data/server.crt" "$work/root.crt"
+  # Replace initdb's host reject rules; keep the private Unix socket admin path.
+  cat > "$work/data/pg_hba.conf" <<'HBA'
+local all fixture trust
+hostssl postgres tw_attachment_api_login,tw_attachment_cleanup_login 127.0.0.1/32 scram-sha-256
+hostnossl postgres tw_attachment_api_login,tw_attachment_cleanup_login 127.0.0.1/32 scram-sha-256
+host all all 0.0.0.0/0 reject
+host all all ::/0 reject
+HBA
+  pg pg_ctl -D "$work/data" -l "$work/server.log" -o "-h 127.0.0.1 -k '$work/socket' -p 55432 -c ssl=on" -w start
   run tests/sql/restricted-tls-fixture.sql
   # Ephemeral generated passwords are kept out of command arguments and CI logs.
   api_secret="$(pg openssl rand -hex 32)"

@@ -1,20 +1,27 @@
 \set ON_ERROR_STOP on
 -- Disposable fixture only, after C2/C3/D1 candidates. Never use on hosted DB.
 BEGIN;
+\if :{?staff_race}
+SET LOCAL pilot.staff_race = 'on';
+\else
+SET LOCAL pilot.staff_race = 'off';
+\endif
 DO $guard$
 BEGIN
  IF current_setting('listen_addresses')<>'' OR current_user<>'fixture'
-    OR current_database()<>'postgres' OR EXISTS(SELECT 1 FROM auth.users)
+    OR current_database()<>(CASE WHEN current_setting('pilot.staff_race',true)='on'
+      THEN 'pilot_staff_races' ELSE 'postgres' END)
+    OR EXISTS(SELECT 1 FROM auth.users)
     OR EXISTS(SELECT 1 FROM tw_identity.organizations) THEN
   RAISE EXCEPTION 'Fresh private core pilot fixture required';
  END IF;
 END $guard$;
 INSERT INTO auth.users(id,email,email_confirmed_at)
 SELECT ('49000000-0000-4000-8000-'||lpad(i::text,12,'0'))::uuid,
-       'pilot'||i||'@example.invalid',now() FROM generate_series(1,3) i;
+       'pilot'||i||'@example.invalid',now() FROM generate_series(1,4) i;
 INSERT INTO auth.sessions(id,user_id)
 SELECT ('49100000-0000-4000-8000-'||lpad(i::text,12,'0'))::uuid,
-       ('49000000-0000-4000-8000-'||lpad(i::text,12,'0'))::uuid FROM generate_series(1,3) i;
+       ('49000000-0000-4000-8000-'||lpad(i::text,12,'0'))::uuid FROM generate_series(1,4) i;
 
 -- Anonymous and authenticated direct access fail by actual execution.
 SET LOCAL ROLE anon;
@@ -31,6 +38,8 @@ DECLARE
  owner_id uuid:='49000000-0000-4000-8000-000000000001';
  applicant uuid:='49000000-0000-4000-8000-000000000002';
  outsider uuid:='49000000-0000-4000-8000-000000000003';
+ staff uuid:='49000000-0000-4000-8000-000000000004';
+ staff_claim text:=jsonb_build_object('sub',staff,'session_id','49100000-0000-4000-8000-000000000004')::text;
  owner_claim text:=jsonb_build_object('sub',owner_id,'session_id','49100000-0000-4000-8000-000000000001')::text;
  applicant_claim text:=jsonb_build_object('sub',applicant,'session_id','49100000-0000-4000-8000-000000000002')::text;
  outsider_claim text:=jsonb_build_object('sub',outsider,'session_id','49100000-0000-4000-8000-000000000003')::text;
@@ -83,6 +92,38 @@ BEGIN
  BEGIN PERFORM public.tw_d1_draft_command(draft,draft_rev,'discard',NULL); RAISE EXCEPTION 'foreign discard accepted'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
  PERFORM set_config('request.jwt.claims',owner_claim,true);
  BEGIN PERFORM public.tw_d1_my_history(draft); RAISE EXCEPTION 'owner gained personal history access'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+ -- Prepare an in-review case only in the isolated database used by the two sessions.
+ IF current_setting('pilot.staff_race',true)='on' THEN
+  invite_id:=(public.tw_c2_invite(org,'pilot4@example.invalid',false)->>'invitationId')::uuid;
+  PERFORM set_config('request.jwt.claims',staff_claim,true);
+  PERFORM public.tw_c2_accept_invite(invite_id);
+  IF public.tw_d1_received(org)->'items' IS DISTINCT FROM '[]'::jsonb THEN RAISE EXCEPTION 'unassigned staff saw a case'; END IF;
+  PERFORM set_config('request.jwt.claims',owner_claim,true);
+  group_rev:=(public.tw_c3_group_directory_detail(org,grp)->'group'->>'revision')::int;
+  PERFORM public.tw_c3_group_directory_command(org,grp,group_rev,'assign_role',staff,'Processor');
+  PERFORM set_config('request.jwt.claims',staff_claim,true);
+  r:=public.tw_d1_staff_command(org,grp,draft,draft_rev,'start_review','');
+  draft_rev:=(r->'submission'->>'revision')::int;
+  IF r->'workflow'->>'state' IS DISTINCT FROM 'in_review' OR r->'allowedCommands' IS DISTINCT FROM '[]'::jsonb THEN
+   RAISE EXCEPTION 'processor permission mismatch';
+  END IF;
+  BEGIN PERFORM public.tw_d1_staff_command(org,grp,draft,draft_rev,'approve','Denied'); RAISE EXCEPTION 'processor approved'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+  PERFORM set_config('request.jwt.claims',owner_claim,true);
+  group_rev:=(public.tw_c3_group_directory_detail(org,grp)->'group'->>'revision')::int;
+  PERFORM public.tw_c3_group_directory_command(org,grp,group_rev,'assign_role',applicant,'Approver');
+  PERFORM set_config('request.jwt.claims',applicant_claim,true);
+  IF public.tw_d1_staff_detail(org,grp,draft)->'allowedCommands' IS DISTINCT FROM '[]'::jsonb THEN RAISE EXCEPTION 'self approval offered'; END IF;
+  BEGIN PERFORM public.tw_d1_staff_command(org,grp,draft,draft_rev,'approve','Denied'); RAISE EXCEPTION 'applicant self-approved'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+  PERFORM set_config('request.jwt.claims',owner_claim,true);
+  -- Restore the applicant to personal access only before testing the staff decision.
+  group_rev:=(public.tw_c3_group_directory_detail(org,grp)->'group'->>'revision')::int;
+  PERFORM public.tw_c3_group_directory_command(org,grp,group_rev,'revoke_role',applicant,NULL);
+  group_rev:=(public.tw_c3_group_directory_detail(org,grp)->'group'->>'revision')::int;
+  PERFORM public.tw_c3_group_directory_command(org,grp,group_rev,'assign_role',staff,'Approver');
+  PERFORM set_config('request.jwt.claims',staff_claim,true);
+  IF (public.tw_d1_staff_detail(org,grp,draft)->'allowedCommands' ? 'approve') IS NOT TRUE THEN RAISE EXCEPTION 'approval unavailable before revocation'; END IF;
+  RETURN;
+ END IF;
  r:=public.tw_d1_staff_command(org,grp,draft,draft_rev,'start_review','');
  r:=public.tw_d1_staff_command(org,grp,draft,(r->'submission'->>'revision')::int,'approve','Pilot approved');
  r:=public.tw_d1_staff_command(org,grp,draft,(r->'submission'->>'revision')::int,'close','Pilot closed');
@@ -109,6 +150,9 @@ BEGIN
  RAISE NOTICE 'PASS core pilot invitation, cross-tenant access, receipt, staff closure, revocation and rejoin';
 END $journey$;
 RESET ROLE;
+\if :{?staff_race}
+COMMIT;
+\else
 DELETE FROM auth.sessions WHERE user_id='49000000-0000-4000-8000-000000000002';
 SET LOCAL ROLE authenticated;
 DO $revoked$
@@ -120,3 +164,4 @@ BEGIN
 END $revoked$;
 RESET ROLE;
 ROLLBACK;
+\endif
