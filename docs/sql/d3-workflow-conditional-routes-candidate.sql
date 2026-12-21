@@ -64,7 +64,7 @@ begin
    and tw_identity.workflow_destination_eligible(v.org_id,r.target_group_id,p_applicant)
    and tw_identity.workflow_transfer_admitted(r)
    and not exists(select 1 from tw_identity.intake_rule_versions where org_id=v.org_id and group_id=r.target_group_id)
-   and not exists(select 1 from tw_identity.workflow_visits q join tw_identity.workflow_applications z on z.id=q.application_id where q.org_id=v.org_id and q.group_id=r.target_group_id and z.applicant_id=p_applicant);
+   and not tw_identity.workflow_already_visited(v.org_id,r.target_group_id,p_applicant);
  elsif r.kind='next_step' then
   return s.sequence<2147483647 and exists(select 1 from tw_identity.workflow_steps x join tw_identity.workflow_steps y using(org_id,group_id,version) where x.org_id=v.org_id and x.group_id=v.group_id and x.version=v.version and x.id=r.target_step_id and y.id=s.step_id and x.position>y.position);
  end if;

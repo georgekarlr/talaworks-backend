@@ -191,8 +191,7 @@ begin
  where x.org_id=p_org and x.group_id=p_group;
  if not found or cardinality(tw_identity.workflow_initial_blockers(w))<>0 then raise exception 'Admission unavailable' using errcode='42501';end if;
  return jsonb_build_object('organizationId',p_org,'groupId',p_group,'version',w.version,'title',w.title,
-  'canStart',not exists(select 1 from tw_identity.workflow_applications j join tw_identity.workflow_visits v on v.application_id=j.id
-    where j.org_id=p_org and j.applicant_id=a and v.group_id=p_group));
+  'canStart',not tw_identity.workflow_already_visited(p_org,p_group,a));
 end $$;
 
 revoke all on function tw_identity.workflow_initial_blockers(tw_identity.workflow_versions),

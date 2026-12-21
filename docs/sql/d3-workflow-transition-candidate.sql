@@ -94,7 +94,7 @@ begin
    or not tw_identity.workflow_destination_eligible(p_org,r.target_group_id,j.applicant_id)
    or not exists(select 1 from tw_identity.workflow_admissions x join tw_identity.workflow_versions y using(org_id,group_id,version) where x.org_id=p_org and x.group_id=r.target_group_id and x.version=r.target_version and y.sealed_at is not null)
    or exists(select 1 from tw_identity.intake_rule_versions where org_id=p_org and group_id=r.target_group_id)
-   or exists(select 1 from tw_identity.workflow_visits q join tw_identity.workflow_applications z on z.id=q.application_id where q.org_id=p_org and q.group_id=r.target_group_id and z.applicant_id=j.applicant_id)
+   or tw_identity.workflow_already_visited(p_org,r.target_group_id,j.applicant_id)
    then raise exception 'Destination unavailable' using errcode='42501';end if;
  elsif r.kind='next_step' then
   if s.sequence>=2147483647 or not exists(select 1 from tw_identity.workflow_steps x join tw_identity.workflow_steps y using(org_id,group_id,version) where x.org_id=p_org and x.group_id=p_group and x.version=v.version and x.id=r.target_step_id and y.id=s.step_id and x.position>y.position) then raise exception 'Step route unavailable' using errcode='42501';end if;

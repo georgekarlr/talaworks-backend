@@ -71,12 +71,25 @@ declare v tw_identity.workflow_visits%rowtype;o uuid;g uuid;k uuid:=gen_random_u
 begin
  select * into strict v from tw_identity.workflow_visits;o:=v.org_id;g:=v.group_id;
  foreach role_name in array array['anon','authenticated','tw_attachment_service','tw_attachment_cleanup'] loop
-  if has_table_privilege(role_name,'tw_identity.workflow_retention_events','SELECT,INSERT,UPDATE,DELETE')
+  if has_table_privilege(role_name,'tw_identity.workflow_erasure_scope','SELECT,INSERT,UPDATE,DELETE')
+   or has_table_privilege(role_name,'tw_identity.workflow_erasure_receipts','SELECT,INSERT,UPDATE,DELETE')
+   or has_function_privilege(role_name,'tw_identity.workflow_test_erase(uuid,uuid,uuid,uuid,boolean)','execute')
+   or has_function_privilege(role_name,'tw_identity.workflow_erasure_page(uuid,uuid,bigint,integer)','execute')
+   or has_table_privilege(role_name,'tw_identity.workflow_retention_events','SELECT,INSERT,UPDATE,DELETE')
    or has_table_privilege(role_name,'tw_identity.workflow_retention_checks','SELECT,INSERT,UPDATE,DELETE')
    or has_function_privilege(role_name,'tw_identity.workflow_retention_command(uuid,uuid,uuid,integer,integer,text,text,uuid,uuid,boolean)','execute')
    or has_function_privilege(role_name,'tw_identity.workflow_retention_page(uuid,uuid,text,uuid,integer)','execute')
   then raise exception 'Retention rights exposed';end if;
  end loop;
+ perform admission_test.as_actor(2);
+ update tw_identity.data_intake_gate set workflow_status_sharing_enabled=true where singleton;
+ insert into tw_identity.workflow_status_policies values(o,g,v.version);
+ declare notice uuid:=(select id from tw_identity.workflow_decision_notices);
+ begin
+  perform tw_identity.workflow_decision_detail(o,g,v.application_id,v.id,notice,true);
+  p:=tw_identity.workflow_status_share(o,g,v.application_id,v.id,notice,'create',repeat('d',64),null,true);
+  perform tw_identity.workflow_status_share(o,g,v.application_id,v.id,notice,'revoke',null,(p->>'linkId')::uuid,true);
+ end;
  perform admission_test.as_actor(3);
  begin perform tw_identity.workflow_retention_page(o,g,'closed',null,5);
   raise exception 'Manager saw owner queue';exception when insufficient_privilege then null;end;
@@ -143,6 +156,49 @@ begin
  then raise exception 'Empty file review';end if;
  perform admission_test.as_actor(2);
  if jsonb_array_length(tw_identity.workflow_my_decisions(o,null,5)->'items')<>0 then raise exception 'Frozen approval visible';end if;
+ perform admission_test.as_actor(1);
+ declare deletion uuid:=(select id from tw_identity.workflow_owner_deletions);
+  creation uuid:=(select creation_key from tw_identity.workflow_applications where id=v.application_id);last_check uuid;
+ begin
+  begin perform tw_identity.workflow_test_erase(o,g,deletion,review,true);raise exception 'Erasure gate open';exception when insufficient_privilege then null;end;
+  update tw_identity.data_intake_gate set workflow_test_erasure_enabled=true where singleton;
+  begin delete from tw_identity.workflow_chat_entries where visit_id=v.id;raise exception 'Direct delete allowed';exception when insufficient_privilege then null;end;
+  begin perform tw_identity.workflow_test_erase(o,g,deletion,review,true);raise exception 'Inventory reused as clearance';exception when insufficient_privilege then null;end;
+  insert into tw_identity.workflow_retention_checks(visit_id,revision,visit_revision,valid_until,retain_until,external_hold,active_links,shared_references,unsettled)
+   values(v.id,6,9,clock_timestamp()+interval '1 hour',now(),false,0,0,false) returning id into last_check;
+  perform admission_test.as_actor(3);
+  begin perform tw_identity.workflow_test_erase(o,g,deletion,last_check,true);raise exception 'Manager erased';exception when insufficient_privilege then null;end;
+  begin perform tw_identity.workflow_erasure_page(o,g,null,5);raise exception 'Manager read receipts';exception when insufficient_privilege then null;end;
+  perform admission_test.as_actor(1);
+  begin perform tw_identity.workflow_test_erase(o,g,deletion,last_check,false);raise exception 'Erased without confirmation';exception when insufficient_privilege then null;end;
+  perform tw_identity.workflow_retention_command(o,g,v.id,9,6,'hold','Late appeal',null,gen_random_uuid(),true);
+  begin perform tw_identity.workflow_test_erase(o,g,deletion,last_check,true);raise exception 'Hold ignored';exception when insufficient_privilege then null;end;
+  perform tw_identity.workflow_retention_command(o,g,v.id,9,7,'release_hold','Resolved',null,gen_random_uuid(),true);
+  begin perform tw_identity.workflow_test_erase(o,g,deletion,last_check,true);raise exception 'Old clearance revived';exception when insufficient_privilege then null;end;
+  insert into tw_identity.workflow_retention_checks(visit_id,revision,visit_revision,valid_until,retain_until,external_hold,active_links,shared_references,unsettled)
+   values(v.id,8,9,clock_timestamp()+interval '1 hour',now(),false,0,0,false) returning id into last_check;
+  p:=tw_identity.workflow_test_erase(o,g,deletion,last_check,true);
+  if p is distinct from tw_identity.workflow_test_erase(o,g,deletion,last_check,true)
+   or not tw_identity.workflow_exact_keys(p,array['erasedAt','files','reference'])
+   or p->>'files' is distinct from '0' or tw_identity.workflow_erasure_page(o,g,null,5)#>'{items,0}' is distinct from p
+   or (select count(*) from tw_identity.audit where event='workflow_test_visit_erased')<>1
+   or exists(select 1 from tw_identity.workflow_applications)
+   or exists(select 1 from tw_identity.workflow_retention_events)
+   or exists(select 1 from tw_identity.workflow_retention_checks)
+   or exists(select 1 from tw_identity.workflow_submission_units)
+   or exists(select 1 from tw_identity.workflow_decision_notices)
+   or exists(select 1 from tw_identity.workflow_decision_reads)
+   or exists(select 1 from tw_identity.workflow_status_links)
+   or exists(select 1 from tw_identity.workflow_status_revocations)
+   or exists(select 1 from tw_identity.workflow_erasure_scope)
+   or tw_identity.workflow_shared_status(repeat('d',64)) is not null
+  then raise exception 'Erasure residue or replay';end if;
+  begin perform tw_identity.workflow_test_erase(o,g,deletion,review,true);raise exception 'Mismatched replay';exception when insufficient_privilege then null;end;
+  perform admission_test.as_actor(2);
+  if tw_identity.workflow_applicant_admission(o,g)->>'canStart' is distinct from 'false' then raise exception 'Repeat offered';end if;
+  begin perform tw_identity.workflow_start(o,g,2,creation);raise exception 'Recreated erased application';exception when serialization_failure then null;end;
+  begin perform tw_identity.workflow_start(o,g,2,gen_random_uuid());raise exception 'Repeat enrollment bypass';exception when serialization_failure then null;end;
+ end;
 end $$;
 rollback;
 

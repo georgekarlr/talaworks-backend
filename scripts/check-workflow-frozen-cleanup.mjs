@@ -71,4 +71,17 @@ export async function checkFrozenCleanup(db,row,r,binding,signal){
  assert.equal(await charge(),0);
  assert.equal((await row("select count(*)::int as n from tw_identity.audit where event='workflow_frozen_charge_released'")).n,1);
  console.log('PASS frozen charge held during a late hold, overlapping absence checks, one release and recovered confirmation');
+ await db.exec('update tw_identity.data_intake_gate set workflow_test_erasure_enabled=true where singleton');
+ const final=await review();
+ const erase=async()=> (await row('select tw_identity.workflow_test_erase($1,$2,$3,$4,true) as receipt',
+  [r.org_id,r.group_id,id,final.checkId])).receipt;
+ const receipt=await erase();
+ assert.deepEqual(await erase(),receipt);
+ assert.deepEqual(Object.keys(receipt).sort(),['erasedAt','files','reference']);
+ assert.equal(receipt.files,1);
+ assert.equal((await row('select count(*)::int as n from tw_identity.workflow_visits where id=$1',[r.visit_id])).n,0);
+ assert.equal((await row('select count(*)::int as n from tw_identity.workflow_decision_notices where application_id=$1',[r.application_id])).n,1);
+ assert.equal(await charge(),0);
+ assert.equal(reads,2);
+ console.log('PASS simulated file removal through scoped record erasure, exact receipt replay and preserved receiving decision');
 }

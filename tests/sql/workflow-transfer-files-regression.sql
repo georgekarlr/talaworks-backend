@@ -502,4 +502,57 @@ select admission_test.frozen_race('pin');
 select admission_test.frozen_race('settle');
 select admission_test.frozen_race('settle');
 select admission_test.frozen_race('assert');
+
+-- An interruption at the last write must roll back every earlier deletion.
+create function admission_test.fail_receipt() returns trigger language plpgsql as $$
+begin raise exception 'Synthetic interruption' using errcode='Z2001';end $$;
+create trigger interrupt_receipt before insert on tw_identity.workflow_erasure_receipts
+ for each row execute function admission_test.fail_receipt();
+do $$
+declare c admission_test.file_case%rowtype;d uuid;k uuid;
+begin
+ select * into strict c from admission_test.file_case;
+ select id into strict d from tw_identity.workflow_owner_deletions;
+ perform admission_test.as_actor(1);
+ update tw_identity.data_intake_gate set workflow_test_erasure_enabled=true where singleton;
+ k:=admission_test.review_frozen(true);
+ begin perform tw_identity.workflow_test_erase(c.org,c.g,d,k,true);raise exception 'External hold ignored';exception when insufficient_privilege then null;end;
+ k:=admission_test.review_frozen();
+ begin perform tw_identity.workflow_test_erase(c.org,c.g,d,k,true);raise exception 'Interruption missing';exception when sqlstate 'Z2001' then null;end;
+ if not exists(select 1 from tw_identity.workflow_submission_units where visit_id=c.visit and answers<>'{}'::jsonb)
+  or not exists(select 1 from tw_identity.workflow_frozen_inventories where deletion_id=d)
+  or not exists(select 1 from tw_identity.workflow_verified_files)
+  or exists(select 1 from tw_identity.workflow_erasure_scope) or exists(select 1 from tw_identity.workflow_retired_objects)
+  or exists(select 1 from tw_identity.workflow_erasure_receipts)
+ then raise exception 'Partial erasure';end if;
+end $$;
+drop trigger interrupt_receipt on tw_identity.workflow_erasure_receipts;
+do $$
+declare c admission_test.file_case%rowtype;d uuid;k uuid;receipt jsonb;notice jsonb;object_key uuid;
+begin
+ select * into strict c from admission_test.file_case;
+ select id into strict d from tw_identity.workflow_owner_deletions;
+ select object_id into strict object_key from tw_identity.workflow_attachment_reservations where visit_id=c.visit;
+ select to_jsonb(n) into strict notice from tw_identity.workflow_decision_notices n;
+ select id into k from tw_identity.workflow_retention_checks where visit_id=c.visit order by check_order desc limit 1;
+ perform admission_test.as_actor(1);
+ receipt:=tw_identity.workflow_test_erase(c.org,c.g,d,k,true);
+ if receipt->>'files' is distinct from '1' or tw_identity.workflow_test_erase(c.org,c.g,d,k,true) is distinct from receipt
+  or exists(select 1 from tw_identity.workflow_visits where id=c.visit)
+  or exists(select 1 from tw_identity.workflow_attachment_reservations where visit_id=c.visit)
+  or exists(select 1 from tw_identity.workflow_chat_entries where visit_id=c.visit)
+  or exists(select 1 from tw_identity.workflow_submission_units where visit_id=c.visit)
+  or not exists(select 1 from tw_identity.workflow_retired_objects where object_id=object_key)
+  or tw_identity.destination_charged_bytes(c.storage_id)<>0
+  or (select to_jsonb(n) from tw_identity.workflow_decision_notices n) is distinct from notice
+  or not exists(select 1 from tw_identity.workflow_applications where id=c.app)
+ then raise exception 'Transfer erasure scope';end if;
+ begin insert into tw_identity.workflow_attachment_reservations(object_id) values(object_key);
+  raise exception 'Retired object reused';exception when serialization_failure then null;end;
+ perform admission_test.as_actor(2);
+ if tw_identity.workflow_my_decisions(c.org,null,5)#>>'{items,0,visitId}' is distinct from notice->>'visit_id'
+ then raise exception 'Receiving approval missing';end if;
+ begin perform tw_identity.workflow_start(c.org,c.g,1,(select creation_key from tw_identity.workflow_applications where id=c.app));
+  raise exception 'Transferred source recreated';exception when insufficient_privilege then null;end;
+end $$;
 rollback;

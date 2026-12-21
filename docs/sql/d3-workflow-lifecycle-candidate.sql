@@ -138,6 +138,15 @@ begin
  insert into tw_identity.workflow_chat_entries(org_id,visit_id,kind,official_status) values(v.org_id,v.id,'status_changed','awaiting_submission');
  return u;
 end $$;
+-- Keep admission, route previews and transfer checks on one repeat policy.
+create function tw_identity.workflow_already_visited(p_org uuid,p_group uuid,p_applicant uuid) returns boolean
+language sql stable security definer set search_path='' as $$
+ select exists(select 1 from tw_identity.workflow_visits v join tw_identity.workflow_applications j on j.id=v.application_id
+  where v.org_id=p_org and v.group_id=p_group and j.applicant_id=p_applicant)
+$$;
+revoke all on function tw_identity.workflow_already_visited(uuid,uuid,uuid)
+ from public,anon,authenticated,tw_attachment_service,tw_attachment_cleanup;
+
 create function tw_identity.workflow_start(p_org uuid,p_group uuid,p_version integer,p_key uuid) returns jsonb
 language plpgsql security definer set search_path='' as $$
 declare a uuid:=tw_identity.actor();j tw_identity.workflow_applications%rowtype;v tw_identity.workflow_visits%rowtype;s tw_identity.workflow_step_instances%rowtype;u tw_identity.workflow_submission_units%rowtype;first_step uuid;
@@ -150,7 +159,8 @@ begin
  if not found or not coalesce(tw_identity.native_applicant_eligible(p_org,p_group),false) then raise exception 'Access denied' using errcode='42501';end if;
  select * into j from tw_identity.workflow_applications where org_id=p_org and applicant_id=a and creation_key=p_key for update;
  if found then
-  select * into strict v from tw_identity.workflow_visits where application_id=j.id and visit_number=1 for update;
+  select * into v from tw_identity.workflow_visits where application_id=j.id and visit_number=1 for update;
+  if not found then raise exception 'Application unavailable' using errcode='42501';end if;
   if v.group_id is distinct from p_group or v.version is distinct from p_version then raise exception 'Application key conflict' using errcode='40001';end if;
   perform tw_identity.workflow_require_visit_mutable(v.id);
   select * into strict s from tw_identity.workflow_step_instances where visit_id=v.id and sequence=1;
@@ -160,7 +170,7 @@ begin
  if not exists(select 1 from tw_identity.workflow_admissions x join tw_identity.workflow_versions y using(org_id,group_id,version) where x.org_id=p_org and x.group_id=p_group and x.version=p_version and y.sealed_at is not null)
  or exists(select 1 from tw_identity.intake_rule_versions where org_id=p_org and group_id=p_group) then raise exception 'Workflow admission unavailable' using errcode='42501';end if;
  -- Initial no-repeat policy; no implicit legacy intake conversion.
- if exists(select 1 from tw_identity.workflow_applications w join tw_identity.workflow_visits q on q.application_id=w.id where w.org_id=p_org and w.applicant_id=a and q.group_id=p_group) then raise exception 'Repeat application unavailable' using errcode='40001';end if;
+ if tw_identity.workflow_already_visited(p_org,p_group,a) then raise exception 'Repeat application unavailable' using errcode='40001';end if;
  select id into strict first_step from tw_identity.workflow_steps where org_id=p_org and group_id=p_group and version=p_version and position=1;
  insert into tw_identity.workflow_applications(org_id,applicant_id,creation_key) values(p_org,a,p_key) returning * into j;
  insert into tw_identity.workflow_visits(org_id,application_id,group_id,version,visit_number) values(p_org,j.id,p_group,p_version,1) returning * into v;
