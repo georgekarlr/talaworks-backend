@@ -206,14 +206,14 @@ revoke all on function tw_identity.workflow_check_upload(tw_identity.workflow_at
 -- Use the existing authorized unit projection for both current and historical
 -- reads. Draft visibility is intentionally unavailable to staff. The page
 -- contains neither storage identifiers nor credentials or original names.
-create function tw_identity.workflow_file_page(p_org uuid,p_group uuid,p_application uuid,p_visit uuid,p_step uuid,p_unit uuid,
- p_field uuid,p_revision integer,p_access text,p_history boolean,p_after uuid,p_limit integer) returns jsonb
+alter table tw_identity.data_intake_gate add column workflow_file_downloads_enabled boolean not null default false;
+create function tw_identity.workflow_require_file_access(p_org uuid,p_group uuid,p_application uuid,p_visit uuid,p_step uuid,p_unit uuid,
+ p_field uuid,p_revision integer,p_access text,p_history boolean) returns void
 language plpgsql security definer set search_path='' as $$
-declare detail jsonb;items jsonb;cursor_id uuid;
+declare detail jsonb;
 begin
- if p_access is null or p_access not in ('staff','applicant') or p_history is null or p_field is null
-  or p_limit is null or p_limit not between 1 and 50 or p_revision is null
- then raise exception 'Invalid page request' using errcode='22023';end if;
+ if p_access is null or p_access not in ('staff','applicant') or p_history is null or p_field is null or p_revision is null
+ then raise exception 'Invalid file request' using errcode='22023';end if;
  if not tw_identity.workflow_files_enabled() then raise exception 'File access unavailable' using errcode='42501';end if;
  detail:=case when p_history then tw_identity.workflow_history_unit_detail(p_org,p_group,p_application,p_visit,p_step,p_unit,p_access)
   else tw_identity.workflow_unit_detail(p_org,p_group,p_application,p_visit,p_step,p_unit,p_access) end;
@@ -221,6 +221,44 @@ begin
   or (detail#>'{conditional,fieldVisibility,visibleFieldIds}' ? p_field::text) is distinct from true
   or not exists(select 1 from jsonb_array_elements(detail#>'{form,fields}') f where f.value->>'id'=p_field::text and f.value->>'type'='attachment')
  then raise exception 'File access unavailable' using errcode='42501';end if;
+end $$;
+
+-- Internal resolver only. Run in a fresh, short transaction on each side
+-- of the provider read. Do not pass its result through a public endpoint.
+create function tw_identity.workflow_download_target(p_org uuid,p_group uuid,p_application uuid,p_visit uuid,p_step uuid,p_unit uuid,
+ p_field uuid,p_revision integer,p_access text,p_history boolean,p_attachment uuid) returns jsonb
+language plpgsql security definer set search_path='' as $$
+declare r record;
+begin
+ perform 1 from tw_identity.data_intake_gate where singleton and workflow_file_downloads_enabled for share;
+ if not found then raise exception 'Download unavailable' using errcode='42501';end if;
+ perform tw_identity.workflow_require_file_access(p_org,p_group,p_application,p_visit,p_step,p_unit,p_field,p_revision,p_access,p_history);
+ select x.*,e.generation into r from tw_identity.workflow_active_reservations x
+  join tw_identity.workflow_verified_files e on e.reservation_id=x.id
+  where e.attachment_id=p_attachment and (x.org_id,x.group_id,x.application_id,x.visit_id,x.step_instance_id,x.submission_id,x.field_id)
+   =(p_org,p_group,p_application,p_visit,p_step,p_unit,p_field);
+ if not found then raise exception 'Download unavailable' using errcode='42501';end if;
+ perform 1 from tw_identity.attachment_destinations where id=r.destination_id and org_id=p_org and group_id=p_group for share;
+ if not found or tw_identity.runtime_destination_registered(r.destination_id) is distinct from true
+  or tw_identity.physical_binding_matches(r.destination_id,r.binding_mode,r.binding_fingerprint) is distinct from true
+ then raise exception 'Download unavailable' using errcode='42501';end if;
+ return jsonb_build_object('actorId',tw_identity.actor(),'organizationId',r.org_id,'groupId',r.group_id,'applicationId',r.application_id,
+  'visitId',r.visit_id,'stepInstanceId',r.step_instance_id,'submissionId',r.submission_id,'fieldId',r.field_id,
+  'submissionRevision',p_revision,'access',p_access,'history',p_history,'attachmentId',p_attachment,
+  'destinationId',r.destination_id,'mode',r.binding_mode,'fingerprint',r.binding_fingerprint,'objectId',r.object_id,
+  'generation',r.generation,'bytes',r.expected_bytes,'sha256',r.expected_sha256,'mime',r.expected_mime);
+end $$;
+revoke all on function tw_identity.workflow_require_file_access(uuid,uuid,uuid,uuid,uuid,uuid,uuid,integer,text,boolean),
+ tw_identity.workflow_download_target(uuid,uuid,uuid,uuid,uuid,uuid,uuid,integer,text,boolean,uuid)
+ from public,anon,authenticated,tw_attachment_service,tw_attachment_cleanup;
+
+create function tw_identity.workflow_file_page(p_org uuid,p_group uuid,p_application uuid,p_visit uuid,p_step uuid,p_unit uuid,
+ p_field uuid,p_revision integer,p_access text,p_history boolean,p_after uuid,p_limit integer) returns jsonb
+language plpgsql security definer set search_path='' as $$
+declare items jsonb;cursor_id uuid;
+begin
+ if p_limit is null or p_limit not between 1 and 50 then raise exception 'Invalid page request' using errcode='22023';end if;
+ perform tw_identity.workflow_require_file_access(p_org,p_group,p_application,p_visit,p_step,p_unit,p_field,p_revision,p_access,p_history);
  with page as (
   select e.attachment_id,r.expected_bytes,r.expected_mime,row_number() over(order by e.attachment_id) n
   from tw_identity.workflow_active_reservations r join tw_identity.workflow_verified_files e on e.reservation_id=r.id

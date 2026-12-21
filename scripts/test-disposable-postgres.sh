@@ -224,6 +224,16 @@ for file in "${sql_sequence[@]}"; do
     )
     pg psql -X -v ON_ERROR_STOP=1 -h "$work/socket" -p 55432 -U fixture -d postgres -c "DROP DATABASE workflow_admission_races"
   fi
+  if [[ "$file" == tests/sql/workflow-transfer-files-regression.sql ]]; then
+    pg psql -X -v ON_ERROR_STOP=1 -h "$work/socket" -p 55432 -U fixture -d postgres -c "CREATE DATABASE workflow_upload_races TEMPLATE postgres"
+    (
+      admin() { pg psql -X -q -v ON_ERROR_STOP=1 -h "$work/socket" -p 55432 -U fixture -d workflow_upload_races "$@"; }
+      source scripts/disposable-concurrency.sh
+      source scripts/disposable-workflow-upload-concurrency.sh
+      run_disposable_workflow_upload_concurrency
+    )
+    pg psql -X -v ON_ERROR_STOP=1 -h "$work/socket" -p 55432 -U fixture -d postgres -c "DROP DATABASE workflow_upload_races"
+  fi
   if [[ "$file" == tests/sql/workflow-attachment-reservation-regression.sql ]]; then
     # Keep committed synthetic race data and temporary gate changes separate
     # from later TLS fixtures and the canonical baseline database.

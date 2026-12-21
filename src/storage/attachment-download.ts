@@ -24,7 +24,7 @@ export function sameDownloadTarget(a:DownloadTarget,b:DownloadTarget){
   a.objectId===b.objectId&&a.generation===b.generation&&a.bytes===b.bytes&&a.sha256===b.sha256&&a.mime===b.mime;
 }
 // Do not stream unverified bytes to the browser. Recheck scope immediately before returning.
-export async function readCommittedAttachment(target:()=>Promise<DownloadTarget>,resolve:(id:string)=>PrivateObjectStore|undefined,signal:AbortSignal){
+export async function readCommittedAttachment(target:()=>Promise<DownloadTarget>,resolve:(id:string)=>Pick<PrivateObjectStore,'destinationId'|'reader'>|undefined,signal:AbortSignal){
  let bytes:Buffer|undefined;
  try{
   if(signal.aborted)throw Error();

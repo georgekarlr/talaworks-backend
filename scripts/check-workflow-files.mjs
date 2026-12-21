@@ -1,5 +1,6 @@
 // Isolated byte-level rehearsal. SQL owns scopes, claims, generations and
 // commits. Only the private object store is simulated in memory.
+import {verifyWorkflowDownloads,competeForUpload} from './check-workflow-downloads.mjs';
 import {recoveryFixture} from './check-workflow-upload-recovery.mjs';
 import assert from 'node:assert/strict';
 import {createWorkflowAttachmentTransfer} from '../src/workflow/workflow-attachment-transfer.ts';
@@ -26,12 +27,15 @@ export async function verifyWorkflowFiles(db,fixture){
  const target={...request,...binding,scope:reserved,reservationId:r.id,objectId:r.object_id,expiresAt:receipt.expiresAt};
  const recovery=recoveryFixture(db,row,r);
  const unused=await recovery.unused();
- let object,corrupt=false,puts=0,reads=0,commits=0;
+ const entered=Promise.withResolvers(),resume=Promise.withResolvers();
+ let object,corrupt=false,puts=0,reads=0,commits=0,claimConflict=false;
  const signal=new AbortController().signal;
  const store={destinationId:r.destination_id,
   async put(reservation,bytes){
    assert.equal(reservation.objectId,r.object_id);
    assert.equal(++puts,1);
+   entered.resolve();
+   await resume.promise;
    object=Buffer.from(bytes);
    return {objectId:r.object_id,generation:'local-1'};
   },
@@ -48,7 +52,9 @@ export async function verifyWorkflowFiles(db,fixture){
  const repo={
   async claim(s,id){
    assert.deepEqual(s,reserved);
-   const {attempt}=await row('select tw_identity.workflow_claim_upload($1) as attempt',[id]);
+   const {attempt}=await row('select tw_identity.workflow_claim_upload($1) as attempt',[id]).catch(error=>{
+    claimConflict=error.code==='23505';throw error;
+   });
    return {...target,state:'claimed',transferAttemptId:attempt};
   },
   async recordStored(c,ref){
@@ -75,7 +81,9 @@ export async function verifyWorkflowFiles(db,fixture){
   }
  };
  const bindings=[{...binding,store}];
- const stored=await createWorkflowAttachmentTransfer(repo,bindings)(request,receipt,Buffer.from('sample'),signal);
+ const transfer=()=>createWorkflowAttachmentTransfer(repo,bindings)(request,receipt,Buffer.from('sample'),signal);
+ const stored=await competeForUpload(db,transfer,resume.resolve,entered.promise);
+ assert.equal(claimConflict,true);
  const commit=()=>createWorkflowAttachmentCommit(repo,bindings);
  corrupt=true;
  await assert.rejects(commit().commit(request,receipt,stored,signal),/COMMIT_UNCONFIRMED/);
@@ -90,8 +98,9 @@ export async function verifyWorkflowFiles(db,fixture){
  assert.equal(page.items.length,1);
  assert.equal(page.items[0].attachmentId,committed.attachmentId);
  assert.equal(commits,1);
+ const download=await verifyWorkflowDownloads(db,row,r,committed.attachmentId,bindings[0]);
  const released=await recovery.detached(committed.attachmentId,{...binding,store},signal);
  await db.exec(finish);
  console.log('PASS verified file readback, corrupted bytes refused, one commit and one transfer');
- return {page,detail,recovery:{organizationId:r.org_id,groupId:r.group_id,...unused,...released}};
+ return {page,detail,download,recovery:{organizationId:r.org_id,groupId:r.group_id,...unused,...released}};
 }

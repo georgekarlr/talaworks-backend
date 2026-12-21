@@ -26,7 +26,7 @@ declare org uuid:='20000000-0000-4000-8000-000000000001';g uuid:=gen_random_uuid
  amount uuid:=gen_random_uuid();proof uuid:=gen_random_uuid();forward uuid:=gen_random_uuid();reject_id uuid:=gen_random_uuid();approve_id uuid:=gen_random_uuid();
  pub uuid:=gen_random_uuid();app uuid;visit uuid;inst uuid;unit_id uuid;form jsonb;d jsonb;cfg jsonb;rule jsonb;p jsonb;answers jsonb;role_name text;
 begin
- if exists(select 1 from tw_identity.data_intake_gate where workflow_verified_files_enabled or workflow_conditional_transfers_enabled or workflow_upload_recovery_enabled)
+ if exists(select 1 from tw_identity.data_intake_gate where workflow_verified_files_enabled or workflow_conditional_transfers_enabled or workflow_upload_recovery_enabled or workflow_file_downloads_enabled)
  then raise exception 'New gates enabled by default';end if;
  foreach role_name in array array['anon','authenticated','tw_attachment_service','tw_attachment_cleanup'] loop
   if has_table_privilege(role_name,'tw_identity.workflow_verified_files','SELECT,INSERT,UPDATE,DELETE')
@@ -34,6 +34,7 @@ begin
    or has_function_privilege(role_name,'tw_identity.workflow_publish(uuid,uuid,integer,uuid,jsonb,boolean,jsonb,jsonb,uuid)','EXECUTE')
    or has_function_privilege(role_name,'tw_identity.workflow_file_page(uuid,uuid,uuid,uuid,uuid,uuid,uuid,integer,text,boolean,uuid,integer)','EXECUTE')
    or has_function_privilege(role_name,'tw_identity.workflow_claim_upload(uuid)','EXECUTE')
+   or has_function_privilege(role_name,'tw_identity.workflow_download_target(uuid,uuid,uuid,uuid,uuid,uuid,uuid,integer,text,boolean,uuid)','EXECUTE')
    or has_function_privilege(role_name,'tw_identity.workflow_file_absence(jsonb,boolean)','EXECUTE')
    or has_function_privilege(role_name,'tw_identity.workflow_release_file(jsonb,boolean)','EXECUTE')
    or has_function_privilege(role_name,'tw_identity.workflow_retire_draft_file(uuid,uuid,uuid,uuid,uuid,uuid,uuid,integer,integer,integer,uuid,text,boolean)','EXECUTE')
@@ -174,6 +175,7 @@ end $$;
 rollback to interrupted_upload;
 release interrupted_upload;
 
+update tw_identity.data_intake_gate set workflow_file_downloads_enabled=true where singleton;
 -- BEGIN synthetic readback
 do $$
 declare r tw_identity.workflow_attachment_reservations%rowtype;attempt uuid;p jsonb;
@@ -195,6 +197,34 @@ begin
 end $$;
 -- END synthetic readback
 
+do $$
+declare c admission_test.file_case%rowtype;a uuid;t jsonb;
+begin
+ select * into strict c from admission_test.file_case;
+ select attachment_id into strict a from tw_identity.workflow_verified_files;
+ perform admission_test.as_actor(2);
+ update tw_identity.data_intake_gate set workflow_file_downloads_enabled=false where singleton;
+ begin perform tw_identity.workflow_download_target(c.org,c.g,c.app,c.visit,c.step,c.unit_id,c.file_field,4,'applicant',false,a);
+  raise exception 'Disabled download';exception when insufficient_privilege then null;end;
+ update tw_identity.data_intake_gate set workflow_file_downloads_enabled=true where singleton;
+ t:=tw_identity.workflow_download_target(c.org,c.g,c.app,c.visit,c.step,c.unit_id,c.file_field,4,'applicant',false,a);
+ if t->>'actorId' is distinct from tw_identity.actor()::text or t->>'attachmentId' is distinct from a::text
+  or t->>'generation' is distinct from (select generation from tw_identity.workflow_verified_files)
+ then raise exception 'Wrong download target';end if;
+ begin perform tw_identity.workflow_download_target(c.org,c.g,c.app,c.visit,c.step,c.unit_id,c.file_field,3,'applicant',false,a);
+  raise exception 'Stale download';exception when insufficient_privilege then null;end;
+ begin perform tw_identity.workflow_download_target(c.org,c.g,c.app,c.visit,c.step,c.unit_id,c.file_field,4,'applicant',false,gen_random_uuid());
+  raise exception 'Wrong attachment';exception when insufficient_privilege then null;end;
+ begin perform tw_identity.workflow_download_target(c.org,c.g,c.app,c.visit,c.step,c.unit_id,c.number_field,4,'applicant',false,a);
+  raise exception 'Wrong field';exception when insufficient_privilege then null;end;
+ perform admission_test.as_actor(3);
+ begin perform tw_identity.workflow_download_target(c.org,c.g,c.app,c.visit,c.step,c.unit_id,c.file_field,4,'staff',false,a);
+  raise exception 'Staff read draft';exception when insufficient_privilege then null;end;
+ begin perform tw_identity.workflow_download_target(c.org,c.g,c.app,c.visit,c.step,c.unit_id,c.file_field,4,'applicant',false,a);
+  raise exception 'Different applicant';exception when insufficient_privilege then null;end;
+ perform admission_test.as_actor(2);
+end $$;
+
 savepoint detached_upload;
 do $$
 declare c admission_test.file_case%rowtype;e tw_identity.workflow_verified_files%rowtype;p jsonb;t jsonb;q jsonb;
@@ -207,6 +237,8 @@ begin
  then raise exception 'Detached draft state';end if;
  begin perform tw_identity.workflow_save_submission(c.org,c.g,c.app,c.visit,c.step,c.unit_id,5,5,c.answers,true);
   raise exception 'Detached proof submitted';exception when invalid_parameter_value then null;end;
+ begin perform tw_identity.workflow_download_target(c.org,c.g,c.app,c.visit,c.step,c.unit_id,c.file_field,5,'applicant',false,e.attachment_id);
+  raise exception 'Detached file downloaded';exception when insufficient_privilege then null;end;
  t:=tw_identity.workflow_cleanup_target(e.reservation_id);
  begin perform tw_identity.workflow_release_file(t,false);raise exception 'No marker';exception when insufficient_privilege then null;end;
  begin perform tw_identity.workflow_file_absence(t||'{"generation":"other"}'::jsonb,false);
@@ -259,6 +291,7 @@ begin
  p:=tw_identity.workflow_file_page(c.org,c.g,c.app,c.visit,c.step,c.unit_id,c.file_field,5,'staff',false,null,1);
  if jsonb_array_length(p->'items') is distinct from 1 or p->'nextAfter' is distinct from 'null'::jsonb
   or not tw_identity.workflow_exact_keys(p#>'{items,0}',array['attachmentId','bytes','fieldId','mime','state']) then raise exception 'Unexpected file projection';end if;
+ perform tw_identity.workflow_download_target(c.org,c.g,c.app,c.visit,c.step,c.unit_id,c.file_field,5,'staff',false,(select attachment_id from tw_identity.workflow_verified_files));
  perform tw_identity.workflow_accept_submission(c.org,c.g,c.app,c.visit,c.step,c.unit_id,5,5);
  p:=tw_identity.workflow_available_routes(c.org,c.g,c.app,c.visit,c.step);
  if jsonb_array_length(p->'routes')<>1 or p#>>'{routes,0,targetGroupName}' is distinct from 'Verification' or p#>>'{routes,0,routeId}' is distinct from c.forward::text then raise exception 'Wrong transfer preview %',p;end if;
@@ -276,10 +309,15 @@ begin
  p:=tw_identity.workflow_transition(c.org,c.g,c.app,c.visit,c.step,c.forward,6,3,k,false);
  if p->>'outcome' is distinct from 'next_group' or tw_identity.workflow_transition(c.org,c.g,c.app,c.visit,c.step,c.forward,6,3,k,false) is distinct from p
   or (select count(*) from tw_identity.workflow_visits)<>2 then raise exception 'Transfer replay failed';end if;
+ perform tw_identity.workflow_download_target(c.org,c.g,c.app,c.visit,c.step,c.unit_id,c.file_field,6,'staff',true,(select attachment_id from tw_identity.workflow_verified_files));
+ perform admission_test.as_actor(2);
+ perform tw_identity.workflow_download_target(c.org,c.g,c.app,c.visit,c.step,c.unit_id,c.file_field,6,'applicant',true,(select attachment_id from tw_identity.workflow_verified_files));
  select id into strict v from tw_identity.workflow_visits where application_id=c.app and group_id=c.dest and version=1;
  select id into strict inst from tw_identity.workflow_step_instances where visit_id=v;
  select id into strict unit_id from tw_identity.workflow_submission_units where visit_id=v;
  perform admission_test.as_actor(4);
+ begin perform tw_identity.workflow_download_target(c.org,c.g,c.app,c.visit,c.step,c.unit_id,c.file_field,6,'staff',true,(select attachment_id from tw_identity.workflow_verified_files));
+  raise exception 'Receiver downloaded source file';exception when insufficient_privilege then null;end;
  begin perform tw_identity.workflow_file_page(c.org,c.g,c.app,c.visit,c.step,c.unit_id,c.file_field,6,'staff',true,null,10);raise exception 'Source files exposed';exception when insufficient_privilege then null;end;
  begin perform tw_identity.workflow_history_unit_detail(c.org,c.g,c.app,c.visit,c.step,c.unit_id,'staff');raise exception 'Source answers exposed';exception when insufficient_privilege then null;end;
  begin perform tw_identity.workflow_chat_page(c.org,c.g,c.app,c.visit,'staff',null,10);raise exception 'Prior conversation exposed';exception when insufficient_privilege then null;end;
