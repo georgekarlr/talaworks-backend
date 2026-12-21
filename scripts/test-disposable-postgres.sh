@@ -136,6 +136,7 @@ sql_sequence=(
   tests/sql/workflow-attachment-reservation-regression.sql
   docs/sql/d3-workflow-verified-files-candidate.sql
   docs/sql/d3-workflow-upload-recovery-candidate.sql
+  docs/sql/d3-workflow-final-decisions-candidate.sql
   docs/sql/d3-workflow-conditional-admission-candidate.sql
   tests/sql/workflow-transfer-files-regression.sql
 )

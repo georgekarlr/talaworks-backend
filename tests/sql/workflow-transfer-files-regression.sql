@@ -58,7 +58,7 @@ begin
  insert into tw_identity.attachment_destinations(id,org_id,group_id,mode,label,quota_bytes) values(dst,org,g,'talaworks_managed','Storage',1000);
  insert into tw_identity.managed_destination_bindings(destination_id,provider,fingerprint) values(dst,'b2_native_v4',repeat('a',64));
  update tw_identity.attachment_destinations set enabled=true,verified_at=now() where id=dst;
- update tw_identity.data_intake_gate set workflow_publication_enabled=true,workflow_advanced_publication_enabled=true,
+ update tw_identity.data_intake_gate set workflow_decisions_enabled=true,workflow_publication_enabled=true,workflow_advanced_publication_enabled=true,
   workflow_instances_enabled=true,workflow_guidance_enabled=true,workflow_history_enabled=true,workflow_chat_enabled=true,
   workflow_transitions_enabled=true,workflow_advanced_routes_enabled=true,workflow_conditional_admission_enabled=true,
   workflow_attachment_ownership_enabled=true,workflow_attachment_reservations_enabled=true where singleton;
@@ -321,6 +321,7 @@ begin
  begin perform tw_identity.workflow_file_page(c.org,c.g,c.app,c.visit,c.step,c.unit_id,c.file_field,6,'staff',true,null,10);raise exception 'Source files exposed';exception when insufficient_privilege then null;end;
  begin perform tw_identity.workflow_history_unit_detail(c.org,c.g,c.app,c.visit,c.step,c.unit_id,'staff');raise exception 'Source answers exposed';exception when insufficient_privilege then null;end;
  begin perform tw_identity.workflow_chat_page(c.org,c.g,c.app,c.visit,'staff',null,10);raise exception 'Prior conversation exposed';exception when insufficient_privilege then null;end;
+ if exists(select 1 from tw_identity.workflow_decision_notices) then raise exception 'Transfer issued final notice';end if;
  if exists(select 1 from tw_identity.workflow_attachment_reservations where visit_id=v) then raise exception 'Source proof copied';end if;
  perform admission_test.as_actor(2);
  perform tw_identity.workflow_save_submission(c.org,c.dest,c.app,v,inst,unit_id,1,1,c.answers,true);
@@ -329,5 +330,10 @@ begin
  q:=tw_identity.workflow_available_routes(c.org,c.dest,c.app,v,inst);
  p:=tw_identity.workflow_transition(c.org,c.dest,c.app,v,inst,(q#>>'{routes,0,routeId}')::uuid,3,3,gen_random_uuid(),false);
  if p->>'visitState' is distinct from 'approved' then raise exception 'Receiving decision failed';end if;
+ perform admission_test.as_actor(2);
+ p:=tw_identity.workflow_my_decisions(c.org,null,5);
+ if jsonb_array_length(p->'items')<>1 or p#>>'{items,0,visitId}' is distinct from v::text
+  or p#>>'{items,0,groupId}' is distinct from c.dest::text or p#>>'{items,0,read}' is distinct from 'false'
+ then raise exception 'Decision not scoped to receiving visit';end if;
 end $$;
 rollback;
