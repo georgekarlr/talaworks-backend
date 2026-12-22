@@ -6,6 +6,7 @@ on:
     branches:
       - stage-1
       - review/phase-49-integrated-verification
+      - review/pilot-database-restore
   workflow_dispatch:
     inputs:
       d3_persistence:
@@ -110,7 +111,7 @@ jobs:
         run: bash scripts/test-billing-provider-admission.sh
 
   core-pilot-authorization:
-    name: Disposable core pilot authorization SQL
+    name: Disposable pilot authorization and restore
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -118,7 +119,32 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Test actual C2 C3 D1 SQL in fresh private PostgreSQL 16 cluster
+      - name: Check PostgreSQL tool selection
+        run: bash scripts/test-disposable-postgres-prerequisites.sh
+      - name: Exercise account boundaries, contention and restore in private PostgreSQL 16
         run: |
           export PATH="/usr/lib/postgresql/16/bin:$PATH"
           bash scripts/test-disposable-postgres.sh --pilot
+
+  restricted-tls:
+    name: Native PostgreSQL 16 and restricted Node connections
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22.18.0'
+          package-manager-cache: false
+      - name: Install locked database client
+        run: npm ci --ignore-scripts --omit=dev --no-audit --no-fund
+      - name: Bootstrap over a private socket then verify restricted TLS clients
+        shell: bash
+        run: |
+          export PATH="/usr/lib/postgresql/16/bin:$PATH"
+          sudo --non-interactive unshare --net -- bash -euc '
+            ip link set lo up
+            exec runuser -u "$1" -- env -i PATH="$2" HOME="$3" LANG=C CI=true bash scripts/test-disposable-postgres.sh --tls-node
+          ' _ "$(id -un)" "$PATH" "$HOME"

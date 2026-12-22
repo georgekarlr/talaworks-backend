@@ -15,7 +15,7 @@ write_mock() {
 }
 reset_mocks() {
   local cmd
-  for cmd in initdb pg_ctl psql; do
+  for cmd in initdb pg_ctl psql pg_dump pg_restore; do
     write_mock "$cmd" "[ \"\$1\" = --version ] || exit 90; printf '%s\\n' '$cmd (PostgreSQL) 16.4 (Debian fixture)'"
   done
   write_mock id "[ \"\$1\" = -u ] || exit 90; echo 1000"
@@ -33,6 +33,15 @@ expect() {
   ((count+=1))
   printf 'PASS %s\n' "$label"
 }
+reset_mocks
+expect 'pilot archive tools' --pilot 0
+rm "$bin/pg_dump" "$bin/pg_restore"
+expect 'pilot requires backup' --pilot 2 'Missing local PostgreSQL tool: pg_dump'
+expect 'pilot requires restore' --pilot 2 'Missing local PostgreSQL tool: pg_restore'
+expect 'ordinary SQL skips archive tools' '' 0
+reset_mocks
+write_mock pg_restore "echo 'pg_restore (PostgreSQL) 15.13'"
+expect 'pilot rejects mismatched restore' --pilot 2 'Expected PostgreSQL 16 for pg_restore'
 reset_mocks
 expect 'supported TLS + Node' --tls-node 0
 rm "$bin/node" "$bin/openssl"

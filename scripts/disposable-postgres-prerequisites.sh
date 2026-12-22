@@ -3,7 +3,9 @@
 # dependency or opens a connection. Report all detectable blockers together.
 check_disposable_postgres_prerequisites() {
   local mode="${1:-}" cmd version uid failed=0
-  for cmd in initdb pg_ctl psql; do
+  local -a commands=(initdb pg_ctl psql)
+  if [[ "$mode" == --pilot ]]; then commands+=(pg_dump pg_restore); fi
+  for cmd in "${commands[@]}"; do
     if ! command -v "$cmd" >/dev/null; then
       printf 'Missing local PostgreSQL tool: %s\n' "$cmd" >&2
       failed=1

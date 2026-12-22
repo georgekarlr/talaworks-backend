@@ -255,6 +255,8 @@ if [[ "${1:-}" == "--pilot" ]]; then
     source scripts/disposable-concurrency.sh
     source scripts/disposable-pilot-staff-concurrency.sh
     run_pilot_staff_concurrency
+    source scripts/disposable-pilot-restore.sh
+    run_pilot_restore
   )
   pg psql -X -v ON_ERROR_STOP=1 -h "$work/socket" -p 55432 -U fixture -d postgres -c "DROP DATABASE pilot_staff_races"
   # Exercise exact selected later hosted function definitions on explicit
