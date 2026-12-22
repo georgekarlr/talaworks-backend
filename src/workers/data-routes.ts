@@ -3,7 +3,7 @@ import {groupReview} from './group-routes.ts';
 const uuid='[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}';
 const org='/api/v1/organizations/'+uuid,group=org+'/group-directory/'+uuid;
 const intake='/api/v1/data-intake/'+uuid+'/'+uuid,mine='/api/v1/data-submissions',received=org+'/data-received',staff=received+'/'+uuid+'/'+uuid;
-type Feature='data'|'processing';
+type Feature='data'|'processing'|'receivedPages';
 type Route={feature:Feature;methods:readonly string[]};
 const definitions:readonly [string,Feature,readonly string[]][]=[
  [group+'/publish-rules','data',['POST']],
@@ -14,6 +14,7 @@ const definitions:readonly [string,Feature,readonly string[]][]=[
  [mine+'/'+uuid+'/commands','data',['POST']],
  [group+'/intake-control','processing',['GET','POST']],
  [received,'processing',['GET']],
+ [received+'-pages(?:/'+uuid+')?','receivedPages',['GET']],
  [staff,'processing',['GET']],
  [staff+'/commands','processing',['POST']],
  [mine+'/'+uuid+'/history','processing',['GET']],
@@ -24,5 +25,6 @@ export function dataRoute(path:string):Route|undefined{
 }
 export function dataReview(env:Record<string,unknown>){
  const data=groupReview(env).intake&&env.TALAWORKS_WORKER_DATA_INTAKE_REVIEWED==='true';
- return {data,processing:data&&env.TALAWORKS_WORKER_DATA_PROCESSING_REVIEWED==='true'};
+ const processing=data&&env.TALAWORKS_WORKER_DATA_PROCESSING_REVIEWED==='true';
+ return {data,processing,receivedPages:processing&&env.TALAWORKS_WORKER_API_REVIEWED==='true'&&env.TALAWORKS_WORKER_RECEIVED_PAGES_REVIEWED==='true'};
 }

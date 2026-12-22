@@ -1,0 +1,78 @@
+import test,{type TestContext} from 'node:test';
+import assert from 'node:assert/strict';
+import {once} from 'node:events';
+import {createApp} from '../src/http/app.ts';
+import {assertStorageFreeCapabilities} from '../src/workers/worker-capability-contract.ts';
+import {dispatchDirectApi,API_ORIGIN} from '../src/workers/direct-api-policy.ts';
+
+const org='20000000-0000-4000-8000-000000000001',after='30000000-0000-4000-8000-000000000002';
+const path='/organizations/'+org+'/data-received-pages';
+const authorization='Bearer test-only-session-token';
+async function fixture(t:TestContext,receivedPagesEnabled?:boolean,dataProcessingEnabled=true){
+ const calls:unknown[]=[];
+ const server=createApp({url:'https://fixture.invalid',publishableKey:'sb_publishable_test',
+   groupDirectoryEnabled:true,groupIntakeSettingsEnabled:true,dataIntakeEnabled:true,
+   dataProcessingEnabled,receivedPagesEnabled},async(input,init)=>{
+    const url=String(input);
+    assert.equal(new Headers(init?.headers).get('authorization'),authorization);
+    if(url.endsWith('/auth/v1/user'))return Response.json({id:org,email:'staff@example.invalid',email_confirmed_at:'2026-01-01'});
+    assert.equal(init?.method,'POST');
+    calls.push([new URL(url).pathname,JSON.parse(String(init.body))]);
+    return Response.json({items:[],nextAfter:null});
+ });
+ server.listen(0,'127.0.0.1');
+ t.after(()=>{server.close()});
+ await once(server,'listening');
+ const address=server.address();
+ assert.ok(address&&typeof address==='object');
+ const base='http://127.0.0.1:'+address.port+'/api/v1';
+ const request=(route:string,method='GET',auth=true)=>fetch(base+route,{method,headers:auth?{authorization}:{}});
+ return {calls,request};
+}
+
+test('staff pages use the session and only send a validated organization and optional boundary',async t=>{
+ const {request,calls}=await fixture(t,true);
+ const caps=await (await request('/capabilities')).json();
+ assert.equal(caps.capabilities.receivedPages,true);
+ assertStorageFreeCapabilities(caps);
+ assert.throws(()=>assertStorageFreeCapabilities({...caps,capabilities:{...caps.capabilities,dataProcessing:false}}));
+ for(const suffix of ['', '/'+after]){
+  const result=await request(path+suffix);
+  assert.equal(result.status,200);
+  assert.equal(result.headers.get('cache-control'),'no-store');
+  assert.deepEqual(await result.json(),{items:[],nextAfter:null});
+ }
+ assert.equal((await request(path,'GET',false)).status,401);
+ assert.equal((await request(path+'?limit=1')).status,400);
+ assert.equal((await request(path+'/invalid')).status,400);
+ assert.equal((await request(path,'POST')).status,405);
+ assert.deepEqual(calls,[null,after].map(p_after=>['/rest/v1/rpc/tw_d1_received_page',{p_org:org,p_after}]));
+});
+
+test('disabled pages or processing never advertise paging or call the new RPC',async t=>{
+ for(const [enabled,processing] of [[undefined,true],[true,false]] as const){
+  const {request,calls}=await fixture(t,enabled,processing);
+  assert.equal((await (await request('/capabilities')).json()).capabilities.receivedPages,undefined);
+  assert.equal((await request(path)).status,503);
+  assert.deepEqual(calls,[]);
+  if(processing){
+   assert.equal((await request('/organizations/'+org+'/data-received')).status,200);
+   assert.deepEqual(calls,[['/rest/v1/rpc/tw_d1_received',{p_org:org}]]);
+  }
+ }
+});
+
+test('Worker requires the full review chain for both page routes',async()=>{
+ const origin='https://talaworks.ceintelly.com';
+ const flags=['API','PUBLIC_API','ORGANIZATION','GROUP_DIRECTORY','GROUP_INTAKE','DATA_INTAKE','DATA_PROCESSING','RECEIVED_PAGES'];
+ const env=Object.fromEntries(flags.map(f=>['TALAWORKS_WORKER_'+f+'_REVIEWED','true']));
+ const check=(route:string,config:Record<string,string>,method='GET')=>dispatchDirectApi(
+  new Request(API_ORIGIN+'/api/v1'+route,{method:'OPTIONS',headers:{origin,'access-control-request-method':method,
+   'access-control-request-headers':'authorization, content-type, x-talaworks-contract'}}),
+  config,origin,async()=>assert.fail('Preflight must not dispatch'));
+ for(const route of [path,path+'/'+after]){
+  assert.equal((await check(route,env)).status,204);
+  assert.notEqual((await check(route,env,'POST')).status,204);
+  for(const key of Object.keys(env))assert.notEqual((await check(route,{...env,[key]:'false'})).status,204,key);
+ }
+});
