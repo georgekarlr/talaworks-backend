@@ -267,6 +267,10 @@ The [read-only catalog comparison](sql/d2-output-account-preflight.sql) returned
 
 This comparison covers selected routines. The rehearsal uses synthetic tables and direct parameterized SQL in place of hosted PostgREST. Browser sign-in, provider session handling, full hosted restore, production timing and live file operations still require separate verification. No hosted grants or data changed.
 
+## Recovery cutoff
+
+The [recovery comparison](d2-output-recovery-checkpoint.md) checks the pre-upgrade database against a later observation of an isolated restore. An earlier local archive brought back revoked access and lost a receipt. The cutoff archive preserved the receipt and both revocations. Scheduled backups were unavailable on the hosted project plan. A hosted recovery point remains unverified.
+
 ## Remaining verification
 
 The test loads the two storage identifier constraints from the [compatibility correction](sql/review-storage-identifier-compatibility-phase-49d8.sql). The historical ledger expressions failed on PostgreSQL 17.12. Verify the target schema before any rollout. The disposable test grants inspection, cancellation, request, approval and renewal access only in its temporary cluster. The standard two-session run seeds single uploads and malformed history. The separate quota run uses synthetic entitlement and destination records and the accounting triggers for the replacement workflow. It does not load the entire hosted schema or make payments. The multipart cases use the cleanup-enabled ledger guard in the fixture. The hosted retained-capacity mode remains untested.

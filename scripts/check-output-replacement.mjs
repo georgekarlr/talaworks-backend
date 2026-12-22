@@ -5,7 +5,8 @@ import {readFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
 
 const quota=process.argv.includes('--quota');
-const accounts=process.argv.includes('--accounts');
+const checkpoint=process.argv.includes('--checkpoint');
+const accounts=checkpoint||process.argv.includes('--accounts');
 const maintenance=accounts||process.argv.includes('--maintenance');
 const hosted=maintenance||process.argv.includes('--hosted-recovery');
 const upgrade=hosted||process.argv.includes('--upgrade');
@@ -255,7 +256,10 @@ async function checkSwap(){
 try{
  await install();
  const ctx={db,fixture,query,one,act,sql,section,read,functions,overlap:pg?.overlap};
- if(accounts){
+ if(checkpoint){
+  const {checkCheckpoint}=await import('./check-output-checkpoint.mjs');
+  await checkCheckpoint(ctx);
+ }else if(accounts){
   const {checkAccounts}=await import('./check-output-accounts.mjs');
   await checkAccounts(ctx);
  }else if(maintenance){

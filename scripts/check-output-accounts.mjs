@@ -8,6 +8,8 @@ import {withPilotApp} from './pilot-http-fixture.mjs';
 
 const expected={routines:41,signature:'87b5f47bcce1c0edce95ba332de78f0f'};
 
+export {installAccounts,users,workspace,submit};
+
 async function installAccounts(ctx){
  await installWorkflow(ctx);
  const {db,section,functions,read,sql}=ctx;
