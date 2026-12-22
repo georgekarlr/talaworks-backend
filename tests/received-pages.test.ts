@@ -8,11 +8,17 @@ import {dispatchDirectApi,API_ORIGIN} from '../src/workers/direct-api-policy.ts'
 const org='20000000-0000-4000-8000-000000000001',after='30000000-0000-4000-8000-000000000002';
 const path='/organizations/'+org+'/data-received-pages';
 const authorization='Bearer test-only-session-token';
-async function fixture(t:TestContext,receivedPagesEnabled?:boolean,dataProcessingEnabled=true,applicantPagesEnabled=false,dataIntakeEnabled=true){
+type Features={
+ receivedPagesEnabled?:boolean;
+ dataProcessingEnabled?:boolean;
+ applicantPagesEnabled?:boolean;
+ dataIntakeEnabled?:boolean;
+ repeatStatusEnabled?:boolean;
+};
+async function fixture(t:TestContext,features:Features){
  const calls:unknown[]=[];
  const server=createApp({url:'https://fixture.invalid',publishableKey:'sb_publishable_test',
-   groupDirectoryEnabled:true,groupIntakeSettingsEnabled:true,dataIntakeEnabled,applicantPagesEnabled,
-   dataProcessingEnabled,receivedPagesEnabled},async(input,init)=>{
+   groupDirectoryEnabled:true,groupIntakeSettingsEnabled:true,dataIntakeEnabled:true,dataProcessingEnabled:true,...features},async(input,init)=>{
     const url=String(input);
     assert.equal(new Headers(init?.headers).get('authorization'),authorization);
     if(url.endsWith('/auth/v1/user'))return Response.json({id:org,email:'staff@example.invalid',email_confirmed_at:'2026-01-01'});
@@ -31,7 +37,7 @@ async function fixture(t:TestContext,receivedPagesEnabled?:boolean,dataProcessin
 }
 
 test('staff pages use the session and only send a validated organization and optional boundary',async t=>{
- const {request,calls}=await fixture(t,true);
+ const {request,calls}=await fixture(t,{receivedPagesEnabled:true});
  const caps=await (await request('/capabilities')).json();
  assert.equal(caps.capabilities.receivedPages,true);
  assertStorageFreeCapabilities(caps);
@@ -51,7 +57,7 @@ test('staff pages use the session and only send a validated organization and opt
 
 test('disabled pages or processing never advertise paging or call the new RPC',async t=>{
  for(const [enabled,processing] of [[undefined,true],[true,false]] as const){
-  const {request,calls}=await fixture(t,enabled,processing);
+  const {request,calls}=await fixture(t,{receivedPagesEnabled:enabled,dataProcessingEnabled:processing});
   assert.equal((await (await request('/capabilities')).json()).capabilities.receivedPages,undefined);
   assert.equal((await request(path)).status,503);
   assert.deepEqual(calls,[]);
@@ -79,7 +85,7 @@ test('Worker requires the full review chain for both page routes',async()=>{
 
 const mine='/data-submission-pages',activity='/data-intake/'+org+'/'+after+'/my-activity';
 test('applicant reads use the signed-in account and do not depend on staff processing',async t=>{
- const {request,calls}=await fixture(t,false,false,true);
+ const {request,calls}=await fixture(t,{dataProcessingEnabled:false,applicantPagesEnabled:true});
  const caps=await (await request('/capabilities')).json();
  assertStorageFreeCapabilities(caps);
  assert.equal(caps.capabilities.applicantPages,true);
@@ -103,10 +109,40 @@ test('applicant reads use the signed-in account and do not depend on staff proce
 });
 test('applicant paging defaults off and requires intake even with explicit review',async t=>{
  for(const [enabled,intake] of [[false,true],[true,false]]){
-  const {request,calls}=await fixture(t,true,true,enabled,intake);
+  const {request,calls}=await fixture(t,{receivedPagesEnabled:true,applicantPagesEnabled:enabled,dataIntakeEnabled:intake});
   assert.equal((await (await request('/capabilities')).json()).capabilities.applicantPages,undefined);
   for(const route of [mine,activity])assert.equal((await request(route)).status,503);
   assert.deepEqual(calls,[]);
   if(intake)assert.equal((await request('/data-submissions')).status,200);
  }
+});
+
+const repeat='/data-intake/'+org+'/'+after+'/my-repeat-status';
+test('repeat status needs applicant activity, processing and separate review',async t=>{
+ for(const disabled of ['applicantPagesEnabled','dataProcessingEnabled','dataIntakeEnabled','repeatStatusEnabled']){
+  const {request,calls}=await fixture(t,{applicantPagesEnabled:true,repeatStatusEnabled:true,[disabled]:false});
+  assert.equal((await (await request('/capabilities')).json()).capabilities.repeatStatus,undefined);
+  assert.equal((await request(repeat)).status,503);
+  assert.deepEqual(calls,[]);
+ }
+});
+
+test('repeat status forwards just the signed-in request and group scope',async t=>{
+ const {request,calls}=await fixture(t,{applicantPagesEnabled:true,repeatStatusEnabled:true});
+ const caps=await (await request('/capabilities')).json();
+ assert.equal(caps.capabilities.repeatStatus,true);
+ assertStorageFreeCapabilities(caps);
+ for(const key of ['applicantPages','dataProcessing']){
+  const flags={...caps.capabilities};
+  delete flags[key];
+  assert.throws(()=>assertStorageFreeCapabilities({...caps,capabilities:flags}));
+ }
+ assert.equal((await request(repeat,'GET',false)).status,401);
+ assert.equal((await request(repeat+'?applicant='+org)).status,400);
+ assert.equal((await request(repeat,'POST')).status,405);
+ assert.equal((await request(repeat.replace(after,'invalid'))).status,400);
+ const r=await request(repeat);
+ assert.equal(r.status,200);
+ assert.equal(r.headers.get('cache-control'),'no-store');
+ assert.deepEqual(calls,[['/rest/v1/rpc/tw_d1_my_repeat_status',{p_org:org,p_group:after}]]);
 });
