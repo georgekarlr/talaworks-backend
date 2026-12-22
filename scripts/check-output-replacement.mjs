@@ -104,7 +104,7 @@ async function fixture(){
   return query("select tw_identity.finish_bound_output_cleanup($1,$2,$3,'version1',$4,'fixture','managed')",
     [original,r.cleanup_key,initial.objectId,destination]);
  };
- return {submission,draft,original,initial,previous,slot,other,applicant,author,approver,
+ return {org,group,destination,submission,draft,original,initial,previous,slot,other,applicant,author,approver,
   list,page,charge,ordinary,claim,store,commit,replace,approve,cleanup};
 }
 
@@ -245,5 +245,9 @@ try{
  await checkStale();
  await checkRetention();
  await checkSwap();
- if(pg)await pg.race(db,fixture);
+ if(pg){
+  await pg.race(db,fixture);
+  const {checkOutputCleanup}=await import('./check-output-cleanup.mjs');
+  await checkOutputCleanup({db,fixture,query,one,act,sql,section,read,overlap:pg.overlap});
+ }
 }finally{await db.close();}

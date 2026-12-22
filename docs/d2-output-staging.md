@@ -11,4 +11,4 @@ Applied exact hardened SQL [37f2e40](https://github.com/georgekarlr/talaworks-ba
 
 ### Private replacement rehearsal · 22 December 2026
 
-The [staff output replacement checks](d2-output-replacement.md) cover rollback, duplicate requests, simultaneous writers and delayed cleanup in disposable databases. Current ledger-backed and multipart originals remain ineligible. The user workflow is unchanged.
+The [staff output replacement checks](d2-output-replacement.md) cover rollback, duplicate requests, simultaneous writers and delayed cleanup in disposable databases. The [private cleanup rehearsal](d2-output-replacement.md#private-staff-cleanup) also verifies single uploads tracked by the storage ledger. Multipart originals remain ineligible. The user workflow is unchanged.

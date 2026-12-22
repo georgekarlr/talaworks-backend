@@ -52,7 +52,7 @@ export async function localPostgres(){
  }catch(e){await close();throw e;}
 }
 
-async function overlap(db,actor,first,second,rollback=false){
+export async function overlap(db,actor,first,second,rollback=false){
  await db.peer.query("select set_config('fixture.actor',$1,false)",[actor]);
  await db.exec('begin');
  let contender,winner;

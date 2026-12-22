@@ -17,7 +17,7 @@ Verification still belongs to the existing publication command. The database mar
 | Verified swap, cleanup pending | Replacement | 100 | Blocked |
 | Confirmed cleanup | Replacement | 60 | Available to approver |
 
-The test uses synthetic roles, bindings, provider evidence and cleanup confirmation. It loads the repository's draft, verification, readiness, release, applicant listing and charge-retention functions. It exercises a single transfer and checks the applicant sees only the replacement after approval. It does not certify a deployed service login, live object deletion, multipart publication or the full hosted quota stack.
+Both test modes use synthetic roles, bindings, provider evidence and cleanup confirmation. It loads the repository's draft, verification, readiness, release, applicant listing and charge-retention functions. It exercises a single transfer and checks the applicant sees only the replacement after approval. It does not certify a deployed service login, live object deletion, multipart publication or the full hosted quota stack.
 
 ## Run from the backend checkout
 
@@ -27,7 +27,7 @@ For the in-memory tests, use Node 24 and PGlite 0.6.4. The package can be instal
 node scripts/check-output-replacement.mjs
 ```
 
-For two sessions, install the backend dependencies and put PostgreSQL 17 tools including `initdb` and `pg_ctl` on PATH. Run as a non-root user. This mode needs no PGlite package. It starts a new temporary cluster on loopback and removes it on exit.
+For two sessions, install the backend dependencies and put PostgreSQL 17 tools including `initdb` and `pg_ctl` on PATH. Run as a non-root user with the PostgreSQL pgcrypto extension available. This mode needs no PGlite package. It starts a new temporary cluster on loopback and removes it on exit.
 
 ```bash
 node scripts/check-output-replacement.mjs --concurrency
@@ -35,8 +35,22 @@ node scripts/check-output-replacement.mjs --concurrency
 
 Five groups passed in PGlite and PostgreSQL 17.12. They cover private access, reservation and quota checks, stale or expired work, unsupported cleanup and verified publication through release. PostgreSQL also passed four overlapping transaction checks. The second session waited on an observed database lock for each race. Competing keys produced one reservation, identical retries shared a receipt, a rollback allowed the waiting writer to proceed and duplicate completion advanced the draft once.
 
-## Remaining storage dependency
+## Private staff cleanup
 
-The [existing charge guard](sql/hosted-atomic-removal-finalization-13d20f.sql) permits finalization of attempted applicant removals. Staff outputs tracked by the current storage ledger still retain their charges. The candidate rejects those originals before reserving space. Multipart originals also remain unavailable pending separate worker verification. Only eligible single-upload originals outside these ledgers exercised the full replacement path.
+The two-session command also installs the [staff cleanup candidate](sql/d2-output-cleanup-candidate.sql) in the same disposable cluster after testing the original restriction. Seven additional groups passed on PostgreSQL 17.12, bringing the run to 16 groups. PGlite runs the five original groups only.
 
-Keep the feature private until staff cleanup has an authorized finalizer with verified absence, replay protection and quota checks. Then repeat the tests with independent accounts and the actual storage integration before enabling any user action.
+The [existing charge guard](sql/hosted-atomic-removal-finalization-13d20f.sql) protects attempted staff files from premature release. The new candidate reuses the existing removal job table. Each job belongs to exactly one applicant or staff reservation. The staff path accepts single uploads with an acknowledged write, matching publication receipt and unchanged destination. Multipart originals remain blocked.
+
+1. A committed replacement retires the original. Both objects remain charged. The staff author must confirm the retired reservation at the current draft revision.
+2. A different active organization owner must approve the request. The applicant cannot approve it. Before dispatch the database checks the five-minute approval window, current membership, staff role, cleanup switches, object identity and destination binding.
+3. The private operator records a one-use dispatch before calling the exact-version adapter. A writer assurance reference requires independent evidence that no other writer can recreate the object.
+4. The adapter checks the generation and size, requests deletion and verifies absence. The database matches the observation to that dispatch. It records the receipt, freezes the attempt, releases the exact reservation charge, advances the draft and records the audit event in one transaction.
+5. If only the database reply was lost, the original observation can be submitted again without another storage request. Unknown provider outcomes retain the charge and block approval. They require independent reconciliation.
+
+The [cleanup checks](../scripts/check-output-cleanup.mjs) inject responses into the existing storage adapter. They cover the applicant path, revoked permissions, destination changes, missing write confirmation, wrong generation, lost replies, a version still present after deletion, invalid evidence, rollback and overlapping dispatch and settlement. A successful swap released only the 40 original bytes, preserving 50 replacement bytes and 10 unrelated bytes. Only the replacement reached the applicant.
+
+## Remaining verification
+
+The test loads the two storage identifier constraints from the [compatibility correction](sql/review-storage-identifier-compatibility-phase-49d8.sql). The historical ledger expressions failed on PostgreSQL 17.12. Verify the target schema before any rollout. The disposable test grants request and approval access only in its temporary cluster. It seeds publication rows, simulates identity and storage, and excludes the full hosted database quota triggers.
+
+Keep the feature private pending a complete migration and quota rehearsal, independent account and provider testing, multipart coverage and recovery of expired or uncertain jobs. No application route, production permission or user control changed.
