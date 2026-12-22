@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {destinationFingerprint} from '../src/storage/destination-manifest.ts';
 import {createExactVersionRemoval} from '../src/storage/exact-version-removal.ts';
+import {checkOutputRecovery} from './check-output-recovery.mjs';
 import {createRemovalFinalization} from '../src/storage/removal-finalization.ts';
 
 async function install({db,section,read,sql,one}){
@@ -28,10 +29,15 @@ async function install({db,section,read,sql,one}){
  await assert.rejects(db.exec(candidate),/Inactive output cleanup/);
  await db.exec('rollback;update tw_identity.data_intake_gate set staff_output_cleanup_worker_enabled=false,staff_output_transfers_enabled=false');
  await db.exec(candidate);
+ const recovery=sql('d2-output-recovery-candidate');
+ await db.exec('update tw_identity.data_intake_gate set staff_output_cleanup_worker_enabled=true');
+ await assert.rejects(db.exec(recovery),/Inactive output recovery/);
+ await db.exec('rollback;update tw_identity.data_intake_gate set staff_output_cleanup_worker_enabled=false');
+ await db.exec(recovery);
  assert.equal(await one(`select count(*)::int v from pg_proc p join pg_namespace n on n.oid=p.pronamespace
   where n.nspname='tw_identity' and p.proname like '%_v4'
    and not exists(select from pg_roles r where r.rolname in ('anon','authenticated','service_role','authenticator','tw_attachment_service','tw_attachment_cleanup')
-   and has_function_privilege(r.oid,p.oid,'execute'))`),10);
+   and has_function_privilege(r.oid,p.oid,'execute'))`),14);
  // Only the disposable fixture exposes these two functions for role checks.
  await db.exec(`grant execute on function tw_identity.request_output_cleanup_v4(uuid,uuid,integer,boolean),
   tw_identity.approve_output_cleanup_v4(uuid,boolean) to authenticated;
@@ -68,7 +74,7 @@ function simulatedProvider(f,scenario='exact'){
    default:throw Error('Unexpected fixture call');
   }
  };
- return {calls,remove:createExactVersionRemoval(f.config,mode,http)};
+ return {calls,http,remove:createExactVersionRemoval(f.config,mode,http)};
 }
 
 async function setup(ctx,{unconfirmed=false}={}){
@@ -266,6 +272,7 @@ export async function checkOutputCleanup(ctx){
  await checkUncertainty(ctx);
  await checkFinalization(ctx);
  await checkRaces(ctx);
+ await checkOutputRecovery(ctx,approved,simulatedProvider);
 }
 
 // Model an already authorized applicant spend to verify the existing v3

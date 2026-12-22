@@ -37,7 +37,7 @@ Five groups passed in PGlite and PostgreSQL 17.12. They cover private access, re
 
 ## Private staff cleanup
 
-The two-session command also installs the [staff cleanup candidate](sql/d2-output-cleanup-candidate.sql) in the same disposable cluster after testing the original restriction. Seven additional groups passed on PostgreSQL 17.12, bringing the run to 16 groups. PGlite runs the five original groups only.
+The two-session command also installs the [staff cleanup candidate](sql/d2-output-cleanup-candidate.sql) in the same disposable cluster after testing the original restriction. Seven cleanup groups passed on PostgreSQL 17.12. The [recovery rehearsal](#recover-an-interrupted-cleanup) adds four more for a total of 20. PGlite runs the five original groups only.
 
 The [existing charge guard](sql/hosted-atomic-removal-finalization-13d20f.sql) protects attempted staff files from premature release. The new candidate reuses the existing removal job table. Each job belongs to exactly one applicant or staff reservation. The staff path accepts single uploads with an acknowledged write, matching publication receipt and unchanged destination. Multipart originals remain blocked.
 
@@ -49,8 +49,32 @@ The [existing charge guard](sql/hosted-atomic-removal-finalization-13d20f.sql) p
 
 The [cleanup checks](../scripts/check-output-cleanup.mjs) inject responses into the existing storage adapter. They cover the applicant path, revoked permissions, destination changes, missing write confirmation, wrong generation, lost replies, a version still present after deletion, invalid evidence, rollback and overlapping dispatch and settlement. A successful swap released only the 40 original bytes, preserving 50 replacement bytes and 10 unrelated bytes. Only the replacement reached the applicant.
 
+## Recover an interrupted cleanup
+
+The [private recovery candidate](sql/d2-output-recovery-candidate.sql) separates the storage provider’s exact deletion reply from the later check for absence. The [staff coordinator](../src/storage/output-cleanup-recovery.ts) saves the reply against the original job and dispatch. The provider must first confirm the exact version and object. This checkpoint alone releases no storage. Earlier jobs have no checkpoint.
+
+Use the two-session test command above. The [recovery checks](../scripts/check-output-recovery.mjs) use a simulated provider, synthetic identities and a new inspection client to model a restart. For the focused Node checks, run the following command from the backend checkout.
+
+```bash
+node --test tests/output-cleanup-recovery.test.ts tests/b2-cleanup.test.ts
+```
+
+After an interruption, resolve the original dispatch from the job and writer assurance reference. Confirm that exclusive control of writes is still in effect. The reference alone cannot establish that. Use only the recovery operation. Never issue a second delete for the job.
+
+| Durable evidence | Inventory result | Recovery outcome |
+| --- | --- | --- |
+| Receipt already finalized | No storage call | Return the prior result without changing the charge or revision |
+| Exact deletion reply saved | No version or unfinished upload in complete listings | Release the original charge once and advance the draft once |
+| No saved deletion reply | Empty listings | Report unconfirmed absence and retain the charge |
+| Either pending state | Original version still present | Report its presence and retain the charge |
+| Either pending state | Unexpected version, incomplete listing, unfinished upload or failed request | Retain the charge and require review |
+
+Recovery uses a separate inventory key with listing permissions. A key with deletion permission fails the inventory check. The inspection has a 60-second window and is bound to the saved acknowledgment, so an earlier read cannot settle a later acknowledgment. The database rechecks the target, cleanup switches and deadline under lock. Once settled, repeat checks return the stored result even after approval. The existing applicant operation retains its original behavior.
+
+The 20 PostgreSQL groups include overlapping settlement, a lost database reply and an interruption after the provider reply. Five baseline groups also passed in PGlite. Eight focused Node tests passed. These checks make no live calls.
+
 ## Remaining verification
 
 The test loads the two storage identifier constraints from the [compatibility correction](sql/review-storage-identifier-compatibility-phase-49d8.sql). The historical ledger expressions failed on PostgreSQL 17.12. Verify the target schema before any rollout. The disposable test grants request and approval access only in its temporary cluster. It seeds publication rows, simulates identity and storage, and excludes the full hosted database quota triggers.
 
-Keep the feature private pending a complete migration and quota rehearsal, independent account and provider testing, multipart coverage and recovery of expired or uncertain jobs. No application route, production permission or user control changed.
+Keep the feature private pending a complete migration and quota rehearsal, independent account and provider testing, multipart coverage, expired approvals and independent resolution of jobs without a confirmed deletion reply. No application route, production permission or user control changed.
