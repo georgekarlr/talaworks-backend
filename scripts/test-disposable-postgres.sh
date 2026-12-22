@@ -145,11 +145,11 @@ sql_sequence=(
   docs/sql/d3-workflow-conditional-admission-candidate.sql
   tests/sql/workflow-transfer-files-regression.sql
 )
-if [[ $# -gt 1 || ($# -eq 1 && "$1" != "--check-only" && "$1" != "--pilot" && "$1" != "--tls" && "$1" != "--tls-node") ]]; then
-  echo "Usage: bash scripts/test-disposable-postgres.sh [--check-only|--pilot|--tls|--tls-node]" >&2
+if [[ $# -gt 1 || ($# -eq 1 && "$1" != "--check-only" && "$1" != "--pilot" && "$1" != "--pilot-http" && "$1" != "--tls" && "$1" != "--tls-node") ]]; then
+  echo "Usage: bash scripts/test-disposable-postgres.sh [--check-only|--pilot|--pilot-http|--tls|--tls-node]" >&2
   exit 2
 fi
-if [[ "${1:-}" == "--pilot" ]]; then
+if [[ "${1:-}" == --pilot || "${1:-}" == --pilot-http ]]; then
   pilot_sequence=()
   for file in "${sql_sequence[@]}"; do
     pilot_sequence+=("$file")
@@ -245,7 +245,7 @@ for file in "${sql_sequence[@]}"; do
     pg psql -X -v ON_ERROR_STOP=1 -h "$work/socket" -p 55432 -U fixture -d postgres -c "DROP DATABASE workflow_attachment_races"
   fi
 done
-if [[ "${1:-}" == "--pilot" ]]; then
+if [[ "${1:-}" == --pilot || "${1:-}" == --pilot-http ]]; then
   echo "PASS disposable core pilot SQL authorization sequence (${#sql_sequence[@]} inputs); hosted verification remains separate."
   # Keep committed rows for overlapping staff sessions out of the quota fixtures.
   pg psql -X -v ON_ERROR_STOP=1 -h "$work/socket" -p 55432 -U fixture -d postgres -c "CREATE DATABASE pilot_staff_races TEMPLATE postgres"
@@ -255,6 +255,12 @@ if [[ "${1:-}" == "--pilot" ]]; then
     source scripts/disposable-concurrency.sh
     source scripts/disposable-pilot-staff-concurrency.sh
     run_pilot_staff_concurrency
+    if [[ "$1" == --pilot-http ]]; then
+      # The HTTP exercise changes permissions and revokes a session in its own clone.
+      admin -c 'CREATE DATABASE pilot_http TEMPLATE pilot_staff_races'
+      pg node --experimental-strip-types scripts/disposable-pilot-http.mjs "$work"
+      admin -c 'DROP DATABASE pilot_http'
+    fi
     source scripts/disposable-pilot-restore.sh
     run_pilot_restore
   )

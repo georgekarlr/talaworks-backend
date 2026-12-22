@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - review/phase-49-integrated-verification
+      - review/pilot-persistence-readiness
 permissions:
   contents: read
 jobs:

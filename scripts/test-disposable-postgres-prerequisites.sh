@@ -35,9 +35,17 @@ expect() {
 }
 reset_mocks
 expect 'pilot archive tools' --pilot 0
+expect 'pilot HTTP uses locked client' --pilot-http 0
+rm "$bin/openssl"
+expect 'pilot HTTP needs no TLS tools' --pilot-http 0
+rm "$bin/node"
+expect 'pilot HTTP requires Node' --pilot-http 2 'Missing Node.js'
+expect 'plain pilot skips Node' --pilot 0
+reset_mocks
 rm "$bin/pg_dump" "$bin/pg_restore"
 expect 'pilot requires backup' --pilot 2 'Missing local PostgreSQL tool: pg_dump'
 expect 'pilot requires restore' --pilot 2 'Missing local PostgreSQL tool: pg_restore'
+expect 'pilot HTTP requires restore' --pilot-http 2 'Missing local PostgreSQL tool: pg_restore'
 expect 'ordinary SQL skips archive tools' '' 0
 reset_mocks
 write_mock pg_restore "echo 'pg_restore (PostgreSQL) 15.13'"

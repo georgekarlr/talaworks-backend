@@ -7,6 +7,7 @@ on:
       - stage-1
       - review/phase-49-integrated-verification
       - review/pilot-database-restore
+      - review/pilot-persistence-readiness
   workflow_dispatch:
     inputs:
       d3_persistence:
@@ -63,7 +64,7 @@ jobs:
 
   d3-persistence:
     name: D3 disposable PostgreSQL 16 rehearsals
-    if: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/stage-1') || inputs.d3_persistence }}
+    if: ${{ (github.event_name == 'push' && (github.ref == 'refs/heads/stage-1' || github.ref == 'refs/heads/review/pilot-persistence-readiness')) || inputs.d3_persistence }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -111,7 +112,7 @@ jobs:
         run: bash scripts/test-billing-provider-admission.sh
 
   core-pilot-authorization:
-    name: Disposable pilot authorization and restore
+    name: Disposable pilot HTTP authorization and restore
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -119,12 +120,21 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22.18.0'
+          package-manager-cache: false
+      - name: Install locked HTTP and database dependencies
+        run: npm ci --ignore-scripts --omit=dev --no-audit --no-fund
       - name: Check PostgreSQL tool selection
         run: bash scripts/test-disposable-postgres-prerequisites.sh
       - name: Exercise account boundaries, contention and restore in private PostgreSQL 16
         run: |
           export PATH="/usr/lib/postgresql/16/bin:$PATH"
-          bash scripts/test-disposable-postgres.sh --pilot
+          sudo --non-interactive unshare --net -- bash -euc '
+            ip link set lo up
+            exec runuser -u "$1" -- env -i PATH="$2" HOME="$3" LANG=C CI=true bash scripts/test-disposable-postgres.sh --pilot-http
+          ' _ "$(id -un)" "$PATH" "$HOME"
 
   restricted-tls:
     name: Native PostgreSQL 16 and restricted Node connections
