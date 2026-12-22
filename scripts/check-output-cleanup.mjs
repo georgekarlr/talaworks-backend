@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {destinationFingerprint} from '../src/storage/destination-manifest.ts';
 import {createExactVersionRemoval} from '../src/storage/exact-version-removal.ts';
+import {checkOutputRenewal} from './check-output-renewal.mjs';
 import {checkOutputRecovery} from './check-output-recovery.mjs';
 import {createRemovalFinalization} from '../src/storage/removal-finalization.ts';
 
@@ -34,13 +35,19 @@ async function install({db,section,read,sql,one}){
  await assert.rejects(db.exec(recovery),/Inactive output recovery/);
  await db.exec('rollback;update tw_identity.data_intake_gate set staff_output_cleanup_worker_enabled=false');
  await db.exec(recovery);
+ const renewal=sql('d2-output-renewal-candidate');
+ await db.exec('update tw_identity.data_intake_gate set staff_output_cleanup_worker_enabled=true');
+ await assert.rejects(db.exec(renewal),/Inactive renewal/);
+ await db.exec('rollback;update tw_identity.data_intake_gate set staff_output_cleanup_worker_enabled=false');
+ await db.exec(renewal);
  assert.equal(await one(`select count(*)::int v from pg_proc p join pg_namespace n on n.oid=p.pronamespace
   where n.nspname='tw_identity' and p.proname like '%_v4'
    and not exists(select from pg_roles r where r.rolname in ('anon','authenticated','service_role','authenticator','tw_attachment_service','tw_attachment_cleanup')
-   and has_function_privilege(r.oid,p.oid,'execute'))`),14);
- // Only the disposable fixture exposes these two functions for role checks.
+   and has_function_privilege(r.oid,p.oid,'execute'))`),19);
+ // Only the disposable fixture exposes these functions for role checks.
  await db.exec(`grant execute on function tw_identity.request_output_cleanup_v4(uuid,uuid,integer,boolean),
-  tw_identity.approve_output_cleanup_v4(uuid,boolean) to authenticated;
+  tw_identity.approve_output_cleanup_v4(uuid,boolean),tw_identity.review_output_renewal_v4(uuid),
+  tw_identity.renew_output_cleanup_v4(uuid,uuid,integer,uuid,uuid,boolean) to authenticated;
   update tw_identity.data_intake_gate set staff_output_cleanup_worker_enabled=true,staff_output_transfers_enabled=true`);
  console.log('PASS cleanup disabled staging and private ACL');
 }
@@ -122,7 +129,7 @@ async function setup(ctx,{unconfirmed=false}={}){
   await publish(r.reservationId,receipt,true);
   return receipt;
  };
- return {...f,config,request,approveJob,spend,record,state,swap:replace};
+ return {...f,config,asUser,request,approveJob,spend,record,state,swap:replace};
 }
 
 async function checkAuthorization(ctx){
@@ -273,6 +280,7 @@ export async function checkOutputCleanup(ctx){
  await checkFinalization(ctx);
  await checkRaces(ctx);
  await checkOutputRecovery(ctx,approved,simulatedProvider);
+ await checkOutputRenewal(ctx,setup,simulatedProvider);
 }
 
 // Model an already authorized applicant spend to verify the existing v3

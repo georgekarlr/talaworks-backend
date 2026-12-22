@@ -142,31 +142,50 @@ begin
  return k;
 end $$;
 
-create function tw_identity.authorized_output_job_v4(p_job uuid,p_state text)
+create function tw_identity.lock_output_job_v4(p_job uuid,p_state text)
 returns tw_identity.storage_attempts_v2 language plpgsql set search_path='' as $$
 declare j tw_identity.storage_removal_jobs_v3%rowtype;a tw_identity.storage_attempts_v2%rowtype;
- s tw_identity.data_submissions%rowtype;owner_id uuid;
+ s tw_identity.data_submissions%rowtype;
 begin
  select * into strict j from tw_identity.storage_removal_jobs_v3 where job_id=p_job and output_reservation_id is not null;
  a:=tw_identity.lock_output_cleanup_v4(j.output_reservation_id,j.request_revision);
  select * into strict j from tw_identity.storage_removal_jobs_v3 where job_id=p_job for update;
  select * into strict s from tw_identity.data_submissions where id=a.submission_id;
- owner_id:=tw_identity.output_cleanup_owner_v4(s.org_id,s.applicant_id,a.actor_id);
  if j.state is distinct from p_state or j.attempt_id<>a.attempt_id or s.org_id<>j.org_id or j.requester_id<>a.actor_id
  or not exists(select from tw_identity.approval_output_reservations where id=j.output_reservation_id and cleanup_key=j.job_id)
  then raise exception 'Output job conflict' using errcode='40001';end if;
- -- Once a deletion is spent, evidence must remain recordable even if
- -- membership changes. Only new authorizations require live roles.
+ return a;
+end $$;
+
+-- All authorizations use the same membership, role and gate checks.
+-- After dispatch, evidence remains recordable even if a role is revoked.
+create function tw_identity.active_output_owner_v4(a tw_identity.storage_attempts_v2)
+returns uuid language plpgsql set search_path='' as $$
+declare s tw_identity.data_submissions%rowtype;owner_id uuid;
+begin
+ select * into strict s from tw_identity.data_submissions where id=a.submission_id;
+ owner_id:=tw_identity.output_cleanup_owner_v4(s.org_id,s.applicant_id,a.actor_id);
+ perform 1 from tw_identity.memberships m where m.org_id=s.org_id and m.principal_id=owner_id
+   and m.status='active' for share;
+ if not found then raise exception 'Independent owner authorization required' using errcode='42501';end if;
+ perform 1 from tw_identity.data_intake_gate where singleton and attachment_cleanup_enabled
+   and staff_output_cleanup_worker_enabled for share;
+ if not found or owner_id is null
+  or coalesce(tw_identity.data_staff_role(s.org_id,s.group_id,a.actor_id),'') not in ('Manager','Approver','Processor','Owner')
+ then raise exception 'Independent owner authorization required' using errcode='42501';end if;
+ return owner_id;
+end $$;
+
+create function tw_identity.authorized_output_job_v4(p_job uuid,p_state text)
+returns tw_identity.storage_attempts_v2 language plpgsql set search_path='' as $$
+declare a tw_identity.storage_attempts_v2%rowtype;owner_id uuid;
+begin
+ a:=tw_identity.lock_output_job_v4(p_job,p_state);
  if p_state in ('requested','approved') then
-  perform 1 from tw_identity.memberships m where m.org_id=s.org_id and m.principal_id=owner_id
-    and m.status='active' for share;
-  if not found then raise exception 'Independent owner authorization required' using errcode='42501';end if;
-  perform 1 from tw_identity.data_intake_gate where singleton and attachment_cleanup_enabled
-    and staff_output_cleanup_worker_enabled for share;
-  if not found or owner_id is null
-   or coalesce(tw_identity.data_staff_role(s.org_id,s.group_id,a.actor_id),'') not in ('Manager','Approver','Processor','Owner')
-   or (p_state='requested' and owner_id is distinct from tw_identity.actor())
-   or (p_state='approved' and (owner_id is distinct from j.approved_by or j.approval_expires_at<=clock_timestamp()))
+  owner_id:=tw_identity.active_output_owner_v4(a);
+  if (p_state='requested' and owner_id is distinct from tw_identity.actor())
+   or (p_state='approved' and not exists(select from tw_identity.storage_removal_jobs_v3
+       where job_id=p_job and approved_by=owner_id and approval_expires_at>clock_timestamp()))
   then raise exception 'Independent owner authorization required' using errcode='42501';end if;
  end if;
  return a;
@@ -317,6 +336,7 @@ end $$;
 
 revoke all on function tw_identity.freeze_output_target_v4(),tw_identity.output_cleanup_source_v4(uuid),
  tw_identity.output_cleanup_owner_v4(uuid,uuid,uuid),tw_identity.lock_output_cleanup_v4(uuid,integer),
+ tw_identity.lock_output_job_v4(uuid,text),tw_identity.active_output_owner_v4(tw_identity.storage_attempts_v2),
  tw_identity.request_output_cleanup_v4(uuid,uuid,integer,boolean),tw_identity.authorized_output_job_v4(uuid,text),
  tw_identity.approve_output_cleanup_v4(uuid,boolean),tw_identity.spend_output_cleanup_v4(uuid,text),
  tw_identity.output_cleanup_observed_v4(uuid,timestamptz),tw_identity.record_output_cleanup_v4(uuid,uuid,text,boolean)

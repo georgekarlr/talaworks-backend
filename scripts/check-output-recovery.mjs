@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {createOutputDeletion} from '../src/storage/exact-version-removal.ts';
 import {createRemovalInspection,observationDigest} from '../src/storage/exact-version-inspection.ts';
-import {createOutputCleanupStart,createOutputCleanupRecovery} from '../src/storage/output-cleanup-recovery.ts';
+import {createRenewedOutputCleanupStart,createOutputCleanupStart,createOutputCleanupRecovery} from '../src/storage/output-cleanup-recovery.ts';
 
 const mode='talaworks_managed',writer='test-writer';
 const signal=()=>new AbortController().signal;
@@ -16,12 +16,16 @@ const database=({one,query})=>{
   [job,dispatch,ref,ack,until,digest],session);
  return {acknowledge,lookup,load,settle};
 };
-function startCleanup(ctx,f,provider){
+function startCleanup(ctx,f,provider,renewal){
  const {acknowledge}=database(ctx);
- return createOutputCleanupStart({
-  spend:f.spend,remove:createOutputDeletion(f.config,mode,provider.http),acknowledge,
+ const ports={
+  remove:createOutputDeletion(f.config,mode,provider.http),acknowledge,
   unknown:(job,dispatch)=>f.record(job,dispatch,null,false)
- });
+ };
+ if(!renewal)return createOutputCleanupStart({...ports,spend:f.spend});
+ const start=createRenewedOutputCleanupStart({...ports,spendRenewed:(job,ref,approval)=>
+  ctx.one('select tw_identity.dispatch_output_cleanup_v4($1,$2,$3) v',[job,ref,approval])});
+ return (job,ref,signal)=>start(job,ref,renewal,signal);
 }
 
 // This transport never forwards a mutating request, even to the simulated store.
@@ -47,8 +51,8 @@ function inventory(f,provider,scenario='normal'){
  return {inspect,requests};
 }
 
-async function checkRestart(ctx,f,provider){
- const start=startCleanup(ctx,f,provider);
+export async function checkRestart(ctx,f,provider,renewal){
+ const start=startCleanup(ctx,f,provider,renewal);
  const result=await start(f.job,writer,signal());
  assert.equal(result.status,'pending');
  assert.equal(provider.calls.deletes,1);
@@ -97,7 +101,7 @@ async function checkRestart(ctx,f,provider){
  assert.deepEqual((await f.list()).items.map(item=>item.attachmentId),[f.receipt.attachmentId]);
  assert.deepEqual(await replay(f.job,id,writer,signal()),{status:'released'});
  assert.equal(requests.length,4);
- console.log('PASS interrupted inspection, complete inventory, single release and read-only restart after lost settlement reply');
+ console.log('PASS interrupted inspection, complete inventory, single release and read-only restart after lost settlement reply',renewal?'after renewal':'');
 }
 
 async function checkHeld(ctx,f,provider,expected){

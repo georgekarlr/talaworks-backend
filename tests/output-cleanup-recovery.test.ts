@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
-import {createOutputCleanupStart,createOutputCleanupRecovery} from '../src/storage/output-cleanup-recovery.ts';
+import {createRenewedOutputCleanupStart,createOutputCleanupStart,createOutputCleanupRecovery} from '../src/storage/output-cleanup-recovery.ts';
 import type {SpentRemoval} from '../src/storage/exact-version-removal.ts';
 
 const job=randomUUID(),dispatch=randomUUID(),ref='writer-review';
@@ -66,4 +66,30 @@ test('a completed receipt is scoped to the original job and dispatch',async()=>{
  });
  await assert.rejects(recover(job,randomUUID(),ref,signal()),/OUTPUT_CLEANUP_UNCONFIRMED/);
  assert.deepEqual(await recover(job,dispatch,ref,signal()),{status:'released'});
+});
+
+test('invalid or expired renewal receipts never reach dispatch',async()=>{
+ let spends=0;
+ const start=createRenewedOutputCleanupStart({
+  spendRenewed:async()=>{spends++;return target;},remove:async()=>false,
+  acknowledge:async()=>assert.fail(),unknown:async()=>assert.fail()
+ });
+ const receipt={jobId:job,approvalId:randomUUID(),expiresAt};
+ for(const patch of [{jobId:randomUUID()},{approvalId:null},{approvalId:job},{expiresAt:Date.now()-1},
+   {expiresAt:String(expiresAt)},{extra:true}]){
+  await assert.rejects(start(job,ref,{...receipt,...patch},signal()),/OUTPUT_CLEANUP_UNCONFIRMED/);
+ }
+ assert.equal(spends,0);
+});
+
+test('a renewed worker requires the dispatch expiry from the reviewed decision',async()=>{
+ const approvalId=randomUUID();
+ const trace:string[]=[];
+ const start=createRenewedOutputCleanupStart({
+  spendRenewed:async(id,writer,key)=>{assert.deepEqual([id,writer,key],[job,ref,approvalId]);trace.push('spend');return target;},
+  remove:async()=>{trace.push('delete');return true;},
+  acknowledge:async()=>{trace.push('ack');},unknown:async()=>{trace.push('unknown');}
+ });
+ await assert.rejects(start(job,ref,{jobId:job,approvalId,expiresAt:expiresAt+1},signal()),/OUTPUT_CLEANUP_UNCONFIRMED/);
+ assert.deepEqual(trace,['spend']);
 });

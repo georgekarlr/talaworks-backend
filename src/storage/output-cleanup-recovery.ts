@@ -36,6 +36,29 @@ export function createOutputCleanupStart({spend,remove,acknowledge,unknown}:Star
  };
 }
 
+type RenewedStartPorts=Omit<StartPorts,'spend'>&Readonly<{
+ spendRenewed:(jobId:string,writerRef:string,approvalId:string)=>Promise<SpentRemoval>;
+}>;
+
+// The original spend cannot inherit an extension. Bind the queued worker
+// to one server-issued decision and reuse the same deletion and checkpoint.
+export function createRenewedOutputCleanupStart({spendRenewed,...ports}:RenewedStartPorts){
+ return async(jobId:string,writerRef:string,receipt:unknown,signal:AbortSignal)=>{
+  if(!receipt||typeof receipt!=='object'||Array.isArray(receipt))return fail();
+  const snapshot=Object.freeze({...receipt}) as Record<string,unknown>;
+  const {approvalId,expiresAt}=snapshot;
+  if(Object.keys(snapshot).sort().join(',')!=='approvalId,expiresAt,jobId'||
+     snapshot.jobId!==jobId||!validId(approvalId)||approvalId===jobId||
+     typeof expiresAt!=='number'||!Number.isSafeInteger(expiresAt)||expiresAt<=Date.now())return fail();
+  const start=createOutputCleanupStart({...ports,spend:async(id,ref)=>{
+   const dispatch=Object.freeze({...await spendRenewed(id,ref,approvalId)});
+   if(dispatch.expiresAt!==expiresAt)return fail();
+   return dispatch;
+  }});
+  return start(jobId,writerRef,signal);
+ };
+}
+
 export function createOutputCleanupRecovery({load,inspect,settle}:CheckPorts){
  return async(jobId:string,dispatchId:string,writerRef:string,signal:AbortSignal)=>{
   if(!validId(jobId)||!validId(dispatchId)||!validRef(writerRef)||signal.aborted)return fail();

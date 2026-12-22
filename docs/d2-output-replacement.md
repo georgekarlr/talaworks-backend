@@ -37,7 +37,7 @@ Five groups passed in PGlite and PostgreSQL 17.12. They cover private access, re
 
 ## Private staff cleanup
 
-The two-session command also installs the [staff cleanup candidate](sql/d2-output-cleanup-candidate.sql) in the same disposable cluster after testing the original restriction. Seven cleanup groups passed on PostgreSQL 17.12. The [recovery rehearsal](#recover-an-interrupted-cleanup) adds four more for a total of 20. PGlite runs the five original groups only.
+The two-session command also installs the [staff cleanup candidate](sql/d2-output-cleanup-candidate.sql) in the same disposable cluster after testing the original restriction. PostgreSQL 17.12 passed seven cleanup groups, four [recovery groups](#recover-an-interrupted-cleanup) and eight [renewal groups](#renew-an-expired-cleanup-approval) in addition to the nine baseline groups. PGlite runs the five original groups only.
 
 The [existing charge guard](sql/hosted-atomic-removal-finalization-13d20f.sql) protects attempted staff files from premature release. The new candidate reuses the existing removal job table. Each job belongs to exactly one applicant or staff reservation. The staff path accepts single uploads with an acknowledged write, matching publication receipt and unchanged destination. Multipart originals remain blocked.
 
@@ -48,6 +48,17 @@ The [existing charge guard](sql/hosted-atomic-removal-finalization-13d20f.sql) p
 5. If only the database reply was lost, the original observation can be submitted again without another storage request. Unknown provider outcomes retain the charge and block approval. They require independent reconciliation.
 
 The [cleanup checks](../scripts/check-output-cleanup.mjs) inject responses into the existing storage adapter. They cover the applicant path, revoked permissions, destination changes, missing write confirmation, wrong generation, lost replies, a version still present after deletion, invalid evidence, rollback and overlapping dispatch and settlement. A successful swap released only the 40 original bytes, preserving 50 replacement bytes and 10 unrelated bytes. Only the replacement reached the applicant.
+
+## Renew an expired cleanup approval
+
+The [renewal candidate](sql/d2-output-renewal-candidate.sql) runs after cleanup and recovery in the disposable database. It applies only to a staff cleanup job whose approval expired before a deletion request was issued. Renewal never changes the original approval, the target, the draft revision or the storage charge.
+
+1. The current organization owner reviews the retired document and its draft revision. The author and applicant cannot act as the independent owner.
+2. The owner confirms the exact prior decision and reservation. The database checks the live roles, storage destination and cleanup switches again. A successful confirmation appends an approval with its own identifier and five-minute window. The audit entry and decision commit together.
+3. If the confirmation reply is lost, retry with the same request key and prior decision. The current receipt is returned with its original expiration. A superseded decision cannot be renewed or used to issue a deletion request.
+4. The private worker must present the latest approval identifier. The original worker call cannot use a renewed approval. Neither approval permits a second dispatch. After dispatch, use [interrupted cleanup recovery](#recover-an-interrupted-cleanup).
+
+The [renewal checks](../scripts/check-output-renewal.mjs) seed historical approval timestamps in the disposable cluster and leave the five-minute rule intact. They exercise successive expirations, owner changes, loss of access, changed targets, failed audit writes and overlapping confirmations. Two competing workers received one dispatch. An interrupted check after a renewed dispatch released the charge exactly once.
 
 ## Recover an interrupted cleanup
 
@@ -71,10 +82,10 @@ After an interruption, resolve the original dispatch from the job and writer ass
 
 Recovery uses a separate inventory key with listing permissions. A key with deletion permission fails the inventory check. The inspection has a 60-second window and is bound to the saved acknowledgment, so an earlier read cannot settle a later acknowledgment. The database rechecks the target, cleanup switches and deadline under lock. Once settled, repeat checks return the stored result even after approval. The existing applicant operation retains its original behavior.
 
-The 20 PostgreSQL groups include overlapping settlement, a lost database reply and an interruption after the provider reply. Five baseline groups also passed in PGlite. Eight focused Node tests passed. These checks make no live calls.
+The 28 PostgreSQL groups include overlapping settlement, a lost database reply and an interruption after the provider reply. Five baseline groups also passed in PGlite. Ten focused Node tests passed. These checks make no live calls.
 
 ## Remaining verification
 
-The test loads the two storage identifier constraints from the [compatibility correction](sql/review-storage-identifier-compatibility-phase-49d8.sql). The historical ledger expressions failed on PostgreSQL 17.12. Verify the target schema before any rollout. The disposable test grants request and approval access only in its temporary cluster. It seeds publication rows, simulates identity and storage, and excludes the full hosted database quota triggers.
+The test loads the two storage identifier constraints from the [compatibility correction](sql/review-storage-identifier-compatibility-phase-49d8.sql). The historical ledger expressions failed on PostgreSQL 17.12. Verify the target schema before any rollout. The disposable test grants request, approval and renewal access only in its temporary cluster. It seeds publication rows, simulates identity and storage, and excludes the full hosted database quota triggers.
 
-Keep the feature private pending a complete migration and quota rehearsal, independent account and provider testing, multipart coverage, expired approvals and independent resolution of jobs without a confirmed deletion reply. No application route, production permission or user control changed.
+Keep the feature private pending a complete migration and quota rehearsal, independent account and provider testing, quota checks for accumulated renewal history, multipart coverage and independent resolution of jobs without a confirmed deletion reply. No application route, production permission or user control changed.
