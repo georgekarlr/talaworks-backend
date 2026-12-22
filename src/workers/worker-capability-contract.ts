@@ -10,10 +10,12 @@ const fail=():never=>{throw Error('CAPABILITY_CONTRACT_UNAVAILABLE');};
 function parse(raw:unknown){
  if(!record(raw)||Object.keys(raw).sort().join(',')!=='capabilities,contractVersion'||raw.contractVersion!==WORKER_CONTRACT_VERSION||
   !record(raw.capabilities)||Object.values(raw.capabilities).some(v=>typeof v!=='boolean'))return fail();
- // Older builds omit paging. Only advertise it with the processing prerequisites.
- if('receivedPages' in raw.capabilities && (raw.capabilities.receivedPages!==true ||
-    raw.capabilities.dataProcessing!==true || raw.capabilities.dataIntake!==true || raw.capabilities.groupDirectory!==true || raw.capabilities.groupIntakeSettings!==true))return fail();
- const keys=Object.keys(raw.capabilities).filter(k=>k!=='receivedPages').sort().join(',');
+ // Applicant pages require intake. Staff pages additionally require processing.
+ const flags=raw.capabilities;
+ const intake=flags.dataIntake===true&&flags.groupDirectory===true&&flags.groupIntakeSettings===true;
+ if('applicantPages' in flags && (flags.applicantPages!==true||!intake))return fail();
+ if('receivedPages' in flags && (flags.receivedPages!==true||!intake||flags.dataProcessing!==true))return fail();
+ const keys=Object.keys(flags).filter(k=>k!=='receivedPages'&&k!=='applicantPages').sort().join(',');
  if(keys!==legacyKeys&&(keys!==currentKeys||raw.capabilities.approvalRulePublication!==false))return fail();
  return {...raw.capabilities} as Record<CapabilityKey,boolean>;
 }

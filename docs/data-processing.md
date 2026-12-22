@@ -8,3 +8,12 @@ The original staff list returns up to 100 recent entries. The optional read-only
 The database change in [D1 received pages](sql/d1-received-pages.sql) follows D1 processing. It grants an authenticated RPC subject to the existing intake, processing and access checks. HTTP flags alone do not block direct calls to an installed RPC. Verify in a disposable database with [the regression fixture](../tests/sql/received-pages-regression.sql) after the D1 prerequisites.
 
 Update clients before advertising the optional `receivedPages` capability. After database review, Worker routing requires `TALAWORKS_WORKER_RECEIVED_PAGES_REVIEWED=true` alongside the existing processing reviews. The standalone server uses `TALAWORKS_RECEIVED_PAGES_ENABLED=true` with processing enabled. Both default to off. No production migration, deployment or activation was performed. Direct-provider verification, concurrent checks and production review remain open.
+
+## Applicant submissions and group activity
+
+The optional `applicantPages` capability depends on data intake and works independently of staff processing. The authenticated actor determines the applicant for both reads. Neither route accepts query parameters. Summaries exclude answers, creation keys, discarded drafts and applicant identifiers.
+
+- `GET /api/v1/data-submission-pages` reads up to 100 summaries, newest creation time first. Append `/{nextAfter}` to read the next page. The server resolves the timestamp using an existing row belonging to the caller. If the boundary is no longer available, restart from the latest page.
+- `GET /api/v1/data-intake/{org}/{group}/my-activity` returns the caller’s current draft and most recent receipt by submission time, when present. This lookup spans form versions and previous pages. It does not decide eligibility. The draft command checks all applicable repeat rules.
+
+[Applicant SQL](sql/d1-applicant-pages.sql) follows D1 intake. The authenticated database functions check the intake gate even for direct RPC calls. Verify using the [isolated regression](../tests/sql/applicant-pages-regression.sql). Update clients before advertising the capability. The Worker uses `TALAWORKS_WORKER_APPLICANT_PAGES_REVIEWED=true` with its intake reviews. The standalone server uses `TALAWORKS_APPLICANT_PAGES_ENABLED=true` with intake enabled. Both default to off. Existing clients can still request the original recent list. Production migration and activation remain pending.

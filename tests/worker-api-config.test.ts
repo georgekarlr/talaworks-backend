@@ -45,6 +45,10 @@ test('D1 review dependencies match runtime configuration and default off',()=>{
  assert.equal(readWorkerApiConfig({...c3,...data})?.dataIntakeEnabled,true);
  assert.equal(readWorkerApiConfig({...c3,...data})?.dataProcessingEnabled,false);
  assert.equal(readWorkerApiConfig({...c3,...data,...processing})?.dataProcessingEnabled,true);
+ const applicant={TALAWORKS_WORKER_APPLICANT_PAGES_REVIEWED:'true'};
+ assert.equal(readWorkerApiConfig({...c3,...data,...processing})?.applicantPagesEnabled,false);
+ assert.equal(readWorkerApiConfig({...c3,...applicant})?.applicantPagesEnabled,false);
+ assert.equal(readWorkerApiConfig({...c3,...data,...applicant})?.applicantPagesEnabled,true);
  const pages={TALAWORKS_WORKER_RECEIVED_PAGES_REVIEWED:'true'};
  assert.equal(readWorkerApiConfig({...c3,...data,...processing})?.receivedPagesEnabled,false);
  assert.equal(readWorkerApiConfig({...c3,...data,...pages})?.receivedPagesEnabled,false);

@@ -8,10 +8,10 @@ import {dispatchDirectApi,API_ORIGIN} from '../src/workers/direct-api-policy.ts'
 const org='20000000-0000-4000-8000-000000000001',after='30000000-0000-4000-8000-000000000002';
 const path='/organizations/'+org+'/data-received-pages';
 const authorization='Bearer test-only-session-token';
-async function fixture(t:TestContext,receivedPagesEnabled?:boolean,dataProcessingEnabled=true){
+async function fixture(t:TestContext,receivedPagesEnabled?:boolean,dataProcessingEnabled=true,applicantPagesEnabled=false,dataIntakeEnabled=true){
  const calls:unknown[]=[];
  const server=createApp({url:'https://fixture.invalid',publishableKey:'sb_publishable_test',
-   groupDirectoryEnabled:true,groupIntakeSettingsEnabled:true,dataIntakeEnabled:true,
+   groupDirectoryEnabled:true,groupIntakeSettingsEnabled:true,dataIntakeEnabled,applicantPagesEnabled,
    dataProcessingEnabled,receivedPagesEnabled},async(input,init)=>{
     const url=String(input);
     assert.equal(new Headers(init?.headers).get('authorization'),authorization);
@@ -74,5 +74,39 @@ test('Worker requires the full review chain for both page routes',async()=>{
   assert.equal((await check(route,env)).status,204);
   assert.notEqual((await check(route,env,'POST')).status,204);
   for(const key of Object.keys(env))assert.notEqual((await check(route,{...env,[key]:'false'})).status,204,key);
+ }
+});
+
+const mine='/data-submission-pages',activity='/data-intake/'+org+'/'+after+'/my-activity';
+test('applicant reads use the signed-in account and do not depend on staff processing',async t=>{
+ const {request,calls}=await fixture(t,false,false,true);
+ const caps=await (await request('/capabilities')).json();
+ assertStorageFreeCapabilities(caps);
+ assert.equal(caps.capabilities.applicantPages,true);
+ assert.equal(caps.capabilities.receivedPages,undefined);
+ assert.throws(()=>assertStorageFreeCapabilities({...caps,capabilities:{...caps.capabilities,dataIntake:false}}));
+ for(const route of [mine,mine+'/'+after,activity]){
+  const result=await request(route);
+  assert.equal(result.status,200);
+  assert.equal(result.headers.get('cache-control'),'no-store');
+  assert.equal((await request(route,'GET',false)).status,401);
+  assert.equal((await request(route+'?applicant='+org)).status,400);
+  assert.equal((await request(route,'POST')).status,405);
+ }
+ assert.equal((await request(mine+'/invalid')).status,400);
+ assert.equal((await request(activity.replace(org,'invalid'))).status,400);
+ assert.deepEqual(calls,[
+  ['/rest/v1/rpc/tw_d1_my_page',{p_after:null}],
+  ['/rest/v1/rpc/tw_d1_my_page',{p_after:after}],
+  ['/rest/v1/rpc/tw_d1_my_activity',{p_org:org,p_group:after}]
+ ]);
+});
+test('applicant paging defaults off and requires intake even with explicit review',async t=>{
+ for(const [enabled,intake] of [[false,true],[true,false]]){
+  const {request,calls}=await fixture(t,true,true,enabled,intake);
+  assert.equal((await (await request('/capabilities')).json()).capabilities.applicantPages,undefined);
+  for(const route of [mine,activity])assert.equal((await request(route)).status,503);
+  assert.deepEqual(calls,[]);
+  if(intake)assert.equal((await request('/data-submissions')).status,200);
  }
 });
