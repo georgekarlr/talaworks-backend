@@ -159,7 +159,8 @@ if [[ "${1:-}" == "--pilot" ]]; then
   sql_sequence=("${pilot_sequence[@]}")
   check_sql_delimiters "${sql_sequence[@]}"
 else
-  check_sql_delimiters "${sql_sequence[@]}" tests/sql/restricted-tls-fixture.sql tests/sql/restricted-output-denials.sql tests/sql/multipart-fixture.sql tests/sql/workflow-attachment-race-fixture.sql tests/sql/workflow-object-identity-audit.sql tests/sql/workflow-admission-fixture.sql tests/sql/workflow-admission-assertions.sql tests/sql/workflow-admission-ordered.sql tests/sql/workflow-sharing-race-fixture.sql tests/sql/workflow-sharing-ordered.sql
+  check_sql_delimiters "${sql_sequence[@]}" tests/sql/restricted-tls-fixture.sql tests/sql/restricted-output-denials.sql tests/sql/multipart-fixture.sql tests/sql/workflow-attachment-race-fixture.sql tests/sql/workflow-object-identity-audit.sql tests/sql/workflow-admission-fixture.sql tests/sql/workflow-admission-assertions.sql tests/sql/workflow-admission-ordered.sql tests/sql/workflow-sharing-race-fixture.sql tests/sql/workflow-sharing-ordered.sql \
+    tests/sql/workflow-erasure-race-fixture.sql
 fi
 if [[ "${1:-}" == "--check-only" ]]; then
   echo "Static delimiter check passed; SQL has NOT been executed."
