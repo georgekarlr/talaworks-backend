@@ -2,7 +2,9 @@
 
 22 December 2026 · Manila · [Previous staff concurrency checks](pilot-staff-concurrency-2026-12-22.md)
 
-The pilot now tests recovery after the attachment planning migration. It uses the approved case from the two staff concurrency tests, including its receipt, audit history and revoked approver. All accounts and records are synthetic.
+[Extended migration and recovery checks](pilot-migration-recovery-2026-12-22.md) cover all 38 D2 scripts. The results below describe the earlier single-migration rehearsal.
+
+The original pilot tested recovery after the attachment planning migration. It uses the approved case from the two staff concurrency tests, including its receipt, audit history and revoked approver. All accounts and records are synthetic.
 
 ## What the check proves
 

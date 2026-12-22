@@ -150,6 +150,22 @@ if [[ $# -gt 1 || ($# -eq 1 && "$1" != "--check-only" && "$1" != "--pilot" && "$
   exit 2
 fi
 if [[ "${1:-}" == --pilot || "${1:-}" == --pilot-http ]]; then
+  # Preserve the full D2 order before narrowing the bootstrap to the core pilot.
+  pilot_migrations=()
+  for file in "${sql_sequence[@]}"; do
+    if [[ "$file" == docs/sql/d2-*-candidate.sql ]]; then pilot_migrations+=("$file"); fi
+  done
+  [[ ${#pilot_migrations[@]} == 36 &&
+     ${pilot_migrations[0]} == docs/sql/d2-attachment-planning-candidate.sql &&
+     ${pilot_migrations[-1]} == docs/sql/d2-multipart-committed-cleanup-candidate.sql ]] || {
+    echo 'Review the pilot migration sequence before changing the recovery checkpoint.' >&2
+    exit 1
+  }
+  # Only the pilot recovery clone stages these final NOLOGIN roles. The
+  # general workflow and TLS fixtures manage their own role lifecycle.
+  pilot_migrations+=(docs/sql/d2-multipart-restricted-runtime-candidate.sql
+                     docs/sql/d2-restricted-login-staging-candidate.sql)
+  check_sql_delimiters "${pilot_migrations[@]}" tests/sql/pilot-restored-identifiers.sql
   pilot_sequence=()
   for file in "${sql_sequence[@]}"; do
     pilot_sequence+=("$file")
@@ -159,7 +175,8 @@ if [[ "${1:-}" == --pilot || "${1:-}" == --pilot-http ]]; then
   sql_sequence=("${pilot_sequence[@]}")
   check_sql_delimiters "${sql_sequence[@]}"
 else
-  check_sql_delimiters "${sql_sequence[@]}" tests/sql/restricted-tls-fixture.sql tests/sql/restricted-output-denials.sql tests/sql/multipart-fixture.sql tests/sql/workflow-attachment-race-fixture.sql tests/sql/workflow-object-identity-audit.sql tests/sql/workflow-admission-fixture.sql tests/sql/workflow-admission-assertions.sql tests/sql/workflow-admission-ordered.sql tests/sql/workflow-sharing-race-fixture.sql tests/sql/workflow-sharing-ordered.sql
+  check_sql_delimiters "${sql_sequence[@]}" tests/sql/restricted-tls-fixture.sql tests/sql/restricted-output-denials.sql tests/sql/multipart-fixture.sql tests/sql/workflow-attachment-race-fixture.sql tests/sql/workflow-object-identity-audit.sql tests/sql/workflow-admission-fixture.sql tests/sql/workflow-admission-assertions.sql tests/sql/workflow-admission-ordered.sql tests/sql/workflow-sharing-race-fixture.sql tests/sql/workflow-sharing-ordered.sql \
+    tests/sql/workflow-erasure-race-fixture.sql
 fi
 if [[ "${1:-}" == "--check-only" ]]; then
   echo "Static delimiter check passed; SQL has NOT been executed."
@@ -255,14 +272,8 @@ if [[ "${1:-}" == --pilot || "${1:-}" == --pilot-http ]]; then
     source scripts/disposable-concurrency.sh
     source scripts/disposable-pilot-staff-concurrency.sh
     run_pilot_staff_concurrency
-    if [[ "$1" == --pilot-http ]]; then
-      # The HTTP exercise changes permissions and revokes a session in its own clone.
-      admin -c 'CREATE DATABASE pilot_http TEMPLATE pilot_staff_races'
-      pg node --experimental-strip-types scripts/disposable-pilot-http.mjs "$work"
-      admin -c 'DROP DATABASE pilot_http'
-    fi
     source scripts/disposable-pilot-restore.sh
-    run_pilot_restore
+    run_pilot_restore "$1" "${pilot_migrations[@]}"
   )
   pg psql -X -v ON_ERROR_STOP=1 -h "$work/socket" -p 55432 -U fixture -d postgres -c "DROP DATABASE pilot_staff_races"
   # Exercise exact selected later hosted function definitions on explicit

@@ -3,15 +3,24 @@
 # dependency or opens a connection. Report all detectable blockers together.
 check_disposable_postgres_prerequisites() {
   local mode="${1:-}" cmd version uid failed=0
+  local major=16
   local -a commands=(initdb pg_ctl psql)
   if [[ "$mode" == --pilot || "$mode" == --pilot-http ]]; then commands+=(pg_dump pg_restore); fi
+  # Pilot migrations and archive tools may also run on a consistent PG17
+  # installation. All other rehearsals retain the PostgreSQL 16 requirement.
+  if [[ "$mode" == --pilot || "$mode" == --pilot-http ]]; then
+    if version="$(env -i PATH="$PATH" LANG=C initdb --version 2>/dev/null)" &&
+      [[ "$version" =~ ^initdb[[:space:]]+\(PostgreSQL\)[[:space:]]+17\.[0-9]+([[:space:]]|$) ]]; then
+      major=17
+    fi
+  fi
   for cmd in "${commands[@]}"; do
     if ! command -v "$cmd" >/dev/null; then
       printf 'Missing local PostgreSQL tool: %s\n' "$cmd" >&2
       failed=1
     elif ! version="$(env -i PATH="$PATH" LANG=C "$cmd" --version 2>/dev/null)" ||
-      [[ ! "$version" =~ ^${cmd}[[:space:]]+\(PostgreSQL\)[[:space:]]+16\.[0-9]+([[:space:]]|$) ]]; then
-      printf 'Expected PostgreSQL 16 for %s (check PATH).\n' "$cmd" >&2
+      [[ ! "$version" =~ ^${cmd}[[:space:]]+\(PostgreSQL\)[[:space:]]+${major}\.[0-9]+([[:space:]]|$) ]]; then
+      printf 'Expected PostgreSQL %s for %s (check PATH).\n' "$major" "$cmd" >&2
       failed=1
     fi
   done

@@ -14,9 +14,9 @@ write_mock() {
   chmod +x "$bin/$1"
 }
 reset_mocks() {
-  local cmd
+  local cmd major="${1:-16}"
   for cmd in initdb pg_ctl psql pg_dump pg_restore; do
-    write_mock "$cmd" "[ \"\$1\" = --version ] || exit 90; printf '%s\\n' '$cmd (PostgreSQL) 16.4 (Debian fixture)'"
+    write_mock "$cmd" "[ \"\$1\" = --version ] || exit 90; printf '%s\\n' '$cmd (PostgreSQL) $major.4 (Debian fixture)'"
   done
   write_mock id "[ \"\$1\" = -u ] || exit 90; echo 1000"
   write_mock openssl 'exit 90'
@@ -33,6 +33,12 @@ expect() {
   ((count+=1))
   printf 'PASS %s\n' "$label"
 }
+reset_mocks 17
+expect 'pilot PostgreSQL 17 archive tools' --pilot 0
+expect 'pilot HTTP PostgreSQL 17 archive tools' --pilot-http 0
+expect 'non-pilot SQL still requires 16' '' 2 'Expected PostgreSQL 16 for initdb'
+write_mock pg_dump "echo 'pg_dump (PostgreSQL) 16.16'"
+expect 'pilot rejects mixed archive versions' --pilot 2 'Expected PostgreSQL 17 for pg_dump'
 reset_mocks
 expect 'pilot archive tools' --pilot 0
 expect 'pilot HTTP uses locked client' --pilot-http 0
