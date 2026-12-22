@@ -5,13 +5,14 @@ import {readFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
 
 const quota=process.argv.includes('--quota');
-const upgrade=process.argv.includes('--upgrade');
+const hosted=process.argv.includes('--hosted-recovery');
+const upgrade=hosted||process.argv.includes('--upgrade');
 const pg=upgrade||quota||process.argv.includes('--concurrency')?await import('./output-replacement-postgres.mjs'):null;
 function memoryDatabase(){
  const {PGlite}=createRequire(import.meta.url)(process.env.TALAWORKS_TEST_PGLITE||'@electric-sql/pglite');
  return new PGlite();
 }
-const db=pg?await pg.localPostgres():memoryDatabase();
+const db=pg?await pg.localPostgres({separateOwner:hosted}):memoryDatabase();
 const read=path=>readFileSync(new URL(path,import.meta.url),'utf8');
 const sql=name=>read('../docs/sql/'+name+'.sql');
 const query=async(text,args=[])=>(await db.query(text,args)).rows;
@@ -252,7 +253,10 @@ async function checkSwap(){
 try{
  await install();
  const ctx={db,fixture,query,one,act,sql,section,read,overlap:pg?.overlap};
- if(upgrade){
+ if(hosted){
+  const {checkHostedRecovery}=await import('./check-output-hosted.mjs');
+  await checkHostedRecovery(ctx);
+ }else if(upgrade){
   const {checkOutputUpgrade}=await import('./check-output-upgrade.mjs');
   await checkOutputUpgrade(ctx);
  }else if(quota){

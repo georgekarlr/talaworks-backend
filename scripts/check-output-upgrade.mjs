@@ -6,6 +6,7 @@ import {setup,grantCleanupFixture} from './check-output-cleanup.mjs';
 import {grantInspectionFixture,pending as uncertain,inspector} from './check-output-inspection.mjs';
 import {pending as unused} from './check-output-unused.mjs';
 
+export {changes,gates,migration,snapshot,refused};
 const changes=['replacement','cleanup','recovery','renewal','inspection','quota'];
 const balances=['organization_database_quota_v1','database_attempt_completion_v1','database_case_completion_v1'];
 
@@ -14,7 +15,7 @@ async function gates(ctx,enabled){
   where table_schema='tw_identity' and table_name='data_intake_gate' and data_type='boolean' and column_name<>'singleton'`);
  assert.ok(names.length>0);
  const assignments=names.map(({column_name:name})=>{
-  assert.match(name,/^[a-z_]+_enabled$/);
+  assert.match(name,/^(?:[a-z_]+_)?enabled$/);
   return name+'='+enabled;
  });
  await ctx.db.exec('update tw_identity.data_intake_gate set '+assignments.join(','));
@@ -41,12 +42,15 @@ async function records(ctx,names){
 
 async function snapshot(ctx,names){
  const data=await records(ctx,[...names,...balances,'data_intake_gate']);
+ // Rolled-back DDL consumes OIDs. Compare type names and composite fields
+ // instead of treating a different catalog allocation as a schema change.
  const schema=await ctx.query(`select p.oid::regprocedure::text name,md5(pg_get_functiondef(p.oid)) digest,p.proacl::text acl
   from pg_proc p where pronamespace in ('tw_identity'::regnamespace,'tw_attachment_http_private'::regnamespace,'public'::regnamespace)
   union all select tgrelid::regclass||'.'||tgname,md5(pg_get_triggerdef(oid)),tgenabled::text from pg_trigger where not tgisinternal
-  union all select c.relname,md5(string_agg(a.attname||':'||a.atttypid,',' order by attnum)),c.relacl::text
+  union all select c.relname,md5(string_agg(a.attname||':'||format_type(a.atttypid,a.atttypmod)
+    ||':'||a.attnotnull,',' order by attnum)),c.relacl::text
    from pg_class c join pg_attribute a on a.attrelid=c.oid and a.attnum>0 and not a.attisdropped
-   where c.relnamespace='tw_identity'::regnamespace and c.relkind='r' group by c.oid
+   where c.relnamespace='tw_identity'::regnamespace and c.relkind in ('r','c') group by c.oid
   order by 1,2`);
  return {data,schema};
 }

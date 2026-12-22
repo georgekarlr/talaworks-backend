@@ -6,7 +6,7 @@ import {readFileSync,existsSync,appendFileSync,mkdtempSync,rmSync} from 'node:fs
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {setTimeout as delay} from 'node:timers/promises';
-import {randomUUID} from 'node:crypto';
+import {randomUUID,createHash} from 'node:crypto';
 import {Client} from 'pg';
 import {createServer} from 'node:net';
 
@@ -18,10 +18,10 @@ async function temporaryPort(){
  return port;
 }
 
-export async function localPostgres(){
+export async function localPostgres({separateOwner=false}={}){
  const host='127.0.0.1',port=await temporaryPort(),password=randomUUID();
  const tempRoot=mkdtempSync(join(tmpdir(),'tw-swap-'));
- const data=join(tempRoot,'cluster');
+ let data=join(tempRoot,'cluster');
  const clients=[];
  let running=false;
  const ctl=action=>execFileSync('pg_ctl',['-D',data,'-l',join(tempRoot,'server.log'),'-w',action],{stdio:'pipe'});
@@ -33,7 +33,8 @@ export async function localPostgres(){
  try{
   const pw=join(tempRoot,'password');
   appendFileSync(pw,password+'\n',{mode:0o600});
-  execFileSync('initdb',['-D',data,'-U','postgres','--no-locale','-E','UTF8','--auth-local=scram-sha-256','--auth-host=scram-sha-256','--pwfile='+pw],{stdio:'pipe'});
+  const bootstrap=separateOwner?'review_bootstrap':'postgres';
+  execFileSync('initdb',['-D',data,'-U',bootstrap,'--no-locale','-E','UTF8','--auth-local=scram-sha-256','--auth-host=scram-sha-256','--pwfile='+pw],{stdio:'pipe'});
   rmSync(pw);
   appendFileSync(join(data,'postgresql.conf'),"\nlisten_addresses = '127.0.0.1'\nunix_socket_directories = ''\nport = "+port+"\n");
   try{ctl('start');}catch(e){
@@ -42,11 +43,19 @@ export async function localPostgres(){
    throw e;
   }
   running=true;
-  const connect=async database=>{
-   const client=new Client({host,port,password,database,user:'postgres',ssl:false,statement_timeout:10000});
+  const connect=async(database,user='postgres')=>{
+   const client=new Client({host,port,password,database,user,ssl:false,statement_timeout:10000});
    await client.connect();
    return client;
   };
+  if(separateOwner){
+   // The bootstrap administrator cannot give up SUPERUSER. Use a separate
+   // owner for fixture setup and remove elevation before migration tests.
+   const admin=await connect('postgres',bootstrap);
+   try{
+    await admin.query("create role postgres login superuser password '"+password+"';alter database postgres owner to postgres");
+   }finally{await admin.end();}
+  }
   let current='postgres';
   async function open(name){
    current=name;
@@ -57,14 +66,46 @@ export async function localPostgres(){
    assert.match(name,/^review_[a-z_]+$/);
    assert.match(source,/^(postgres|review_[a-z_]+)$/);
    await Promise.all(clients.splice(0).map(c=>c.end()));
-   const admin=await connect('template1');
-   try{await admin.query('create database '+name+' template '+source);}
+   const admin=await connect('template1',bootstrap);
+   try{await admin.query('create database '+name+' template '+source+' owner postgres');}
    finally{await admin.end();}
    await open(name);
   }
+  // The only archive input is a clean shutdown of this synthetic cluster.
+  // Keep both cluster-wide roles and databases. Never overwrite a live copy.
+  async function offline(operation){
+   await Promise.all(clients.splice(0).map(c=>c.end()));
+   ctl('stop');
+   running=false;
+   try{operation();}
+   finally{
+    ctl('start');
+    running=true;
+    await open(current);
+   }
+  }
+  async function checkpoint(){
+   const archive=join(tempRoot,randomUUID()+'.tar');
+   const name=current;
+   const digest=()=>createHash('sha256').update(readFileSync(archive)).digest('hex');
+   let fingerprint;
+   await offline(()=>{
+    execFileSync('tar',['-cf',archive,'-C',data,'.']);
+    fingerprint=digest();
+   });
+   return async()=>{
+    assert.equal(digest(),fingerprint,'Archive changed');
+    await offline(()=>{
+     const target=mkdtempSync(join(tempRoot,'restore-'));
+     execFileSync('tar',['-xf',archive,'-C',target]);
+     data=target;
+     current=name;
+    });
+   };
+  }
   await open(current);
   return {query:(...args)=>clients[0].query(...args),exec:sql=>clients[0].query(sql),
-   get peer(){return clients[1];},fork,close};
+   get peer(){return clients[1];},fork,checkpoint,close};
  }catch(e){await close();throw e;}
 }
 

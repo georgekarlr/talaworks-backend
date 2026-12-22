@@ -175,6 +175,36 @@ An open gate, incorrect starting schema, disabled meter, one-byte discrepancy, m
 
 These copies share cluster roles. The rehearsal does not verify an independent archive restore, the full hosted schema, live account data, provider inventory or lock times at production volume. The earlier migration guards still reject active removal work, existing recovery jobs and installed inspection proof keys. Keep those guards intact. A hosted rehearsal needs an isolated restore with its actual schema and an inventory of any incompatible records before changing the installation sequence.
 
+## Hosted policy compatibility and cold recovery
+
+On 22 December 2026 the hosted PostgreSQL 17.12 project listed 98 migrations through version 20261220153903. The earlier rehearsal used the 13D20H organization meter. Independent storage changed that meter to look up the current allowance when usage grows. The previous candidate would reject the installed body. Using only the stored base limit would also miss independent extensions and could admit growth after coverage ends.
+
+The [read-only comparison](sql/d2-output-hosted-preflight.sql) checks the current baseline without returning documents, keys, payment details or customer identifiers. Run this SELECT separately from the disposable scripts. The results describe the observed schema and can change after another migration.
+
+| Hosted check | Observed result |
+| --- | --- |
+| Owner and access | Non-superuser administrator, six expected caller roles, 17 matching function signatures, bodies, owners, execution modes, private search paths and caller restrictions |
+| Accounting and storage | All 32 expected quota triggers, three managed admission triggers and both targeted constraints present |
+| Installation state | No prior replacement installation, inspection proof key, recovery history or unfinished removal detected. The checked records did not require the populated path. |
+| Workflow switches | 23 expected switches. Intake, processing and attachment planning were active. All file switches were closed. |
+
+**The hosted installation remains blocked.** The new policy path requires the exact set of 23 closed switches, the reviewed billing functions and managed admission guards. The read-only comparison did not change any switch. Closing the three active workflows would interrupt users and needs a separate maintenance decision.
+
+The [recovery test](../scripts/check-output-hosted.mjs) uses the same PostgreSQL prerequisites as the other disposable tests plus tar. Run it from the backend checkout.
+
+```bash
+node scripts/check-output-replacement.mjs --hosted-recovery
+```
+
+Eight groups passed on PostgreSQL 17.12. The test installs the repository’s annual coverage, storage capacity, managed admission and accounting definitions over synthetic tables. A separate bootstrap account lets the migration owner reconnect without superuser rights. Both the empty and populated scenarios use the original six guarded changes in a single transaction.
+
+- Open switches, a renamed switch, an unexpected grant, a disabled admission trigger and missing current coverage blocked the relevant changes. An active database extension admitted growth that failed without the extension.
+- A clean shutdown before each archive captures the entire local cluster, including roles. The runner checks the archive digest and extracts only its own test archives into fresh directories. It removes all copies and temporary credentials on exit.
+- Restoring both checkpoints preserved the expected role memberships, permissions, constraints, metered rows and balances. The staff draft and applicant release remained visible to their intended synthetic users. Another applicant was denied.
+- Restoring the original archive again and replaying the changes reproduced the upgraded snapshot. The comparison uses type names and field definitions because a failed transaction can consume internal object numbers. An extra field on the renewal type failed comparison.
+
+No isolated hosted branch was listed. These archives cover a synthetic cluster using selected hosted definitions. A complete replay of the 98 migrations, restoration of a hosted backup, production-scale lock timing and real authentication or provider checks remain outstanding.
+
 ## Remaining verification
 
 The test loads the two storage identifier constraints from the [compatibility correction](sql/review-storage-identifier-compatibility-phase-49d8.sql). The historical ledger expressions failed on PostgreSQL 17.12. Verify the target schema before any rollout. The disposable test grants inspection, cancellation, request, approval and renewal access only in its temporary cluster. The standard two-session run seeds single uploads and malformed history. The separate quota run uses synthetic entitlement and destination records and the accounting triggers for the replacement workflow. It does not load the entire hosted schema or make payments. The multipart cases use the cleanup-enabled ledger guard in the fixture. The hosted retained-capacity mode remains untested.

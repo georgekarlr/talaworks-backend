@@ -1,4 +1,4 @@
--- Disposable review only, after output inspection and the 13D20H file policy.
+-- Disposable review only, after output inspection and a reviewed file policy.
 -- Empty by default. Only the disposable upgrade rehearsal selects a populated
 -- baseline in its transaction. No operational grants or provider changes.
 begin;
@@ -11,13 +11,14 @@ lock table tw_identity.data_intake_gate,tw_identity.organization_database_quota_
  tw_identity.output_inspection_requests_v4 in share row exclusive mode;
 
 -- Preserve the installed functions' identities, ACLs and settings. Only the
--- reviewed 13D20F scope and 13D20H admission bodies can be extended here.
+-- reviewed scope and either exact version of the quota meter can be extended.
 do $review$
 declare
  scope_fn regprocedure:='tw_identity.database_quota_scope_v1(text,jsonb)'::regprocedure;
  meter_fn regprocedure:='tw_identity.account_database_quota_v1()'::regprocedure;
  completion_fn regprocedure:='tw_identity.file_quota_completion_v3(text,text,jsonb,jsonb,uuid,bigint)'::regprocedure;
  baseline text:=nullif(current_setting('tw.output_quota_baseline',true),'');
+ meter_digest text:=(select md5(prosrc) from pg_proc where oid=meter_fn);
  body text;
 begin
  if current_user<>'postgres' or session_user<>'postgres'
@@ -42,9 +43,45 @@ begin
      or exists(select from tw_identity.output_unused_claims_v4)
      or exists(select from tw_identity.output_inspection_requests_v4)))
  ) then raise exception 'Invalid populated output quota baseline or open gate';end if;
+ -- The independent storage migration changed how current capacity is
+ -- calculated. Do not accept a mix of the older and newer billing functions.
+ if meter_digest='1532c1ff52ede9d58eb3e2f2dc3b5d6d' then
+  if (select count(*) from tw_identity.data_intake_gate)<>1
+   or (select md5(string_agg(f.key,',' order by f.key collate "C"))
+       from tw_identity.data_intake_gate g,lateral jsonb_each(to_jsonb(g)) f
+       where f.key~'enabled$') is distinct from 'f7187a72a7b7cf77a63df1865a219a1f'
+   or exists(select from tw_identity.data_intake_gate g,lateral jsonb_each(to_jsonb(g)) f
+       where f.key~'enabled$' and f.value is distinct from 'false'::jsonb)
+  then raise exception 'Closed hosted workflow gates required';end if;
+  if (select md5(string_agg(c.relname::text,',' order by c.relname::text collate "C"))
+    from pg_trigger t join pg_class c on c.oid=t.tgrelid where c.relnamespace='tw_identity'::regnamespace
+     and t.tgfoid=meter_fn and t.tgname='zz_database_quota_v1' and t.tgtype=29 and t.tgenabled='O' and t.tgqual is null)
+     is distinct from '9c7d7923890fec17368e6793a5f3b25e'
+   or exists(select from pg_roles r cross join pg_proc p where p.oid in (meter_fn,scope_fn,completion_fn)
+      and r.rolname in ('anon','authenticated','authenticator','service_role','tw_attachment_service','tw_attachment_cleanup')
+      and has_function_privilege(r.oid,p.oid,'execute'))
+   or (select count(*) from pg_proc p join (values
+    ('tw_billing_private.annual_coverage_v2(uuid,timestamptz)','bac93bdc3cc756030bc040be7fdebf9c',false),
+    ('tw_billing_private.storage_capacity_v1(uuid,timestamptz)','998179529004ea5de9bcebb76f39780d',false),
+    ('tw_billing_private.paid_managed_bytes_v3(uuid,integer)','057603952aacc6e18fa832b11ff8a01f',false),
+    ('tw_billing_private.paid_database_term_matches_v2(uuid,integer)','94426eea8dbaf7c1e513321c7ec02a25',false),
+    ('tw_identity.require_paid_file_allocation_v3(uuid,integer,uuid)','cebd1f1eb8c11c132e9fe8b7ac0611d2',false),
+    ('tw_identity.guard_managed_admission_v1()','515ada123d9c806ae988c1e1b1812ac0',true)
+   ) b(fn,digest,definer) on p.oid=to_regprocedure(b.fn) and md5(p.prosrc)=b.digest and p.prosecdef=b.definer
+    where p.proowner='postgres'::regrole and 'search_path=""'=any(p.proconfig)
+     and not exists(select from pg_roles r
+      where r.rolname in ('anon','authenticated','authenticator','service_role','tw_attachment_service','tw_attachment_cleanup')
+       and has_function_privilege(r.oid,p.oid,'execute')))<>6
+   or (select count(*) from pg_trigger where tgfoid='tw_identity.guard_managed_admission_v1()'::regprocedure
+    and tgname='zzz_managed_admission_v1' and tgtype=5 and tgenabled='O' and tgqual is null
+    and tgrelid in ('tw_identity.attachment_reservations'::regclass,'tw_identity.approval_output_reservations'::regclass,
+      'tw_identity.storage_attempts_v2'::regclass))<>3
+  then raise exception 'Independent storage baseline mismatch';end if;
+ elsif meter_digest<>'efd3b2cbb0163850d74ec45f6cb806ce' or to_regprocedure('tw_billing_private.storage_capacity_v1(uuid,timestamptz)') is not null
+ then raise exception 'Output quota baseline mismatch';end if;
  if (select count(*) from pg_proc p join (values
   (scope_fn,'08d9c8946b7a0cda1dda66dd0734ac1a',false),
-  (meter_fn,'efd3b2cbb0163850d74ec45f6cb806ce',true),
+  (meter_fn,meter_digest,true),
   (completion_fn,'c250b74b8ec1524186ebdbc90b89650f',false)
  ) b(fn,digest,definer) on p.oid=b.fn and md5(p.prosrc)=b.digest and p.prosecdef=b.definer
  where p.proowner='postgres'::regrole)<>3
@@ -123,6 +160,13 @@ begin
   THEN essential:=true;END IF;
   net_growth:=delta+allocated-consumed-released;$new$);
  execute body;
+ if meter_digest='1532c1ff52ede9d58eb3e2f2dc3b5d6d' and
+  (select count(*) from pg_proc p join (values
+    (meter_fn,'c236035ef8b2cedfd327607e64c37d80'),
+    (scope_fn,'436e5d8228ddec165a320486faea2b09'),
+    (completion_fn,'c84ee741aec4b30b0a5b03dcc2ebeb4d')
+   ) target(fn,digest) on p.oid=target.fn and md5(p.prosrc)=target.digest)<>3
+ then raise exception 'Independent storage patch mismatch';end if;
 end $review$;
 
 create trigger zz_database_quota_v1 after insert or update or delete on tw_identity.output_unused_claims_v4
@@ -148,6 +192,10 @@ declare
   'output_inspection_requests_v4','output_unused_claims_v4'];
  relation text;
  omitted text[];
+ growth record;
+ capacity bigint;
+ independent boolean:=(select md5(prosrc)='c236035ef8b2cedfd327607e64c37d80' from pg_proc
+   where oid='tw_identity.account_database_quota_v1()'::regprocedure);
 begin
  if baseline is null then return;end if;
  lock table tw_identity.database_attempt_completion_v1,tw_identity.database_case_completion_v1 in share row exclusive mode;
@@ -246,9 +294,25 @@ begin
   select org_id,sum(remaining_bytes) bytes from tw_identity.database_attempt_completion_v1
    join tw_identity.output_unused_claims_v4 using(attempt_id) group by org_id
  ) h where h.org_id=t.org_id;
- if exists(select from pg_temp.output_totals_v4 t join tw_identity.organization_database_quota_v1 q using(org_id)
-   where q.enforcement_enabled and t.new_used-t.retired>t.old_used and t.new_used+t.held-t.retired>q.limit_bytes)
- then raise exception 'Output quota upgrade exceeds available capacity';end if;
+ -- A stored limit excludes independent extensions. Match the reviewed
+ -- meter for positive growth only. Never grant space for an expired term.
+ for growth in select t.org_id,t.new_used+t.held-t.retired as required_bytes,q.limit_bytes,
+   q.additional_gb,q.policy_mode from pg_temp.output_totals_v4 t
+   join tw_identity.organization_database_quota_v1 q using(org_id)
+   where q.enforcement_enabled and t.new_used-t.retired>t.old_used
+ loop
+  capacity:=growth.limit_bytes;
+  if independent then
+   select (1::bigint+a.extra_db)*1000000000 into capacity
+    from tw_billing_private.storage_capacity_v1(growth.org_id,clock_timestamp()) a
+    where a.base_db=growth.additional_gb;
+   if growth.policy_mode='data_only' and
+      tw_billing_private.paid_database_term_matches_v2(growth.org_id,growth.additional_gb) is distinct from true
+   then capacity:=null;end if;
+  end if;
+  if capacity is null or growth.required_bytes>capacity
+  then raise exception 'Output quota upgrade exceeds available capacity';end if;
+ end loop;
 
  update tw_identity.database_attempt_completion_v1 h set remaining_bytes=0
  from tw_identity.output_unused_claims_v4 c where h.attempt_id=c.attempt_id and h.remaining_bytes>0;

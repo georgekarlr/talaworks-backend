@@ -31,6 +31,10 @@ async function install(ctx,options){
  await db.exec([
   read('../tests/output-quota-fixture.sql'),
   section(ledger,'CREATE ROLE tw_storage_v2_registry_owner','CREATE FUNCTION tw_identity.storage_deny_history_change_v2'),
+  // Hosted postgres holds an ADMIN-only membership from the platform.
+  options?.separateOwner?`set role review_bootstrap;
+   grant tw_storage_v2_registry_owner to postgres with admin true, inherit false, set false;
+   reset role;`:'',
   section(ledger,'CREATE TRIGGER storage_registry_immutable_v2','CREATE TRIGGER storage_history_no_truncate_1_v2'),
   section(ledger,'GRANT USAGE ON SCHEMA tw_identity TO tw_storage_v2_registry_owner','DO $invariants$'),
   section(core,'CREATE TABLE tw_identity.organization_database_quota_v1','REVOKE ALL ON TABLE tw_identity.organization_database_quota_v1'),
@@ -51,7 +55,7 @@ async function enroll({query},{org,group,destination,slot}){
  const invoice=randomUUID();
  await query('insert into tw_billing_private.organization_entitlement values($1,$2)',[org,invoice]);
  await query(`insert into tw_billing_private.organization_invoices values($1,$2,1,0,now()-interval '1 day',
-  now()+interval '1 day','fixture',1,'fixture')`,[invoice,org]);
+  now()-interval '1 day'+interval '12 months','fixture',1,'fixture')`,[invoice,org]);
  await query("insert into tw_billing_private.organization_payment_receipts values($1,'synthetic','fixture','fixture',1)",[invoice]);
  await query("insert into tw_billing_private.organization_checkout_binding values($1,'synthetic','fixture')",[invoice]);
  await query('insert into tw_identity.managed_destination_bindings values($1)',[destination]);
@@ -64,7 +68,7 @@ async function enroll({query},{org,group,destination,slot}){
 
 const remaining=(ctx,f)=>ctx.one('select remaining_bytes::int v from tw_identity.database_attempt_completion_v1 where attempt_id=$1',[f.c.attemptId]);
 
-export {install,audit,remaining,metered,tables};
+export {install,audit,remaining,metered,tables,withHeadroom};
 export function quotaFixture(base){
  const ctx={...base,fixture:options=>base.fixture({...options,enroll:scope=>enroll(base,scope)})};
  return {ctx,begin:()=>start(ctx,setup)};
