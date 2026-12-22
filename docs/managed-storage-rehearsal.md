@@ -4,7 +4,7 @@ Use the backend checkout with Node 22.18 or later and PGlite. The rehearsal crea
 
 ```bash
 set -eu
-node --test tests/managed-group-plan.test.ts tests/managed-preflight.test.ts tests/managed-bucket-probe.test.ts
+node --test tests/organization-storage.test.ts tests/managed-group-plan.test.ts tests/managed-preflight.test.ts tests/managed-bucket-probe.test.ts
 node scripts/check-managed-pilot.mjs
 node scripts/check-private-file-recovery.mjs
 ```
@@ -18,8 +18,20 @@ Both scripts resolve `@electric-sql/pglite` from the checkout or from the absolu
 - A dry run leaves no verification record. An unfinished upload prevents recording. Activation requires a prior record and another check. Changing the service switch, group status, allowance or destination revision during that check must block activation.
 - The rehearsal loses confirmation after a successful database commit. The coordinator must report an unconfirmed result. Reading the stored state determines the outcome without repeating the write.
 - With public transfers closed, direct inserts test the three database admission triggers. Suspension must block new applicant reservations, staff output reservations and transfer attempts. It keeps the existing allocation and the 100 synthetic bytes already charged. The private file recovery script separately checks release after verified deletion.
+- The organization detail response now includes the SQL projections for both storage meters. The fixture supplies membership data, access state and a synthetic subscription. The rehearsal verifies that staff receive neither meter. After expiration, the owner keeps usage and reservation totals without an active allowance or group directory.
 
-Expect five passing pilot checks and three passing recovery checks. Any error leaves the rehearsal incomplete. A pass does not establish live billing, multi-session isolation, deployment readiness or actual provider access.
+Expect six passing pilot checks and three passing recovery checks. Any error leaves the rehearsal incomplete. A pass does not establish live billing, multi-session isolation, deployment readiness or actual provider access.
+
+## Verify the owner view in Chromium
+
+With the paired frontend checkout, Playwright and Chromium available, run from the backend root in Bash.
+
+```bash
+set -eo pipefail
+node scripts/check-managed-pilot.mjs --owner-snapshots | (cd ../talaworks && node tests/browser/managed-storage-pilot.mjs)
+```
+
+This option writes only synthetic organization responses to standard output. The test sends them through the frontend client and settings screen using intercepted requests. It checks both owner layouts and a staff session. The browser also receives one deliberately inconsistent response to test recovery. The test exercises the local projection and client without deploying or calling a hosted Worker.
 
 ## Recover an interrupted operator command
 

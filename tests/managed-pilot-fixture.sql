@@ -36,8 +36,29 @@ CREATE TABLE tw_identity.storage_attempts_v2(submission_id uuid,destination_id u
 -- Test doubles for the actor, access check and current paid allowance.
 CREATE TABLE fixture(actor uuid,org uuid,allowance bigint);
 CREATE FUNCTION tw_identity.actor() RETURNS uuid LANGUAGE sql AS $$ SELECT actor FROM public.fixture $$;
-CREATE FUNCTION tw_billing_private.access_v1(uuid,uuid) RETURNS text LANGUAGE sql AS $$ SELECT 'active'::text $$;
-CREATE FUNCTION tw_billing_private.annual_term_v1(uuid) RETURNS TABLE(file_bytes text)
- LANGUAGE sql AS $$ SELECT allowance::text FROM public.fixture WHERE org=$1 $$;
+CREATE FUNCTION tw_billing_private.access_v1(uuid,uuid) RETURNS text LANGUAGE sql AS $$ SELECT CASE WHEN allowance IS NULL THEN 'expired' ELSE 'active' END FROM public.fixture WHERE org=$1 $$;
+CREATE FUNCTION tw_billing_private.annual_term_v1(uuid) RETURNS TABLE(file_bytes bigint)
+ LANGUAGE sql AS $$ SELECT allowance FROM public.fixture WHERE org=$1 AND allowance IS NOT NULL $$;
 CREATE FUNCTION tw_billing_private.paid_managed_bytes_v3(uuid,integer) RETURNS bigint
  LANGUAGE sql AS $$ SELECT allowance FROM public.fixture WHERE org=$1 AND $2=0 $$;
+
+-- The storage projections and org_detail are loaded from repository SQL.
+-- This stand-in supplies the ordinary organization and subscription envelope.
+ALTER TABLE tw_identity.memberships ADD COLUMN can_create_groups boolean DEFAULT false;
+CREATE FUNCTION tw_billing_private.storage_capacity_v1(uuid,timestamptz) RETURNS TABLE(extra_db integer)
+ LANGUAGE sql AS $$ SELECT 0 FROM public.fixture WHERE org=$1 AND allowance IS NOT NULL $$;
+CREATE FUNCTION tw_identity.org_projection(p_org uuid,p_actor uuid) RETURNS jsonb LANGUAGE sql AS $$
+ SELECT jsonb_build_object('organizationId',o.id,'displayName','Pilot workspace','status',o.status,
+  'ownerPrincipalId',o.owner_id,'retentionFloor','{}'::jsonb,
+  'memberships',jsonb_build_array(jsonb_build_object('organizationId',o.id,'principalId',p_actor,
+   'membershipId',p_actor,'displayName','Pilot member','status',m.status,
+   'orgGrants',jsonb_build_object('isOrgOwner',p_actor=o.owner_id,'manageOrgDirectory',p_actor=o.owner_id,
+    'manageOrgSettings',p_actor=o.owner_id,'manageRetentionFloor',p_actor=o.owner_id,'createGroups',m.can_create_groups))),
+  'subscription',jsonb_build_object('access',tw_billing_private.access_v1(p_org,p_actor),
+   'fileBytes',coalesce(f.allowance,0),'databaseBytes',CASE WHEN f.allowance IS NULL THEN 0 ELSE 1000000000 END,
+   'expiresAt',CASE WHEN f.allowance IS NULL THEN '2000-01-01T00:00:00Z' ELSE '2099-01-01T00:00:00Z' END,
+   'staffSeats',1,'revision',1,'priority','[]'::jsonb,'staffOrder','[]'::jsonb))
+ FROM tw_identity.organizations o JOIN public.fixture f ON f.org=o.id
+ JOIN tw_identity.memberships m ON m.org_id=o.id AND m.principal_id=p_actor
+ WHERE o.id=p_org AND m.status='active'
+$$;

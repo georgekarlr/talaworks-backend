@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
+import {projectOrganizationDetail} from '../src/http/organization-detail.ts';
 import {planManagedGroups} from '../src/storage/managed-group-plan.ts';
 import {checkManagedDestination} from '../src/storage/managed-preflight.ts';
 
@@ -24,6 +25,7 @@ async function install(){
   'BEGIN;',read('../tests/managed-pilot-fixture.sql'),
   section('d2-attachment-planning-candidate','create table tw_identity.attachment_destinations(','create table tw_identity.group_attachment_plans('),
   section('d2-output-staging-candidate','create function tw_identity.destination_charged_bytes','create or replace function tw_identity.reserve_attachment'),
+  section('effective-database-capacity','CREATE OR REPLACE FUNCTION tw_identity.organization_database_capacity_v1','CREATE OR REPLACE FUNCTION tw_identity.guard_data_only_quota_activation_v2'),
   section(quota,'CREATE OR REPLACE FUNCTION tw_identity.guard_data_only_quota_activation_v2','DROP TRIGGER quota_data_only_activation_v2'),
   section(quota,'CREATE TRIGGER quota_data_only_activation_v2','REVOKE ALL ON FUNCTION tw_identity.enable_paid_file_quota_v3'),
   ...['managed-file-capacity','managed-preflight','managed-activation','managed-admission','20261217185634_managed_storage_inventory_v1'].map(sql),
@@ -31,6 +33,16 @@ async function install(){
  ].join('\n'));
 }
 
+const exportViews=process.argv.includes('--owner-snapshots');
+const report=exportViews?console.error:console.log;
+const views={};
+async function capture(label){
+ const raw=await one('select tw_identity.org_detail($1) v',[org]);
+ const detail=projectOrganizationDetail(raw,org);
+ assert.doesNotMatch(JSON.stringify(detail),/fixture-account|fixture-bucket|fingerprint|keyId|destinationId/);
+ views[label]=detail;
+ return detail;
+}
 const [org,group,dest,owner,other,submission,draft]=Array.from({length:7},()=>randomUUID());
 const target={orgId:org,groupId:group,destinationId:dest};
 const ids=[org,group,dest];
@@ -60,21 +72,26 @@ async function seed(){
  await query("insert into tw_identity.groups values($1,$2,$3,'Records','active')",[group,org,owner]);
  await query("insert into tw_identity.group_grants values($1,$2,$3,'Owner')",[org,group,owner]);
  await query('insert into tw_identity.organization_database_quota_v1(org_id) values($1)',[org]);
- await ownerStage('unassigned');
  await assert.rejects(stage(),/Current paid allowance required/);
  await query('update fixture set allowance=1000000000');
+ await ownerStage('unassigned');
+ await capture('unassigned');
  await assert.rejects(enroll(),/Initial file quota enrollment unavailable/);
  await stage();
  await ownerStage('assigned');
  assert.equal((await plan()).scopes[0].namePrefix,undefined);
  await enroll();
+ await capture('assigned');
  const [entry]=(await plan()).scopes;
  assert.equal(entry.status,'binding-matches');
  assert.equal(entry.namePrefix,full);
+ await query("insert into tw_identity.memberships values($1,$2,'active')",[org,other]);
  await query('update fixture set actor=$1',[other]);
+ const staff=await capture('staff');
+ assert.ok(!('managedFiles' in staff||'databaseCapacity' in staff));
  await assert.rejects(meter(),/Owner required/);
  await query('update fixture set actor=$1',[owner]);
- console.log('PASS staged allocation, quota enrollment, scoped inventory and owner-only visibility');
+ report('PASS staged allocation, quota enrollment, scoped inventory and owner-only visibility');
 }
 
 // Each database call is a separate transaction. The fixture can change the
@@ -136,8 +153,9 @@ async function verify(){
  await blocked(true,{unfinished:true},sequence.slice(0,-1));
  await ownerStage('assigned');
  await complete(true,'recorded');
+ await capture('checked');
  await ownerStage('checked');
- console.log('PASS dry run left no record, unfinished upload blocked recording and verified folder stayed disabled');
+ report('PASS dry run left no record, unfinished upload blocked recording and verified folder stayed disabled');
 
  // Simulate a service switch changing while the provider request is pending.
  await blocked('activate',{duringLookup:()=>query('update tw_identity.data_intake_gate set attachment_transfers_enabled=true')},sequence);
@@ -154,7 +172,7 @@ async function verify(){
  // Even an identical value in a replacement row invalidates the first snapshot.
  await blocked('activate',{duringLookup:()=>query('update tw_identity.attachment_destinations set quota_bytes=quota_bytes')},sequence);
  await ownerStage('checked');
- console.log('PASS switch change, group pause, allowance reduction and stale revision prevented activation');
+ report('PASS switch change, group pause, allowance reduction and stale revision prevented activation');
 
  await blocked('activate',{loseReply:true},sequence);
  // The commit landed. Reconcile by reading the state, never by repeating the write.
@@ -164,7 +182,7 @@ async function verify(){
  await ownerStage('checked');
  await complete('activate','activated');
  await ownerStage('activated');
- console.log('PASS lost activation reply reconciled by readback, suspension and explicit activation with transfers closed');
+ report('PASS lost activation reply reconciled by readback, suspension and explicit activation with transfers closed');
 }
 
 // Exercise only the database admission triggers. No public route is enabled.
@@ -178,16 +196,31 @@ async function admission(){
  ];
  for(const insert of paths)await insert();
  await ownerStage('activated','100');
+ await capture('activated');
+ await query("update tw_identity.groups set status='paused'");
+ const paused=await capture('paused');
+ assert.equal(paused.managedFiles.verifiedGroups,0);
+ await query("update tw_identity.groups set status='active'");
  await query('select tw_identity.suspend_managed_group_v1($1,$2,$3)',ids);
  for(const insert of paths)await assert.rejects(insert(),/Managed storage unavailable for this group/);
  await ownerStage('checked','100');
+ await capture('suspended');
  await blocked('activate',{},['start']);
  assert.equal((await meter()).allocatedBytes,'600000000');
- console.log('PASS suspension blocked all three new-work paths and retained charges for both reservations');
+ report('PASS suspension blocked all three new-work paths and retained charges for both reservations');
 }
 try{
  await install();
  await seed();
  await verify();
  await admission();
+ await query('update tw_identity.organization_database_quota_v1 set used_bytes=80,reserved_bytes=20');
+ await query('update fixture set allowance=null');
+ const expired=await capture('expired');
+ assert.equal(expired.databaseCapacity.enforcementEnabled,true);
+ assert.equal(expired.databaseCapacity.limitBytes,null);
+ assert.equal(expired.managedFiles.chargedBytes,'100');
+ assert.equal(expired.managedFiles.groups,undefined);
+ report('PASS owner and staff projections, paused group and retained usage after expiration');
+ if(exportViews)process.stdout.write(JSON.stringify(views)+'\n');
 }finally{await db.close();}
