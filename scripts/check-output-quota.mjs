@@ -9,18 +9,19 @@ import {prepared,checkSuccessiveExpiry} from './check-output-renewal.mjs';
 
 const core='hosted-organization-database-quota-13d17',ledger='hosted-canonical-ledger-13d10g';
 const files='hosted-paid-file-quota-admission-13d20h',atomic='hosted-atomic-removal-finalization-13d20f';
-const tables=['organizations','memberships','groups','intake_rule_versions','data_submissions',
+const tables=['group_applicants','group_attachment_plans','group_grants','group_intake_settings',
+ 'invitations','attachment_rule_versions','multipart_upload_parts','organizations','memberships','groups','intake_rule_versions','data_submissions',
  'data_case_events','data_case_workflow','audit','approval_output_rule_versions','approval_output_drafts',
  'approval_output_reservations','approval_output_releases','attachment_destinations','attachment_reservations',
  'attachment_transfer_attempts','committed_attachments','byos_destination_bindings','managed_destination_bindings',
  'multipart_upload_sessions','storage_attempts_v2','storage_dispatch_v2','storage_object_identity_v2',
  'storage_recovery_jobs_v2','storage_removal_jobs_v3','storage_destination_budget_v2'];
 
-async function install(ctx){
+async function install(ctx,options){
  const {db,read,section,sql}=ctx;
- await cleanup(ctx);
+ await cleanup(ctx,options);
  await multipart(ctx);
- const key=await inspection(ctx);
+ const key=await inspection(ctx,options);
  const ddl=sql(core)+'\n'+sql(atomic);
  const triggers=tables.map(name=>{
   const line=ddl.split('\n').find(x=>x.startsWith('CREATE TRIGGER zz_database_quota_v1 AFTER INSERT OR UPDATE OR DELETE ON tw_identity.'+name+' '));
@@ -63,10 +64,14 @@ async function enroll({query},{org,group,destination,slot}){
 
 const remaining=(ctx,f)=>ctx.one('select remaining_bytes::int v from tw_identity.database_attempt_completion_v1 where attempt_id=$1',[f.c.attemptId]);
 
+export {install,audit,remaining,metered,tables};
+export function quotaFixture(base){
+ const ctx={...base,fixture:options=>base.fixture({...options,enroll:scope=>enroll(base,scope)})};
+ return {ctx,begin:()=>start(ctx,setup)};
+}
 export async function checkOutputQuota(base){
  const key=await install(base);
- const ctx={...base,fixture:options=>base.fixture({...options,enroll:scope=>enroll(base,scope)})};
- const begin=()=>start(ctx,setup);
+ const {ctx,begin}=quotaFixture(base);
  await ctx.db.exec('begin');
  try{
   const before=await unused(ctx,begin);
@@ -104,7 +109,9 @@ function owner(table){
   return '(select org_id from tw_identity.attachment_destinations where id=t.destination_id)';
  if(['attachment_transfer_attempts','committed_attachments'].includes(table))
   return '(select org_id from tw_identity.attachment_reservations where id=t.reservation_id)';
- if(['storage_dispatch_v2','storage_recovery_jobs_v2'].includes(table))
+ if(table==='multipart_upload_parts')
+  return '(select s.org_id from tw_identity.multipart_upload_sessions m join tw_identity.data_submissions s on s.id=m.submission_id where m.id=t.session_id)';
+ if(['storage_dispatch_v2','storage_recovery_jobs_v2','storage_removal_jobs_v3'].includes(table))
   return '(select s.org_id from tw_identity.storage_attempts_v2 a join tw_identity.data_submissions s on s.id=a.submission_id where a.attempt_id=t.attempt_id)';
  if(['approval_output_drafts','approval_output_releases','data_case_workflow','data_case_events','storage_attempts_v2','multipart_upload_sessions'].includes(table))
   return '(select org_id from tw_identity.data_submissions where id=t.submission_id)';

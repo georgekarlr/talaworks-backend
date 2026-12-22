@@ -42,13 +42,29 @@ export async function localPostgres(){
    throw e;
   }
   running=true;
-  for(let n=0;n<2;n++){
-   const client=new Client({host,port,password,database:'postgres',user:'postgres',ssl:false,statement_timeout:10000});
+  const connect=async database=>{
+   const client=new Client({host,port,password,database,user:'postgres',ssl:false,statement_timeout:10000});
    await client.connect();
-   clients.push(client);
+   return client;
+  };
+  let current='postgres';
+  async function open(name){
+   current=name;
+   for(let n=0;n<2;n++)clients.push(await connect(name));
   }
-  const [primary,peer]=clients;
-  return {query:(...args)=>primary.query(...args),exec:sql=>primary.query(sql),peer,close};
+  // Copy a closed fixture database inside this throwaway cluster only.
+  async function fork(name,source=current){
+   assert.match(name,/^review_[a-z_]+$/);
+   assert.match(source,/^(postgres|review_[a-z_]+)$/);
+   await Promise.all(clients.splice(0).map(c=>c.end()));
+   const admin=await connect('template1');
+   try{await admin.query('create database '+name+' template '+source);}
+   finally{await admin.end();}
+   await open(name);
+  }
+  await open(current);
+  return {query:(...args)=>clients[0].query(...args),exec:sql=>clients[0].query(sql),
+   get peer(){return clients[1];},fork,close};
  }catch(e){await close();throw e;}
 }
 

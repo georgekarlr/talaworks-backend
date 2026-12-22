@@ -4,7 +4,7 @@ import {randomBytes,randomUUID} from 'node:crypto';
 import {createOutputInspection} from '../src/storage/output-inspection.ts';
 import {createUserRecoveryInspection} from '../src/storage/user-recovery-inspection.ts';
 
-async function install({db,section,sql,one,query,read}){
+async function install({db,section,sql,one,query,read},{baselineOnly=false}={}){
  const history='hosted-canonical-retention-inspection-13d10k';
  const signed='hosted-user-recovery-inspection-13d21c';
  await db.exec([
@@ -17,6 +17,7 @@ async function install({db,section,sql,one,query,read}){
   `revoke all on all functions in schema tw_attachment_http_private from public;
    revoke all on function public.tw_user_recovery_open_v4(text,text),public.tw_user_recovery_observe_v4(text,text) from public;`
  ].join('\n'));
+ if(baselineOnly)return;
  const candidate=sql('d2-output-inspection-candidate');
  await assert.rejects(db.exec(candidate),/Inactive output inspection/);
  await db.exec('rollback;update tw_identity.data_intake_gate set staff_output_cleanup_worker_enabled=false,staff_output_transfers_enabled=false');
@@ -25,6 +26,10 @@ async function install({db,section,sql,one,query,read}){
   and p.proname like '%output_inspection%v4' and not exists(select from pg_roles r
   where r.rolname in ('anon','authenticated','authenticator','service_role','tw_attachment_service','tw_attachment_cleanup')
    and (has_function_privilege(r.oid,p.oid,'execute') or has_table_privilege(r.oid,'tw_identity.output_inspection_requests_v4','select,insert,update,delete')))`),5);
+ return grantInspectionFixture({db,query});
+}
+
+export async function grantInspectionFixture({db,query}){
  const key=randomBytes(32);
  await query('insert into tw_attachment_http_private.user_storage_proof_key values(true,$1)',[key]);
  await db.exec(`grant execute on function tw_identity.request_output_inspection_v4(uuid,integer,boolean),

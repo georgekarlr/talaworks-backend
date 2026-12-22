@@ -13,3 +13,13 @@ alter table tw_identity.attachment_destinations add column mode text default 'ta
 create table tw_identity.managed_destination_bindings(destination_id uuid primary key);
 create table tw_identity.byos_destination_bindings(destination_id uuid primary key);
 alter table tw_identity.multipart_upload_sessions add column submission_id uuid;
+
+-- Empty relations included so missing meters also fail the populated rehearsal.
+alter table tw_identity.multipart_upload_sessions add column id uuid;
+create table tw_identity.multipart_upload_parts(session_id uuid);
+create table tw_identity.attachment_rule_versions(org_id uuid);
+create table tw_identity.group_applicants(org_id uuid);
+create table tw_identity.group_attachment_plans(org_id uuid,mode text);
+create table tw_identity.group_grants(org_id uuid);
+create table tw_identity.group_intake_settings(org_id uuid);
+create table tw_identity.invitations(org_id uuid);

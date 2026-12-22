@@ -1,5 +1,6 @@
 -- Disposable review only, after output inspection and the 13D20H file policy.
--- Requires an empty replacement history. No backfill or operational grants.
+-- Empty by default. Only the disposable upgrade rehearsal selects a populated
+-- baseline in its transaction. No operational grants or provider changes.
 begin;
 set local lock_timeout='5s';
 set local statement_timeout='30s';
@@ -16,18 +17,31 @@ declare
  scope_fn regprocedure:='tw_identity.database_quota_scope_v1(text,jsonb)'::regprocedure;
  meter_fn regprocedure:='tw_identity.account_database_quota_v1()'::regprocedure;
  completion_fn regprocedure:='tw_identity.file_quota_completion_v3(text,text,jsonb,jsonb,uuid,bigint)'::regprocedure;
+ baseline text:=nullif(current_setting('tw.output_quota_baseline',true),'');
  body text;
 begin
  if current_user<>'postgres' or session_user<>'postgres'
  or not exists(select from tw_identity.data_intake_gate where singleton and not staff_output_transfers_enabled
   and not staff_output_cleanup_worker_enabled)
- or exists(select from tw_identity.organization_database_quota_v1 where enforcement_enabled)
- or exists(select from tw_identity.output_unused_claims_v4)
- or exists(select from tw_identity.output_inspection_requests_v4)
- or exists(select from tw_identity.approval_output_reservations)
- or exists(select from tw_identity.storage_removal_jobs_v3)
+ or (baseline is null and (
+    exists(select from tw_identity.organization_database_quota_v1 where enforcement_enabled)
+    or exists(select from tw_identity.output_unused_claims_v4)
+    or exists(select from tw_identity.output_inspection_requests_v4)
+    or exists(select from tw_identity.approval_output_reservations)
+    or exists(select from tw_identity.storage_removal_jobs_v3)))
  or tw_identity.output_history_guarded_v4() is distinct from true
  then raise exception 'Inactive output quota review required';end if;
+ if baseline is not null and (
+    baseline not in ('before_replacement','before_quota')
+    or exists(select from tw_identity.data_intake_gate g, lateral jsonb_each(to_jsonb(g)) flag
+      where flag.key~'enabled$' and flag.value is distinct from 'false'::jsonb)
+    or (baseline='before_replacement' and (
+     exists(select from tw_identity.approval_output_reservations where replaces_id is not null or replaces_revision is not null)
+     or exists(select from tw_identity.storage_removal_jobs_v3 where output_reservation_id is not null
+       or output_acknowledged_at is not null or output_renewals is not null)
+     or exists(select from tw_identity.output_unused_claims_v4)
+     or exists(select from tw_identity.output_inspection_requests_v4)))
+ ) then raise exception 'Invalid populated output quota baseline or open gate';end if;
  if (select count(*) from pg_proc p join (values
   (scope_fn,'08d9c8946b7a0cda1dda66dd0734ac1a',false),
   (meter_fn,'efd3b2cbb0163850d74ec45f6cb806ce',true),
@@ -115,4 +129,133 @@ create trigger zz_database_quota_v1 after insert or update or delete on tw_ident
  for each row execute function tw_identity.account_database_quota_v1();
 create trigger zz_database_quota_v1 after insert or update or delete on tw_identity.output_inspection_requests_v4
  for each row execute function tw_identity.account_database_quota_v1();
+
+-- The original meter serializes each whole row in UTC. Even a nullable column
+-- changes that size. Reconstruct the exact old shape before accepting a delta.
+set local timezone='UTC';
+set local datestyle='ISO, YMD';
+do $reconcile$
+declare
+ baseline text:=nullif(current_setting('tw.output_quota_baseline',true),'');
+ inventory constant text[]:=array[
+  'approval_output_drafts','approval_output_releases','approval_output_reservations','approval_output_rule_versions',
+  'attachment_destinations','attachment_reservations','attachment_rule_versions','attachment_transfer_attempts',
+  'audit','byos_destination_bindings','committed_attachments','data_case_events','data_case_workflow',
+  'data_submissions','group_applicants','group_attachment_plans','group_grants','group_intake_settings','groups',
+  'intake_rule_versions','invitations','managed_destination_bindings','memberships','multipart_upload_parts',
+  'multipart_upload_sessions','organizations','storage_attempts_v2','storage_destination_budget_v2',
+  'storage_dispatch_v2','storage_object_identity_v2','storage_recovery_jobs_v2','storage_removal_jobs_v3',
+  'output_inspection_requests_v4','output_unused_claims_v4'];
+ relation text;
+ omitted text[];
+begin
+ if baseline is null then return;end if;
+ lock table tw_identity.database_attempt_completion_v1,tw_identity.database_case_completion_v1 in share row exclusive mode;
+ foreach relation in array inventory loop
+  execute format('lock table tw_identity.%I in share row exclusive mode',relation);
+ end loop;
+ if (select count(*) from pg_trigger where tgfoid='tw_identity.account_database_quota_v1()'::regprocedure)<>cardinality(inventory)
+ or (select count(*) from pg_trigger t join pg_class r on r.oid=t.tgrelid
+     where r.relnamespace='tw_identity'::regnamespace and r.relname=any(inventory)
+      and t.tgfoid='tw_identity.account_database_quota_v1()'::regprocedure
+      and t.tgname='zz_database_quota_v1' and t.tgtype=29 and t.tgenabled='O' and t.tgqual is null)<>cardinality(inventory)
+ or tw_identity.output_history_guarded_v4() is distinct from true
+ or (select count(*) from pg_trigger t join (values
+    ('tw_identity.output_unused_claims_v4'::regclass,'unused_claim_immutable_v4',27),
+    ('tw_identity.output_unused_claims_v4','unused_claim_no_truncate_v4',34),
+    ('tw_identity.output_inspection_requests_v4','output_inspection_fixed_v4',27),
+    ('tw_identity.output_inspection_requests_v4','output_inspection_history_v4',34)
+   ) expected(rel,name,kind) on t.tgrelid=expected.rel and t.tgname=expected.name and t.tgtype=expected.kind
+   where t.tgfoid='tw_identity.storage_deny_history_change_v2()'::regprocedure
+     and t.tgenabled='O' and t.tgqual is null)<>4
+ then raise exception 'Incomplete output accounting inventory';end if;
+
+ create temporary table output_totals_v4(
+  org_id uuid primary key, old_used bigint not null, new_used bigint not null,
+  held bigint not null default 0, retired bigint not null default 0
+ ) on commit drop;
+ foreach relation in array inventory loop
+  omitted:=case
+   when baseline='before_replacement' and relation='approval_output_reservations'
+    then array['replaces_id','replaces_revision']
+   when baseline='before_replacement' and relation='storage_removal_jobs_v3'
+    then array['output_reservation_id','output_acknowledged_at','output_renewals']
+   else '{}'::text[] end;
+  execute format($scan$
+   insert into pg_temp.output_totals_v4 as totals(org_id,old_used,new_used)
+   select scope,case when $2 then 0 else sum(octet_length(convert_to((j-$1)::text,'UTF8'))) end,
+     sum(octet_length(convert_to(j::text,'UTF8')))
+   from (select tw_identity.database_quota_scope_v1(%L,to_jsonb(r)) scope,to_jsonb(r) j
+         from tw_identity.%I r) records
+   where scope is not null group by scope
+   on conflict(org_id) do update set old_used=totals.old_used+excluded.old_used,
+     new_used=totals.new_used+excluded.new_used
+  $scan$,relation,relation) using omitted,relation in ('output_inspection_requests_v4','output_unused_claims_v4');
+ end loop;
+
+ if exists(select from tw_identity.storage_attempts_v2 a
+   join tw_identity.data_submissions s on s.id=a.submission_id
+   left join tw_identity.database_attempt_completion_v1 h on h.attempt_id=a.attempt_id
+   where h.org_id is distinct from s.org_id)
+ or exists(select from tw_identity.database_case_completion_v1 h
+   left join tw_identity.data_submissions s on s.id=h.submission_id where h.org_id is distinct from s.org_id)
+ then raise exception 'Output completion scope mismatch';end if;
+ update pg_temp.output_totals_v4 t set held=h.bytes from (
+  select org_id,sum(remaining_bytes) bytes from (
+    select org_id,remaining_bytes from tw_identity.database_attempt_completion_v1
+    union all select org_id,remaining_bytes from tw_identity.database_case_completion_v1
+  ) balances group by org_id
+ ) h where h.org_id=t.org_id;
+ if exists(select from pg_temp.output_totals_v4 t full join tw_identity.organization_database_quota_v1 q using(org_id)
+  where q.used_bytes is distinct from t.old_used or q.reserved_bytes is distinct from t.held)
+ then raise exception 'Unexplained output quota drift';end if;
+
+ -- A history row must point to the same attempt through both foreign keys.
+ if exists(select from tw_identity.output_inspection_requests_v4 i where not exists(
+   select from tw_identity.storage_dispatch_v2 x
+   join tw_identity.storage_attempts_v2 a on a.attempt_id=x.attempt_id
+   join tw_identity.approval_output_reservations r on r.id=a.output_reservation_id and r.attempt_id=a.attempt_id
+   join tw_identity.approval_output_drafts d on d.id=r.draft_id and d.id=a.output_draft_id
+   where x.operation_id=i.operation_id and r.id=i.reservation_id and a.submission_id=d.submission_id
+    and r.replaces_id is not null and r.replaces_revision=i.revision and a.draft_revision=i.revision
+ )) then raise exception 'Unverified historical output inspection';end if;
+ -- Validate the settled history, independent of the original user's session.
+ -- A later draft revision is allowed. No amount of elapsed time proves non-use.
+ if exists(select from tw_identity.storage_attempts_v2 a where a.phase='reserved' and a.cleaned_at is not null
+   and not exists(select from tw_identity.output_unused_claims_v4 c where c.attempt_id=a.attempt_id))
+ or exists(select from tw_identity.output_unused_claims_v4 c where not exists(
+  select from tw_identity.storage_attempts_v2 a
+  join tw_identity.approval_output_reservations r on r.id=a.output_reservation_id and r.attempt_id=a.attempt_id
+  join tw_identity.approval_output_drafts d on d.id=r.draft_id and d.id=a.output_draft_id
+  join tw_identity.approval_output_reservations orig on orig.id=r.replaces_id and orig.draft_id=d.id
+   and orig.destination_id=r.destination_id and orig.slot_id=r.slot_id and orig.committed_at is not null
+  where a.attempt_id=c.attempt_id and r.id=c.reservation_id and a.submission_id=d.submission_id
+   and a.actor_id=d.author_id and a.case_revision=d.case_revision and r.claim_revision=a.draft_revision
+   and (a.slot_id,a.destination_id,a.object_id,a.expected_bytes,a.expected_sha256,a.expected_mime,a.expires_at)
+     =(r.slot_id,r.destination_id,r.object_id,r.expected_bytes,r.expected_sha256,r.expected_mime,r.expires_at)
+   and r.replaces_revision=a.draft_revision and r.replaces_id is not null and d.revision>a.draft_revision
+   and a.phase='reserved' and a.provider_session is null and a.generation is null and a.published_at is null
+   and r.committed_at is null and r.cleanup_key is null and r.generation is null
+   and a.cleaned_at=c.cancelled_at and a.recovery_frozen_at=c.cancelled_at and r.released_at=c.cancelled_at
+   and not exists(select from tw_identity.storage_dispatch_v2 x where x.attempt_id=a.attempt_id)
+   and not exists(select from tw_identity.multipart_upload_sessions m
+    where m.output_reservation_id=r.id or m.object_id=r.object_id)
+ )) then raise exception 'Unverified historical output cancellation';end if;
+
+ update pg_temp.output_totals_v4 t set retired=h.bytes from (
+  select org_id,sum(remaining_bytes) bytes from tw_identity.database_attempt_completion_v1
+   join tw_identity.output_unused_claims_v4 using(attempt_id) group by org_id
+ ) h where h.org_id=t.org_id;
+ if exists(select from pg_temp.output_totals_v4 t join tw_identity.organization_database_quota_v1 q using(org_id)
+   where q.enforcement_enabled and t.new_used-t.retired>t.old_used and t.new_used+t.held-t.retired>q.limit_bytes)
+ then raise exception 'Output quota upgrade exceeds available capacity';end if;
+
+ update tw_identity.database_attempt_completion_v1 h set remaining_bytes=0
+ from tw_identity.output_unused_claims_v4 c where h.attempt_id=c.attempt_id and h.remaining_bytes>0;
+ update tw_identity.organization_database_quota_v1 q set used_bytes=t.new_used,reserved_bytes=t.held-t.retired
+ from pg_temp.output_totals_v4 t where q.org_id=t.org_id and (t.old_used<>t.new_used or t.retired<>0);
+ if exists(select from pg_temp.output_totals_v4 t join tw_identity.organization_database_quota_v1 q using(org_id)
+   where q.used_bytes<>t.new_used or q.reserved_bytes<>t.held-t.retired)
+ then raise exception 'Output quota reconciliation failed';end if;
+end $reconcile$;
 commit;

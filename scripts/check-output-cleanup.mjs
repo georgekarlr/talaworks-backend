@@ -8,7 +8,7 @@ import {checkOutputRenewal} from './check-output-renewal.mjs';
 import {checkOutputRecovery} from './check-output-recovery.mjs';
 import {createRemovalFinalization} from '../src/storage/removal-finalization.ts';
 
-async function install({db,section,read,sql,one}){
+async function install({db,section,read,sql,one},{baselineOnly=false}={}){
  const ledger='hosted-canonical-ledger-13d10g',removal='hosted-closed-removal-authorization-13d20e';
  const atomic='hosted-atomic-removal-finalization-13d20f';
  await db.exec([
@@ -29,6 +29,7 @@ async function install({db,section,read,sql,one}){
   section('hosted-canonical-retention-inspection-13d10k','CREATE TRIGGER storage_retain_applicant_charge_v2','CREATE TRIGGER storage_retain_output_charge_v2'),
   sql('review-removal-replay-alias-phase-49d11')
  ].join('\n'));
+ if(baselineOnly)return;
  const candidate=sql('d2-output-cleanup-candidate');
  await assert.rejects(db.exec(candidate),/Inactive output cleanup/);
  await db.exec('rollback;update tw_identity.data_intake_gate set staff_output_cleanup_worker_enabled=false,staff_output_transfers_enabled=false');
@@ -47,6 +48,10 @@ async function install({db,section,read,sql,one}){
   where n.nspname='tw_identity' and p.proname like '%_v4'
    and not exists(select from pg_roles r where r.rolname in ('anon','authenticated','service_role','authenticator','tw_attachment_service','tw_attachment_cleanup')
    and has_function_privilege(r.oid,p.oid,'execute'))`),24);
+ return grantCleanupFixture({db});
+}
+
+export async function grantCleanupFixture({db}){
  // Only the disposable fixture exposes these functions for role checks.
  await db.exec(`grant execute on function tw_identity.cancel_unused_replacement_v4(uuid,uuid,uuid,integer,boolean),
   tw_identity.request_output_cleanup_v4(uuid,uuid,integer,boolean),

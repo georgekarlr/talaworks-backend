@@ -5,7 +5,8 @@ import {readFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
 
 const quota=process.argv.includes('--quota');
-const pg=quota||process.argv.includes('--concurrency')?await import('./output-replacement-postgres.mjs'):null;
+const upgrade=process.argv.includes('--upgrade');
+const pg=upgrade||quota||process.argv.includes('--concurrency')?await import('./output-replacement-postgres.mjs'):null;
 function memoryDatabase(){
  const {PGlite}=createRequire(import.meta.url)(process.env.TALAWORKS_TEST_PGLITE||'@electric-sql/pglite');
  return new PGlite();
@@ -49,6 +50,7 @@ async function install(){
   section('hosted-atomic-removal-finalization-13d20f','CREATE OR REPLACE FUNCTION tw_identity.storage_retain_attempt_charge_v2','CREATE OR REPLACE FUNCTION tw_identity.removal_target_v3'),
   section('hosted-canonical-retention-inspection-13d10k','CREATE TRIGGER storage_retain_output_charge_v2','CREATE TABLE tw_identity.storage_recovery_jobs_v2'),
  ].join('\n'));
+ if(upgrade)return;
  const candidate=sql('d2-output-replacement-candidate');
  await assert.rejects(db.exec(candidate),/Disable staff transfers/);
  await db.exec('rollback;update tw_identity.data_intake_gate set staff_output_transfers_enabled=false');
@@ -250,7 +252,10 @@ async function checkSwap(){
 try{
  await install();
  const ctx={db,fixture,query,one,act,sql,section,read,overlap:pg?.overlap};
- if(quota){
+ if(upgrade){
+  const {checkOutputUpgrade}=await import('./check-output-upgrade.mjs');
+  await checkOutputUpgrade(ctx);
+ }else if(quota){
   const {checkOutputQuota}=await import('./check-output-quota.mjs');
   await checkOutputQuota(ctx);
  }else{

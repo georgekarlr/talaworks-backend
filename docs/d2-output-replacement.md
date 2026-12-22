@@ -17,7 +17,7 @@ Verification still belongs to the existing publication command. The database mar
 | Verified swap, cleanup pending | Replacement | 100 | Blocked |
 | Confirmed cleanup | Replacement | 60 | Available to approver |
 
-All test modes use synthetic identities, destination bindings and provider responses. They exercise the repository’s draft, verification, readiness, release, applicant listing and charge retention functions. PostgreSQL also exercises multipart publication. Neither mode certifies deployed service access, live object deletion or the full hosted quota system.
+All test modes use synthetic identities, destination bindings and provider responses. They exercise the repository’s draft, verification, readiness, release, applicant listing and charge retention functions. PostgreSQL also exercises multipart publication. These checks do not certify deployed service access, live object deletion or the full hosted quota system.
 
 ## Run from the backend checkout
 
@@ -142,7 +142,7 @@ node scripts/check-output-replacement.mjs --quota
 
 The suite loads the repository’s organization meter, object registry, case and attempt reserves, enrollment checks and file admission policy. It first reproduces the old cancellation behavior in a transaction and rolls it back. An unused multipart replacement left about 80 KB reserved in the database even though its file bytes were released. The exact number depends on the stored row lengths.
 
-The [quota candidate](sql/d2-output-quota-candidate.sql) extends the reviewed accounting functions and adds triggers for cancellation receipts and inspection requests. It requires inactive staff transfers and cleanup, disabled quota enforcement and empty output reservation, removal job and replacement history tables. It does not repair existing records.
+The [quota candidate](sql/d2-output-quota-candidate.sql) extends the reviewed accounting functions and adds triggers for cancellation receipts and inspection requests. By default it requires inactive staff transfers and cleanup, disabled quota enforcement and empty output reservation, removal job and replacement history tables. The populated rehearsal below selects a specific starting schema inside a single transaction.
 
 | Event | File storage | Organization database |
 | --- | --- | --- |
@@ -152,7 +152,28 @@ The [quota candidate](sql/d2-output-quota-candidate.sql) extends the reviewed ac
 | Replacement published | Retain both reservations pending cleanup | Return the unused completion reserve after publication |
 | Original deletion confirmed | Release the original once | Keep the records and charge their actual size |
 
-The suite checks the organization totals against an independent sum of UTF-8 JSON row sizes across 27 tables and the remaining case and attempt balances. It uses a reversible usage offset to test the capacity ceiling. It also checks an expired term, rollback to a savepoint, repeated approvals, a lost inspection reply, simultaneous cancellations, competing dispatch and isolation between organizations. The 15 PostgreSQL groups include setup and regression checks shared with the other runs.
+The suite checks the organization totals against an independent sum of UTF-8 JSON row sizes across 34 tables and the remaining case and attempt balances. It uses a reversible usage offset to test the capacity ceiling. It also checks an expired term, rollback to a savepoint, repeated approvals, a lost inspection reply, simultaneous cancellations, competing dispatch and isolation between organizations. The 15 PostgreSQL groups include setup and regression checks shared with the other runs.
+
+## Populated upgrade rehearsal
+
+Run the [populated checks](../scripts/check-output-upgrade.mjs) with the same local PostgreSQL prerequisites. The runner starts a fresh cluster and creates copies from closed databases in that cluster. It accepts no hosted database address.
+
+```bash
+node scripts/check-output-replacement.mjs --upgrade
+```
+
+PostgreSQL 17.12 passed 14 groups including two shared fixture checks. The two starting points use different accounting rules.
+
+| Starting records | How the rehearsal checks them | Result |
+| --- | --- | --- |
+| A published multipart draft and an approved case before replacement support | Apply replacement, cleanup, recovery, renewal, inspection and quota in one transaction. Reconstruct the old row sizes by excluding the two new reservation fields and three new removal fields. | Staff and applicant views, attachment identity and both destinations’ charges survived. The new fields added database usage even where their values were null. |
+| Cancellations, a dispatched attempt, an inspected unknown write and renewed cleanup approval before the quota correction | Count the two previously unmetered history tables. Match the reservation, draft, attempt, timestamps and absence of dispatch or legacy multipart activity before returning any reserve. | A verified unused cancellation returned about 80 KB. Dispatched and uncertain attempts retained their balances. File charges, approval history and cancellation retries stayed consistent. |
+
+The migration checks the installed accounting functions, locks all 34 metered tables and compares each organization’s old usage and completion reserves with its records. Only exact matches qualify. It updates database counters and verified unused completion balances without changing storage objects or business records. The test calculates the resulting totals independently. Seven ancillary tables have empty fixture definitions so their triggers can be checked without claiming coverage of their business workflows.
+
+An open gate, incorrect starting schema, disabled meter, one-byte discrepancy, mismatched timestamp, cross-organization link or insufficient capacity stopped the transaction. The capacity test changes the limit only in a discarded copy. A deliberate error after the updates rolled back both the schema and balances. A fresh copy of the original database matched the frozen records, function definitions, access lists and triggers. Reapplying the correction was rejected.
+
+These copies share cluster roles. The rehearsal does not verify an independent archive restore, the full hosted schema, live account data, provider inventory or lock times at production volume. The earlier migration guards still reject active removal work, existing recovery jobs and installed inspection proof keys. Keep those guards intact. A hosted rehearsal needs an isolated restore with its actual schema and an inventory of any incompatible records before changing the installation sequence.
 
 ## Remaining verification
 
