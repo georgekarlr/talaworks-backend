@@ -14,6 +14,18 @@ Authorized service account -> existing protected role-specific config
  -> fixed redacted result (not a live upload or cleanup proof)
 ```
 
+## Managed bucket check before enrollment
+
+An operator can check the [bucket metadata](https://www.backblaze.com/apidocs/b2-list-buckets) before there is a group, destination or database connection. This optional check only verifies the selected private bucket and effective default encryption for new uploads. It cannot inspect existing objects, prove cleanup, register a destination or enable a file service.
+
+1. Run `node --test tests/managed-bucket-probe.test.ts` locally with synthetic responses. This requires no provider credentials.
+2. For live verification, use an approved isolated runner. Independently confirm the target account ID, bucket ID and exact bucket name. Keep all application services and transfer switches off on that runner. Keep TLS verification on.
+3. Use a separate [application key](https://www.backblaze.com/apidocs/b2-create-key) limited to this one bucket with exactly `listBuckets` and `readBucketEncryption` and no file prefix. Never add these permissions to a file key. The operator supplies a protected regular file containing one JSON object with five string fields, `accountId`, `bucketId`, `bucketName`, `keyId` and `applicationKey`. Limit the file to 16 KiB and owner access only. Keep credentials out of the repository, arguments, chat, CI and logs.
+4. Set `TALAWORKS_MANAGED_BUCKET_PROBE_FILE` to the absolute path of that file. Set `TALAWORKS_MANAGED_BUCKET_PROBE_REVIEWED=true` only for this approved run. Run `npm run --silent verify-managed-bucket -- --check` from the backend checkout. No database, transfer or cleanup credentials are needed.
+5. Exit code 0 means the [authorization](https://www.backblaze.com/apidocs/b2-authorize-account) and bucket lookup agreed on the target, the bucket is private, and the provider reported SSE-B2 with AES256. Exit code 64 means invalid arguments. Exit code 1 leaves the result unconfirmed, including when encryption metadata is hidden. Review the protected configuration before another attempt. Record only the reviewed revision, time and redacted outcome. Remove the temporary secret mount after the run.
+
+The next section applies separately to a registered destination. A successful bucket check does not authorize those actions.
+
 ## Operator sequence
 1. Confirm authorized host and network, reviewed secure credential delivery and correct project/destination; independently check all database gates off. No real keys in Git, CI, chat or command-line arguments. Obtain separate approved transfer and multipart cleanup keys; native cancellation requires writeFiles, so cleanup key remains segregated from API. Existing restricted configuration parser checks file type, size, no-follow and permissions. Operator must verify separate source ownership/physical mounts; string path comparison is not proof of distinct files or keys.
 2. Use existing role-specific configuration files only: managed transfer TALAWORKS_ATTACHMENT_DESTINATIONS_FILE (array), BYOS transfer TALAWORKS_BYOS_TRANSFER_FILE (array), managed cleanup TALAWORKS_MULTIPART_MANAGED_CLEANUP_FILE (single object), BYOS cleanup TALAWORKS_MULTIPART_BYOS_CLEANUP_FILE (single object). Set TALAWORKS_MULTIPART_PROVIDER_PROBE_REVIEWED=true for the explicit reviewed probe environment, all enabled flags false. Never disable TLS verification. No DB credentials required.

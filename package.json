@@ -13,6 +13,7 @@
     "test": "node --experimental-strip-types --test tests/*.test.ts",
     "multipart-cleanup-once": "node --experimental-strip-types scripts/run-multipart-cleanup-once.ts",
     "verify-restricted-tls": "node --experimental-strip-types scripts/verify-restricted-tls.ts",
+    "verify-managed-bucket": "node --experimental-strip-types scripts/verify-managed-bucket.ts",
     "verify-multipart-provider": "node --experimental-strip-types scripts/verify-multipart-provider.ts"
   },
   "dependencies": {
