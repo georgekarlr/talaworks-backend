@@ -15,8 +15,9 @@ const expectedPolicy={restricted_owner:true,roles_present:true,function_drift:[]
  recovery_history:false,unfinished_removal:false,populated_review_required:false,prior_install:false};
 const quiet={workflow_drift:[],gate_shape:true,lock_targets:true,conflicting_locks:0,queued_locks:0};
 
-async function fixture(ctx){
- const {db,functions,query}=ctx;
+export {installWorkflow,maintenance,observed};
+async function installWorkflow(ctx){
+ const {db,functions}=ctx;
  await installCurrent(ctx);
  await gates(ctx,false);
  // Replace the earlier no-op permission check with the repository's intake
@@ -35,6 +36,11 @@ async function fixture(ctx){
   return 'alter column '+attname+' set not null';
  });
  await db.exec('alter table '+gate+' add check(singleton),'+columns.join(','));
+}
+
+async function fixture(ctx){
+ const {db,query}=ctx;
+ await installWorkflow(ctx);
  const [org,group,applicant,staff,submission]=Array.from({length:5},()=>randomUUID());
  await query('insert into tw_identity.principals values ($1),($2)',[applicant,staff]);
  await query('insert into tw_identity.organizations values ($1)',[org]);

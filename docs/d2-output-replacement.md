@@ -240,6 +240,33 @@ Use a new connection to the primary after the original transaction has ended. Co
 
 All ten maintenance groups passed locally. The fingerprints cover selected catalog properties. They cannot certify an entire database or prove a recovery point. A quiet lock sample does not reserve a maintenance window. New writes can wait or time out, and the test does not measure production traffic, hosted event triggers, client deadlines or real account sessions. Keep the feature private pending isolated hosted restore, timing and access checks and a separate maintenance decision.
 
+## Account and workflow acceptance
+
+Run the [account checks](../scripts/check-output-accounts.mjs) as a non-root user with Node 24, the locked backend dependencies, PostgreSQL 17 with pgcrypto, and `tar`. Put `initdb` and `pg_ctl` on PATH.
+
+```sh
+node scripts/check-output-replacement.mjs --accounts
+```
+
+The runner creates a temporary PostgreSQL cluster and starts the application HTTP server on loopback. It accepts no existing database URL. A simulated identity provider recognizes five synthetic people and six sign-ins. For each procedure call the adapter opens a fresh database connection, assumes the authenticator identity and sets the authenticated role and session claims inside a transaction. Every HTTP response must disallow caching. Errors must match the expected public response.
+
+All eleven groups passed locally with PostgreSQL 17.12 on 22 December 2026.
+
+| Scenario | Observed result |
+| --- | --- |
+| Applicant creates, edits and submits an allowlisted form | Validation and revision checks rejected invalid or stale edits. Retried requests kept one draft and one receipt. |
+| Maintenance rolls back, then succeeds | The applicant could read history during both attempts. The receipt, staff visibility and disabled file controls survived both outcomes. |
+| Two organizations assign different roles to the same people | A shared approver could access each case only in its own organization and group. Rejecting one left the other unchanged. |
+| Two staff requests start review on the same revision | PostgreSQL reported both requests waiting before the test released the lock. One succeeded and the other received HTTP 409. |
+| Owner removes, limits and restores approver access | The same token lost access, regained read-only access as Viewer, then regained decision rights as Approver. |
+| Approval, closure and a repeat application | The first case kept one event per transition. A new draft became possible after closure. Discarding it twice left the original receipt intact. |
+| Session removal and membership revocation | One applicant sign-in stopped working while the other remained valid. Revoking staff access in one organization preserved personal access in the other. |
+| Restore from a stopped cluster | Both receipts and decisions survived. The session and membership revoked before the backup stayed revoked. |
+
+The [read-only catalog comparison](sql/d2-output-account-preflight.sql) returned 41 routines and signature `87b5f47bcce1c0edce95ba332de78f0f` on the hosted database and locally before and after the upgrade. It compares function bodies, argument and result types, owners, execution mode, volatility, settings and effective execution privileges for `authenticated`, `anon` and `service_role`. The disposable setup reproduces the existing `service_role` execute grant for the invoker wrapper `public.tw_c2_session()`. Its private callee `tw_identity.bootstrap()` remains unavailable to that role.
+
+This comparison covers selected routines. The rehearsal uses synthetic tables and direct parameterized SQL in place of hosted PostgREST. Browser sign-in, provider session handling, full hosted restore, production timing and live file operations still require separate verification. No hosted grants or data changed.
+
 ## Remaining verification
 
 The test loads the two storage identifier constraints from the [compatibility correction](sql/review-storage-identifier-compatibility-phase-49d8.sql). The historical ledger expressions failed on PostgreSQL 17.12. Verify the target schema before any rollout. The disposable test grants inspection, cancellation, request, approval and renewal access only in its temporary cluster. The standard two-session run seeds single uploads and malformed history. The separate quota run uses synthetic entitlement and destination records and the accounting triggers for the replacement workflow. It does not load the entire hosted schema or make payments. The multipart cases use the cleanup-enabled ledger guard in the fixture. The hosted retained-capacity mode remains untested.

@@ -103,13 +103,22 @@ export async function localPostgres({separateOwner=false}={}){
     });
    };
   }
+  // Each simulated PostgREST call gets its own transaction and claims.
+  // Change session authorization before handing the connection to the adapter.
+  async function withAuthenticator(run){
+   const session=await connect(current,bootstrap);
+   try{
+    await session.query('set session authorization authenticator');
+    return await run(session);
+   }finally{await session.end();}
+  }
   async function reconnect(){
    await clients[0].end();
    clients[0]=await connect(current);
   }
   await open(current);
   return {query:(...args)=>clients[0].query(...args),exec:sql=>clients[0].query(sql),
-   get peer(){return clients[1];},fork,checkpoint,reconnect,close};
+   get peer(){return clients[1];},fork,checkpoint,reconnect,withAuthenticator,close};
  }catch(e){await close();throw e;}
 }
 
