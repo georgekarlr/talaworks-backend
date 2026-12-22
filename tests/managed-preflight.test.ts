@@ -59,7 +59,7 @@ function fixture(problem='',record:boolean|'activate'=true){
   return json({files:problem==='unfinished'?[{}]:[],nextFileId:problem==='partial'?'next':null});
  };
  const run=()=>checkManagedDestination(scope,config,record,db,abort.signal,http);
- return {run,calls,dbCalls};
+ return {run,calls,dbCalls,http};
 }
 
 test('read-only and recorded checks revalidate exactly one managed folder without uploading',async()=>{
@@ -115,4 +115,18 @@ test('unknown modes cannot reach the operator database',async()=>{
  await assert.rejects(f.run(),denied);
  assert.deepEqual(f.dbCalls,[]);
  assert.deepEqual(f.calls,[]);
+});
+
+test('lost confirmation after the final database call never reports activation or retries',async()=>{
+ const controller=new AbortController();
+ const calls:boolean[]=[];
+ const check=async(_scope:ManagedScope,before:ManagedSnapshot|null,save:boolean)=>{
+  calls.push(save);
+  if(!before)return snapshot;
+  controller.abort();
+  return {enabled:true,recorded:true};
+ };
+ const f=fixture('','activate');
+ await assert.rejects(checkManagedDestination(scope,config,'activate',check,controller.signal,f.http),denied);
+ assert.deepEqual(calls,[false,true]);
 });

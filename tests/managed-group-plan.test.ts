@@ -57,3 +57,13 @@ test('reject duplicate destinations, mismatched snapshots, overrides and unknown
   assert.throws(()=>planFor(groups));
  }
 });
+
+test('visible group allocations cannot exceed the organization total, even across interleaved rows',()=>{
+ const rows=[group(1),group(2,2),group(3),group(4)];
+ assert.throws(()=>planFor(rows),/MANAGED_GROUP_PLAN_DENIED/);
+ // Paused groups are absent from the active inventory but still consume space.
+ assert.ok(planFor(rows.slice(0,2)).scopes.every(s=>s.status==='binding-matches'));
+ const large={allocatedBytes:'9007199254740992',allowanceBytes:'9007199254740992'};
+ assert.throws(()=>planFor([{...group(1),...large,quotaBytes:'9007199254740991'},
+  {...group(2),...large,quotaBytes:'2'}]),/MANAGED_GROUP_PLAN_DENIED/);
+});

@@ -17,22 +17,26 @@ async function run(){
  for(const k of ['PATH','HOME','PGSERVICE','PGSERVICEFILE','PGPASSFILE','PGSYSCONFDIR','SYSTEMROOT']){
   if(process.env[k])env[k]=process.env[k];
  }
+ // A blocking psql call can delay delivery of the abort event.
+ const deadline=performance.now()+60000;
  const signal=AbortSignal.timeout(60000);
  return checkManagedDestination({orgId,groupId,destinationId},config,mode==='--activate'?'activate':mode==='--record',async(target,before,record,activation)=>{
   const query=activation
    ? "SELECT tw_identity.activate_managed_group_v1(:'org'::uuid,:'grp'::uuid,:'dest'::uuid,NULLIF(:'before'::jsonb,'null'::jsonb));"
    : "SELECT tw_identity.managed_preflight_v1(:'org'::uuid,:'grp'::uuid,:'dest'::uuid,NULLIF(:'before'::jsonb,'null'::jsonb),:'record'::boolean);";
+  const remaining=Math.floor(deadline-performance.now());
+  if(remaining<=0)throw Error();
   const response=spawnSync('psql',['-X','-qAt','-w','-v','ON_ERROR_STOP=1',
    '-v','org='+target.orgId,'-v','grp='+target.groupId,'-v','dest='+target.destinationId,
    '-v','before='+JSON.stringify(before),'-v','record='+String(record)],{
-    encoding:'utf8',env,timeout:12000,maxBuffer:16384,killSignal:'SIGKILL',
+    encoding:'utf8',env,timeout:Math.min(12000,remaining),maxBuffer:16384,killSignal:'SIGKILL',
     input:`BEGIN;
 SET LOCAL lock_timeout='4s';
 SET LOCAL statement_timeout='8s';
 ${query}
 COMMIT;
 `});
-  if(response.status!==0||response.error)throw Error();
+  if(performance.now()>=deadline||response.status!==0||response.error)throw Error();
   return JSON.parse(response.stdout);
  },signal);
 }

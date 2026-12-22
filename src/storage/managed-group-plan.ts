@@ -21,15 +21,15 @@ export function planManagedGroups(accountId:string,bucketId:string,groups:unknow
  const opaque=/^[A-Za-z0-9._-]{1,512}$/;
  if(![accountId,bucketId].every(x=>typeof x==='string'&&opaque.test(x))||!Array.isArray(groups))return denied();
  const seen=new Set<string>();
- const organizations=new Map<string,string>();
+ const organizations=new Map<string,{allowance:bigint|null;allocated:bigint;visible:bigint}>();
  const scopes=groups.map(value=>{
   const row=fields(value,'allocatedBytes,allowanceBytes,destinationId,fingerprint,groupId,orgId,prefix,quotaBytes');
   const orgId=id(row.orgId),groupId=id(row.groupId),prefix='org-'+orgId+'/';
   if(row.prefix!==prefix)return denied();
   const allowance=row.allowanceBytes===null?null:bytes(row.allowanceBytes);
   const allocated=bytes(row.allocatedBytes);
-  const totals=JSON.stringify([row.allowanceBytes,row.allocatedBytes]);
-  if(organizations.has(orgId)&&organizations.get(orgId)!==totals)return denied();
+  const totals=organizations.get(orgId)??{allowance,allocated,visible:0n};
+  if(totals.allowance!==allowance||totals.allocated!==allocated)return denied();
   organizations.set(orgId,totals);
   const policy=allowance===null||allowance===0n?'no-current-allowance':
    allocated>allowance?'over-allocated':null;
@@ -38,7 +38,10 @@ export function planManagedGroups(accountId:string,bucketId:string,groups:unknow
    return {orgId,groupId,prefix,status:policy??'awaiting-allocation'};
   }
   const destinationId=id(row.destinationId),quota=bytes(row.quotaBytes);
-  if(seen.has(destinationId)||quota===0n||quota>allocated)return denied();
+  // The total includes paused groups omitted from this inventory. The visible
+  // sum can be lower, but cannot exceed that total even if each row fits.
+  totals.visible+=quota;
+  if(seen.has(destinationId)||quota===0n||totals.visible>allocated)return denied();
   seen.add(destinationId);
   const expected=destinationFingerprint('talaworks_managed',{accountId,bucketId,destinationId,prefix});
   const status=policy??(row.fingerprint===expected?'binding-matches':'binding-mismatch');

@@ -36,7 +36,7 @@ export async function checkManagedDestination(scope:ManagedScope,secret:unknown,
    {destinationId:target.destinationId,mode:'talaworks_managed',fingerprint:before.fingerprint},signal,http);
   if(signal.aborted||!evidence.namespaceEmpty||evidence.fingerprint!==before.fingerprint)return deny();
   const result=await check(target,before,record,activation);
-  if(!exact(result,'enabled,recorded')||result.enabled!==activation||result.recorded!==record)return deny();
+  if(signal.aborted||!exact(result,'enabled,recorded')||result.enabled!==activation||result.recorded!==record)return deny();
   return {status:activation?'activated':record?'recorded':'checked',enabled:activation} as const;
  }catch{return deny();}
 }
