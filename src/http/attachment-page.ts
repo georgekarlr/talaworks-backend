@@ -27,3 +27,9 @@ export function attachmentPageProjection(raw:unknown,request:AttachmentPageReque
  if(p.nextCursor!==null&&(items.length!==request.limit||p.nextCursor!==last))throw unavailable();
  return {submissionId:request.submissionId,items,nextCursor:p.nextCursor};
 }
+
+type SlotCounts={active:number;committed:number};
+// A page is a subset of each slot's committed and pending rows separately.
+export function pageCountsFitSlot(page:SlotCounts,full:SlotCounts){
+ return page.committed<=full.committed&&page.active-page.committed<=full.active-full.committed;
+}

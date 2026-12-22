@@ -22,7 +22,23 @@ test('draft page projection retains global blocker and rejects unsafe or inconsi
   {...response,items:[{...row,slotId:uid(9)}]},
   {...response,nextCursor:uid(9)},
   {...response,items:[row,row]},
+  {...response,items:[{...row,status:['reserved'],attachmentId:null}]},
   {...response,cleanupAvailable:false}
  ])assert.throws(()=>draftPageProjection(bad,request));
  assert.throws(()=>draftPageProjection(response,{...request,after:row.reservationId}));
+});
+
+test('pending rows must fit the pending count of their own slot',()=>{
+ const full={...summary.slotCounts[0],committedCount:102};
+ const ready={...summary,blockingCount:0,slotCounts:[full],attachmentRequirementsMet:true};
+ const other={...slot,slotId:uid(8),minFiles:0};
+ const mixed={...summary,activeCount:103,slotCounts:[full,{slotId:other.slotId,activeCount:1,committedCount:0}]};
+ for(const status of ['reserved','expired','unconfirmed','removal_pending']){
+  const pending={...row,status,canRemove:false,attachmentId:null};
+  const valid={...response,items:[pending]};
+  assert.deepEqual(draftPageProjection(valid,request).items,[pending]);
+  assert.throws(()=>draftPageProjection({...valid,summary:ready},request));
+  // A pending reservation in a different slot cannot account for this row.
+  assert.throws(()=>draftPageProjection({...valid,summary:mixed,slots:[slot,other]},request));
+ }
 });

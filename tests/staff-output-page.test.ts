@@ -35,3 +35,18 @@ test('repository uses only scoped bounded SQL wrappers and commits validated rec
  assert.equal(calls.some(x=>x.sql.includes('staff_output_status')||x.sql.includes('service_output_command(')),false);
  assert.equal(calls.filter(x=>x.sql==='COMMIT').length,2);
 });
+
+test('pending rows must fit the pending count of their own slot',()=>{
+ const full={...summary.slotCounts[0],committedCount:102};
+ const ready={...summary,blockingCount:0,slotCounts:[full],outputRequirementsMet:true,canReviewRelease:true};
+ const other={...slot,slotId:uid(8),minFiles:0};
+ const mixed={...summary,activeCount:103,slotCounts:[full,{slotId:other.slotId,activeCount:1,committedCount:0}]};
+ for(const status of ['reserved','expired','unconfirmed','removal_pending']){
+  const pending={...item,status,canRemove:false};
+  const valid={...page,items:[pending]};
+  assert.deepEqual(staffPageProjection(valid,request).items,[pending]);
+  assert.throws(()=>staffPageProjection({...valid,summary:ready,allowedCommands:['approve_release']},request));
+  // A pending reservation in a different slot cannot account for this row.
+  assert.throws(()=>staffPageProjection({...valid,summary:mixed,slots:[slot,other]},request));
+ }
+});
