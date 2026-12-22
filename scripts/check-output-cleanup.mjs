@@ -15,6 +15,8 @@ async function install({db,section,read,sql,one}){
   read('../tests/output-cleanup-fixture.sql'),
   section(ledger,'create table tw_identity.storage_attempts_v2 (','CREATE ROLE tw_storage_v2_registry_owner'),
   section('review-storage-identifier-compatibility-phase-49d8','ALTER TABLE tw_identity.storage_attempts_v2 DROP CONSTRAINT storage_attempts_v2_generation_check','-- CREATE OR REPLACE preserves'),
+  section(ledger,'CREATE FUNCTION tw_identity.storage_deny_history_change_v2','CREATE TRIGGER storage_registry_immutable_v2'),
+  section(ledger,'CREATE TRIGGER storage_history_no_truncate_1_v2','CREATE FUNCTION tw_identity.storage_guard_attempt_v2'),
   section(ledger,'CREATE FUNCTION tw_identity.storage_guard_dispatch_v2','REVOKE ALL ON TABLE tw_identity.storage_attempts_v2'),
   section(removal,'CREATE TABLE tw_identity.storage_removal_jobs_v3','REVOKE ALL ON TABLE tw_identity.storage_removal_jobs_v3'),
   section(removal,'CREATE FUNCTION tw_identity.guard_storage_removal_job_v3','CREATE TRIGGER removal_no_truncate_v3'),
@@ -44,9 +46,10 @@ async function install({db,section,read,sql,one}){
  assert.equal(await one(`select count(*)::int v from pg_proc p join pg_namespace n on n.oid=p.pronamespace
   where n.nspname='tw_identity' and p.proname like '%_v4'
    and not exists(select from pg_roles r where r.rolname in ('anon','authenticated','service_role','authenticator','tw_attachment_service','tw_attachment_cleanup')
-   and has_function_privilege(r.oid,p.oid,'execute'))`),21);
+   and has_function_privilege(r.oid,p.oid,'execute'))`),24);
  // Only the disposable fixture exposes these functions for role checks.
- await db.exec(`grant execute on function tw_identity.request_output_cleanup_v4(uuid,uuid,integer,boolean),
+ await db.exec(`grant execute on function tw_identity.cancel_unused_replacement_v4(uuid,uuid,uuid,integer,boolean),
+  tw_identity.request_output_cleanup_v4(uuid,uuid,integer,boolean),
   tw_identity.approve_output_cleanup_v4(uuid,boolean),tw_identity.review_output_renewal_v4(uuid),
   tw_identity.renew_output_cleanup_v4(uuid,uuid,integer,uuid,uuid,boolean) to authenticated;
   update tw_identity.data_intake_gate set staff_output_cleanup_worker_enabled=true,staff_output_transfers_enabled=true`);

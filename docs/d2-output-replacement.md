@@ -37,9 +37,9 @@ Five groups passed in PGlite and PostgreSQL 17.12. They cover private access, re
 
 ## Private staff cleanup
 
-The two-session command also installs the [staff cleanup candidate](sql/d2-output-cleanup-candidate.sql) in the same disposable cluster after testing the original restriction. PostgreSQL 17.12 passed seven cleanup groups, four [recovery groups](#recover-an-interrupted-cleanup), eight [renewal groups](#renew-an-expired-cleanup-approval) and five [multipart groups](#completed-multipart-uploads) in addition to the nine baseline groups. PGlite runs the five original groups only.
+The two-session command also installs the [staff cleanup candidate](sql/d2-output-cleanup-candidate.sql) in the same disposable cluster after testing the original restriction. PostgreSQL 17.12 passed seven cleanup groups, four [recovery groups](#recover-an-interrupted-cleanup), eight [renewal groups](#renew-an-expired-cleanup-approval), five [multipart groups](#completed-multipart-uploads) and ten [interruption groups](#interrupted-replacements) in addition to the nine baseline groups. PGlite runs the five original groups only.
 
-The [existing charge guard](sql/hosted-atomic-removal-finalization-13d20f.sql) protects attempted staff files from premature release. The new candidate reuses the existing removal job table. Each job belongs to exactly one applicant or staff reservation. Tracked staff uploads require an acknowledged write or a complete multipart history, an exact publication receipt and an unchanged destination.
+The [existing charge guard](sql/hosted-atomic-removal-finalization-13d20f.sql) protects attempted staff files from premature release. The new candidate reuses the existing removal job table. Each job belongs to exactly one applicant or staff reservation. Deleting a published staff upload requires an acknowledged write or a complete multipart history, an exact publication receipt and an unchanged destination.
 
 1. A committed replacement retires the original. Both objects remain charged. The staff author must confirm the retired reservation at the current draft revision.
 2. A different active organization owner must approve the request. The applicant cannot approve it. Before dispatch the database checks the five-minute approval window, current membership, staff role, cleanup switches, object identity and destination binding.
@@ -48,6 +48,23 @@ The [existing charge guard](sql/hosted-atomic-removal-finalization-13d20f.sql) p
 5. If only the database reply was lost, the original observation can be submitted again without another storage request. Unknown provider outcomes retain the charge and block approval. They require independent reconciliation.
 
 The [cleanup checks](../scripts/check-output-cleanup.mjs) inject responses into the existing storage adapter. They cover the applicant path, revoked permissions, destination changes, missing write confirmation, wrong generation, lost replies, a version still present after deletion, invalid evidence, rollback and overlapping dispatch and settlement. A successful swap released only the 40 original bytes, preserving 50 replacement bytes and 10 unrelated bytes. Only the replacement reached the applicant.
+
+## Interrupted replacements
+
+The [interruption checks](../scripts/check-output-unused.mjs) distinguish a reserved upload from one that may already have reached storage. Run them with the two-session command. No private identifiers or new controls appear in the application.
+
+| State of the replacement | Available recovery | Effect on capacity |
+| --- | --- | --- |
+| Claimed with no recorded storage request | The current draft author can confirm cancellation of the exact reservation and revision | Release only the replacement bytes and its pending attempt budget |
+| First part confirmed, next part never requested | Within the valid session, read the saved progress and continue with the next part | Retain both charges |
+| Request recorded with no confirmed outcome | Block cancellation and repeat writes pending reconciliation | Retain both charges |
+| Stored or published version | Follow verification and the existing publication or cleanup process | Retain charges until the relevant checks finish |
+
+For an unused single or multipart claim, the database takes the same budget lock as the first dispatch. It checks the draft and original, author permissions, destination, history protections and absence of dispatches or competing legacy sessions. A cancellation receipt, frozen attempt, released reservation, revision increment and audit record commit together. The original remains available for approval or a fresh replacement. A retry for the same cancelled claim returns its receipt without affecting a newer upload. No storage request or deletion is needed.
+
+The tests force both orders of the race between cancellation and dispatch. Only one succeeds. Two competing cancellations return the same receipt. A failed audit write rolls the transaction back. The multipart restart check retrieves the confirmed first part from the database and completes a two-part upload in four operations including start and finish.
+
+The no-dispatch rule assumes all writers durably register requests before sending them and the ledger has remained intact. Current trigger checks cannot detect a past database restore or an untracked writer. Suspend this recovery path if either is suspected. Expiration or an empty storage listing alone cannot establish that an upload never started.
 
 ## Completed multipart uploads
 
@@ -92,10 +109,10 @@ After an interruption, resolve the original dispatch from the job and writer ass
 
 Recovery uses a separate inventory key with listing permissions. A key with deletion permission fails the inventory check. The inspection has a 60-second window and is bound to the saved acknowledgment, so an earlier read cannot settle a later acknowledgment. The database rechecks the target, cleanup switches and deadline under lock. Once settled, repeat checks return the stored result even after approval. The existing applicant operation retains its original behavior.
 
-The 33 PostgreSQL groups include overlapping settlement, a lost database reply and an interruption after the provider reply. Five baseline groups also passed in PGlite. Ten focused Node tests passed. These checks make no live calls.
+The 43 PostgreSQL groups include overlapping settlement, a lost database reply and an interruption after the provider reply. Five baseline groups also passed in PGlite. Ten focused Node tests passed. These checks make no live calls.
 
 ## Remaining verification
 
-The test loads the two storage identifier constraints from the [compatibility correction](sql/review-storage-identifier-compatibility-phase-49d8.sql). The historical ledger expressions failed on PostgreSQL 17.12. Verify the target schema before any rollout. The disposable test grants request, approval and renewal access only in its temporary cluster. It seeds single uploads and malformed history, simulates identity and storage, and excludes the full hosted database quota triggers. The multipart cases use the cleanup-enabled ledger guard in the fixture. The hosted retained-capacity mode remains untested.
+The test loads the two storage identifier constraints from the [compatibility correction](sql/review-storage-identifier-compatibility-phase-49d8.sql). The historical ledger expressions failed on PostgreSQL 17.12. Verify the target schema before any rollout. The disposable test grants cancellation, request, approval and renewal access only in its temporary cluster. It seeds single uploads and malformed history, simulates identity and storage, and excludes the full hosted database quota triggers. The multipart cases use the cleanup-enabled ledger guard in the fixture. The hosted retained-capacity mode remains untested.
 
-Keep the feature private pending a complete migration and quota rehearsal, independent account and provider testing, quota checks for accumulated renewal history, legacy and unfinished multipart recovery and independent resolution of jobs without a confirmed deletion reply. No application route, production permission or user control changed.
+Keep the feature private pending a complete migration and quota rehearsal, independent account and provider testing, quota checks for cancellation receipts and renewal history, legacy and uncertain multipart recovery and independent resolution of jobs without a confirmed deletion reply. No application route, production permission or user control changed.

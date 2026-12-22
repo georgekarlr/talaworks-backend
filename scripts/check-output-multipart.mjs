@@ -1,6 +1,7 @@
 // Disposable PostgreSQL only. Real ledger operations with synthetic provider observations.
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
+import {checkUnusedReplacement} from './check-output-unused.mjs';
 import {checkRestart} from './check-output-recovery.mjs';
 
 const sizes={originalBytes:5_000_001,replacementBytes:10_485_760,slotBytes:10_485_760};
@@ -21,8 +22,7 @@ async function install({db,section}){
   section('review-storage-identifier-compatibility-phase-49d8','CREATE OR REPLACE FUNCTION tw_identity.storage_observe_v2','COMMIT;'),
   section(ops,'create function tw_identity.storage_mark_unknown_v2','create function tw_attachment_http_private.claim_v2'),
   section(pub,'create function tw_identity.storage_multipart_record_v2','create function tw_identity.storage_publish_single_v2'),
-  section(pub,'create function tw_identity.storage_publish_multipart_v2','create function tw_identity.storage_multipart_work_v2'),
-  section(pub,'create function tw_identity.storage_multipart_spend_v2','create function tw_identity.storage_multipart_discover_v2')
+  section(pub,'create function tw_identity.storage_publish_multipart_v2','create function tw_identity.storage_receipt_v2')
  ].join('\n'));
 }
 
@@ -31,10 +31,14 @@ async function transfer({one,query},scope,binding){
  await query('insert into tw_identity.storage_destination_budget_v2 values($1,4,33554432)',[destination]);
  await query("select set_config('request.jwt.claims',$1,false),set_config('tw.runtime_destinations',$2,false)",
   [JSON.stringify({session_id:session}),JSON.stringify([binding])]);
- const claim=(res,revision)=>one("select tw_identity.storage_claim_v2($1,$2,$3,$4,$5,7,$6,'multipart') v",
-  [author,session,submission,draft,res,revision]);
- async function write(c,generation,interrupt=false){
-  const parts=[];
+ const claim=(res,revision,kind='multipart')=>one('select tw_identity.storage_claim_v2($1,$2,$3,$4,$5,7,$6,$7) v',
+  [author,session,submission,draft,res,revision,kind]);
+ const discover=(id,rev)=>one('select tw_identity.storage_multipart_discover_v2($1,$2,$3,$4,$5,7,$6) v',
+  [author,session,submission,draft,id,rev]);
+ const work=(id,rev,attempt)=>one('select tw_identity.storage_multipart_work_v2($1,$2,$3,$4,$5,$6,7,$7) v',
+  [author,session,attempt,submission,draft,id,rev]);
+ async function write(c,generation,{interrupt=false,pauseAfter,confirmed=[]}={}){
+  const parts=[...confirmed];
   async function step(action,part,unknown=false){
    const op=randomUUID(),intent='c'.repeat(64),seq=action==='start'?1:action==='finish'?c.partCount+2:part.partNumber+1;
    const args=[author,session,c.attemptId,op,seq,action,intent,part?.partNumber??null,part?.bytes??null,
@@ -44,20 +48,21 @@ async function transfer({one,query},scope,binding){
    assert.equal(await one('select tw_identity.storage_multipart_record_v2($1,$2,$3,$4,$5) v',
     [c.attemptId,op,intent,'d'.repeat(64),generation]),true);
   }
-  await step('start');
-  for(let n=1;n<=c.partCount;n++){
+  if(!parts.length)await step('start');
+  for(let n=parts.length+1;n<=c.partCount;n++){
    const offset=(n-1)*c.partBytes;
    const part={partNumber:n,offset,bytes:Math.min(c.partBytes,c.expectedBytes-offset),
     sha1:String(n).repeat(40),sha256:String(n).repeat(64)};
    if(interrupt&&n===c.partCount)return step('part',part,true);
    await step('part',part);
    parts.push(part);
+   if(n===pauseAfter)return;
   }
   await step('finish');
  }
  const publish=(c,generation)=>one('select tw_identity.storage_publish_multipart_v2($1,$2,$3,$4,$5,$6,$7) v',
   [author,session,c.attemptId,generation,c.expectedBytes,c.expectedSha256,c.expectedMime]);
- return {claim,write,publish};
+ return {claim,write,publish,work,discover};
 }
 
 async function start(ctx,setup){
@@ -83,7 +88,10 @@ async function checkInterrupted(ctx,setup){
  const f=await start(ctx,setup);
  await assert.rejects(f.replace({bytes:sizes.replacementBytes+1}),/Invalid output reservation/);
  const r=await f.replace(),c=await f.upload.claim(r.reservationId,2);
- await f.upload.write(c,'version2',true);
+ await f.upload.write(c,'version2',{interrupt:true});
+ const w=await f.upload.work(r.reservationId,2,c.attemptId);
+ assert.equal(w.dispatchable,false);
+ assert.equal(w.progress.pendingPart,2);
  await assert.rejects(f.upload.publish(c,'version2'),/Publication unavailable/);
  await originalIntact(f);
  await ctx.act(f.approver);
@@ -181,4 +189,5 @@ export async function checkOutputMultipart(ctx,setup,simulatedProvider){
  await checkLegacy(ctx,setup);
  await checkInterrupted(ctx,setup);
  await checkSwap(ctx,setup,simulatedProvider);
+ await checkUnusedReplacement(ctx,()=>start(ctx,setup));
 }
