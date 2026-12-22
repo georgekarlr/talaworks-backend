@@ -17,7 +17,7 @@ Verification still belongs to the existing publication command. The database mar
 | Verified swap, cleanup pending | Replacement | 100 | Blocked |
 | Confirmed cleanup | Replacement | 60 | Available to approver |
 
-Both test modes use synthetic identities, destination bindings and provider responses. They exercise the repository’s draft, verification, readiness, release, applicant listing and charge retention functions. PostgreSQL also exercises multipart publication. Neither mode certifies deployed service access, live object deletion or the full hosted quota system.
+All test modes use synthetic identities, destination bindings and provider responses. They exercise the repository’s draft, verification, readiness, release, applicant listing and charge retention functions. PostgreSQL also exercises multipart publication. Neither mode certifies deployed service access, live object deletion or the full hosted quota system.
 
 ## Run from the backend checkout
 
@@ -132,8 +132,30 @@ Recovery uses a separate inventory key with listing permissions. A key with dele
 
 The 59 PostgreSQL groups include overlapping settlement, a lost database reply and an interruption after the provider reply. Five baseline groups also passed in PGlite. Fifteen focused Node tests passed. These checks make no live calls.
 
+## Organization quota checks
+
+Run the [quota suite](../scripts/check-output-quota.mjs) from the backend checkout with the same PostgreSQL prerequisites. It creates its own temporary cluster.
+
+```bash
+node scripts/check-output-replacement.mjs --quota
+```
+
+The suite loads the repository’s organization meter, object registry, case and attempt reserves, enrollment checks and file admission policy. It first reproduces the old cancellation behavior in a transaction and rolls it back. An unused multipart replacement left about 80 KB reserved in the database even though its file bytes were released. The exact number depends on the stored row lengths.
+
+The [quota candidate](sql/d2-output-quota-candidate.sql) extends the reviewed accounting functions and adds triggers for cancellation receipts and inspection requests. It requires inactive staff transfers and cleanup, disabled quota enforcement and empty output reservation, removal job and replacement history tables. It does not repair existing records.
+
+| Event | File storage | Organization database |
+| --- | --- | --- |
+| Unused claim cancelled | Release only the replacement | Count the receipt and audit, then return the remaining attempt reserve |
+| Unknown write inspected | Retain both reservations | Charge the first request and recorded evidence against the matching attempt. Keep the unused balance reserved |
+| Expired request replaced or approval renewed | No change | Require ordinary capacity for more history. An exact retry adds no charge |
+| Replacement published | Retain both reservations pending cleanup | Return the unused completion reserve after publication |
+| Original deletion confirmed | Release the original once | Keep the records and charge their actual size |
+
+The suite checks the organization totals against an independent sum of UTF-8 JSON row sizes across 27 tables and the remaining case and attempt balances. It uses a reversible usage offset to test the capacity ceiling. It also checks an expired term, rollback to a savepoint, repeated approvals, a lost inspection reply, simultaneous cancellations, competing dispatch and isolation between organizations. The 15 PostgreSQL groups include setup and regression checks shared with the other runs.
+
 ## Remaining verification
 
-The test loads the two storage identifier constraints from the [compatibility correction](sql/review-storage-identifier-compatibility-phase-49d8.sql). The historical ledger expressions failed on PostgreSQL 17.12. Verify the target schema before any rollout. The disposable test grants inspection, cancellation, request, approval and renewal access only in its temporary cluster. It seeds single uploads and malformed history, simulates identity and storage, and excludes the full hosted database quota triggers. The multipart cases use the cleanup-enabled ledger guard in the fixture. The hosted retained-capacity mode remains untested.
+The test loads the two storage identifier constraints from the [compatibility correction](sql/review-storage-identifier-compatibility-phase-49d8.sql). The historical ledger expressions failed on PostgreSQL 17.12. Verify the target schema before any rollout. The disposable test grants inspection, cancellation, request, approval and renewal access only in its temporary cluster. The standard two-session run seeds single uploads and malformed history. The separate quota run uses synthetic entitlement and destination records and the accounting triggers for the replacement workflow. It does not load the entire hosted schema or make payments. The multipart cases use the cleanup-enabled ledger guard in the fixture. The hosted retained-capacity mode remains untested.
 
-Keep the feature private pending a complete migration and quota rehearsal, independent account and provider testing, quota checks for inspection requests, cancellation receipts and renewal history, legacy and uncertain multipart recovery and independent resolution of jobs without a confirmed deletion reply. No application route, production permission or user control changed.
+Keep the feature private pending a complete hosted migration rehearsal, reconciliation of any pre-existing records, independent account and provider testing, legacy multipart recovery and resolution of uncertain writes or deletions. No application route, production permission or user control changed.

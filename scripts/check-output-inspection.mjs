@@ -234,3 +234,5 @@ export async function checkOutputInspection(ctx,start){
  await checkEvidence(ctx,start,key);
  await checkUncertain(ctx,start,key);
 }
+
+export {install, pending, inspector};

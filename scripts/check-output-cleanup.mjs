@@ -338,3 +338,5 @@ async function checkApplicant(ctx){
  assert.equal((await f.page()).summary.revision,2);
  console.log('PASS applicant v3 release and replay remain isolated from staff cleanup');
 }
+
+export {install, setup, simulatedProvider};

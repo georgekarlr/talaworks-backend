@@ -16,7 +16,7 @@ async function pending({db,one},start,kind='multipart'){
   try{return await call({},peer);}
   finally{await peer.query('reset role;reset session authorization');}
  }
- const spend=(session=db)=>one(`select tw_identity.storage_spend_v2($1,gen_random_uuid(),1,$2,
+ const firstDispatch=(session=db)=>one(`select tw_identity.storage_spend_v2($1,gen_random_uuid(),1,$2,
   repeat('a',64),null,null,null,null) v`,[c.attemptId,kind==='multipart'?'start':'put'],session);
  const state=()=>one(`select jsonb_build_object('frozen',a.recovery_frozen_at is not null,
   'settled',a.cleaned_at is not null and a.cleaned_at=r.released_at and a.cleaned_at=a.recovery_frozen_at,
@@ -25,7 +25,7 @@ async function pending({db,one},start,kind='multipart'){
   'audits',(select count(*) from tw_identity.audit where target_id=$2 and event='output_replacement_cancelled'))
   v from tw_identity.storage_attempts_v2 a join tw_identity.approval_output_reservations r
   on r.id=a.output_reservation_id where a.attempt_id=$1`,[c.attemptId,f.submission]);
- return {...f,id,c,held,before,call,cancel,peerCancel,spend,state};
+ return {...f,id,c,held,before,call,cancel,peerCancel,firstDispatch,state};
 }
 
 async function cancelled(f){
@@ -50,7 +50,7 @@ async function checkRelease(ctx,start){
   assert.deepEqual(await f.cancel(),receipt);
   await cancelled(f);
   await budget();
-  await assert.rejects(f.spend(),/Attempt unavailable/);
+  await assert.rejects(f.firstDispatch(),/Attempt unavailable/);
   await assert.rejects(f.store(f.c),/Unknown output transfer/);
   await assert.rejects(ctx.query('delete from tw_identity.output_unused_claims_v4 where attempt_id=$1',[f.c.attemptId]),/cannot be removed/);
   if(kind==='single'){
@@ -134,7 +134,7 @@ async function checkResume(ctx,start){
 async function checkDispatched(ctx,start){
  for(const stage of ['spent','unknown','stored']){
   const f=await pending(ctx,start);
-  if(stage==='spent')await f.spend();
+  if(stage==='spent')await f.firstDispatch();
   else await f.upload.write(f.c,'version2',{interrupt:stage==='unknown'?'part':false});
   await assert.rejects(f.cancel(),/Unused replacement required/);
   assert.equal(await f.charge(),f.held);
@@ -167,8 +167,8 @@ async function checkRaces(ctx,start){
  const {db,overlap}=ctx;
  for(const mode of ['two cancellations','cancel first','spend first']){
   const f=await pending(ctx,start);
-  const {winner,result}=await overlap(db,f.author,()=>mode==='spend first'?f.spend():f.cancel(),
-   peer=>mode==='cancel first'?f.spend(peer):f.peerCancel(peer));
+  const {winner,result}=await overlap(db,f.author,()=>mode==='spend first'?f.firstDispatch():f.cancel(),
+   peer=>mode==='cancel first'?f.firstDispatch(peer):f.peerCancel(peer));
   if(mode==='two cancellations'){
    assert.ifError(result.error);
    assert.deepEqual(result.value,winner);
@@ -194,3 +194,5 @@ export async function checkUnusedReplacement(ctx,start){
  await checkRollback(ctx,start);
  await checkRaces(ctx,start);
 }
+
+export {pending};

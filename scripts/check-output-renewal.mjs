@@ -205,6 +205,7 @@ async function checkSuccessiveExpiry(ctx,setup){
  assert.equal((await f.spendRenewed(second.approvalId)).expiresAt,second.expiresAt);
  assert.equal(await f.charge(),100);
  console.log('PASS successive expirations preserve prior decisions and reject superseded approval IDs');
+ return f;
 }
 
 export async function checkOutputRenewal(ctx,setup,simulatedProvider){
@@ -216,3 +217,5 @@ export async function checkOutputRenewal(ctx,setup,simulatedProvider){
  const f=await prepared(ctx,setup);
  await checkRestart(ctx,f,simulatedProvider(f),await f.renew());
 }
+
+export {prepared,checkSuccessiveExpiry};

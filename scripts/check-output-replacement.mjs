@@ -4,7 +4,8 @@ import {randomUUID} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
 
-const pg=process.argv.includes('--concurrency')?await import('./output-replacement-postgres.mjs'):null;
+const quota=process.argv.includes('--quota');
+const pg=quota||process.argv.includes('--concurrency')?await import('./output-replacement-postgres.mjs'):null;
 function memoryDatabase(){
  const {PGlite}=createRequire(import.meta.url)(process.env.TALAWORKS_TEST_PGLITE||'@electric-sql/pglite');
  return new PGlite();
@@ -63,7 +64,7 @@ async function install(){
 }
 const act=id=>one("select set_config('fixture.actor',$1,false) v",[id]);
 const mime='application/pdf',hash='a'.repeat(64),newHash='b'.repeat(64);
-async function fixture({originalBytes=40,replacementBytes=50,slotBytes=80,publishInitial}={}){
+async function fixture({originalBytes=40,replacementBytes=50,slotBytes=80,publishInitial,enroll}={}){
  const [org,group,applicant,author,approver,submission,slot,other,destination]=Array.from({length:9},()=>randomUUID());
  await query('insert into tw_identity.principals values($1),($2),($3)',[applicant,author,approver]);
  await query('insert into tw_identity.organizations values($1)',[org]);
@@ -71,11 +72,14 @@ async function fixture({originalBytes=40,replacementBytes=50,slotBytes=80,publis
  await query("insert into public.staff values($1,$2,$3,'Processor'),($1,$2,$4,'Approver')",[org,group,author,approver]);
  await query("insert into tw_identity.intake_rule_versions values($1,$2,1,'[]')",[org,group]);
  await query('insert into tw_identity.attachment_destinations values($1,$2,$3,$4)',[destination,org,group,originalBytes+replacementBytes+10]);
- await query('insert into tw_identity.attachment_reservations values($1,10,null)',[destination]);
+ if(enroll)await enroll({org,group,destination,slot,submission,applicant});
+ else await query('insert into tw_identity.attachment_reservations values($1,10,null)',[destination]);
  const slots=[slot,other].map((slotId,i)=>({slotId,label:i?'Supporting letter':'Decision letter',
    minFiles:i?0:1,maxFiles:1,maxBytes:slotBytes,allowedMimeTypes:[mime]}));
  await query("insert into tw_identity.approval_output_rule_versions values($1,$2,1,'required_files',$3,$4)",[org,group,JSON.stringify(slots),destination]);
- await query("insert into tw_identity.data_submissions values($1,$2,$3,$4,7,1,'submitted',now())",[submission,org,group,applicant]);
+ await query("insert into tw_identity.data_submissions values($1,$2,$3,$4,7,1,$5,now())",
+  [submission,org,group,applicant,enroll?'draft':'submitted']);
+ if(enroll)await query("update tw_identity.data_submissions set status='submitted' where id=$1",[submission]);
  await query("insert into tw_identity.data_case_workflow values($1,'in_review',null,null)",[submission]);
  await act(author);
  const draft=(await one('select tw_identity.create_output_draft($1,7) v',[submission])).draftId;
@@ -245,13 +249,19 @@ async function checkSwap(){
 
 try{
  await install();
- await checkAdmission();
- await checkStale();
- await checkRetention();
- await checkSwap();
- if(pg){
-  await pg.race(db,fixture);
-  const {checkOutputCleanup}=await import('./check-output-cleanup.mjs');
-  await checkOutputCleanup({db,fixture,query,one,act,sql,section,read,overlap:pg.overlap});
+ const ctx={db,fixture,query,one,act,sql,section,read,overlap:pg?.overlap};
+ if(quota){
+  const {checkOutputQuota}=await import('./check-output-quota.mjs');
+  await checkOutputQuota(ctx);
+ }else{
+  await checkAdmission();
+  await checkStale();
+  await checkRetention();
+  await checkSwap();
+  if(pg){
+   await pg.race(db,fixture);
+   const {checkOutputCleanup}=await import('./check-output-cleanup.mjs');
+   await checkOutputCleanup(ctx);
+  }
  }
 }finally{await db.close();}

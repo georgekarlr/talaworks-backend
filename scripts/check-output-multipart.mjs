@@ -29,7 +29,7 @@ async function install({db,section}){
 
 async function transfer({one,query},scope,binding){
  const {author,destination,submission,draft}=scope,session=randomUUID();
- await query('insert into tw_identity.storage_destination_budget_v2 values($1,4,33554432)',[destination]);
+ await query('insert into tw_identity.storage_destination_budget_v2 values($1,4,33554432) on conflict (destination_id) do nothing',[destination]);
  await query("select set_config('request.jwt.claims',$1,false),set_config('tw.runtime_destinations',$2,false)",
   [JSON.stringify({session_id:session}),JSON.stringify([binding])]);
  const claim=(res,revision,kind='multipart')=>one('select tw_identity.storage_claim_v2($1,$2,$3,$4,$5,7,$6,$7) v',
@@ -194,3 +194,5 @@ export async function checkOutputMultipart(ctx,setup,simulatedProvider){
  await checkUnusedReplacement(ctx,()=>start(ctx,setup));
  await checkOutputInspection(ctx,()=>start(ctx,setup));
 }
+
+export {install, start};
