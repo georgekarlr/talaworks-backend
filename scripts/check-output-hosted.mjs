@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {install,quotaFixture,audit,metered,tables,withHeadroom} from './check-output-quota.mjs';
 import {changes,gates,migration,snapshot,refused} from './check-output-upgrade.mjs';
 
+export {installCurrent,capture,preflight,open};
+
 async function installCurrent(ctx){
  const {db,section,sql,read}=ctx;
  await install(ctx,{baselineOnly:true,separateOwner:true});

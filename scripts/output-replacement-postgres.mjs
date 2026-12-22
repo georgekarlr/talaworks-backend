@@ -103,9 +103,13 @@ export async function localPostgres({separateOwner=false}={}){
     });
    };
   }
+  async function reconnect(){
+   await clients[0].end();
+   clients[0]=await connect(current);
+  }
   await open(current);
   return {query:(...args)=>clients[0].query(...args),exec:sql=>clients[0].query(sql),
-   get peer(){return clients[1];},fork,checkpoint,close};
+   get peer(){return clients[1];},fork,checkpoint,reconnect,close};
  }catch(e){await close();throw e;}
 }
 

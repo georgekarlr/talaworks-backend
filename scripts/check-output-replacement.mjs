@@ -5,7 +5,8 @@ import {readFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
 
 const quota=process.argv.includes('--quota');
-const hosted=process.argv.includes('--hosted-recovery');
+const maintenance=process.argv.includes('--maintenance');
+const hosted=maintenance||process.argv.includes('--hosted-recovery');
 const upgrade=hosted||process.argv.includes('--upgrade');
 const pg=upgrade||quota||process.argv.includes('--concurrency')?await import('./output-replacement-postgres.mjs'):null;
 function memoryDatabase(){
@@ -252,8 +253,11 @@ async function checkSwap(){
 
 try{
  await install();
- const ctx={db,fixture,query,one,act,sql,section,read,overlap:pg?.overlap};
- if(hosted){
+ const ctx={db,fixture,query,one,act,sql,section,read,functions,overlap:pg?.overlap};
+ if(maintenance){
+  const {checkMaintenance}=await import('./check-output-maintenance.mjs');
+  await checkMaintenance(ctx);
+ }else if(hosted){
   const {checkHostedRecovery}=await import('./check-output-hosted.mjs');
   await checkHostedRecovery(ctx);
  }else if(upgrade){

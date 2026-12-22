@@ -188,7 +188,7 @@ The [read-only comparison](sql/d2-output-hosted-preflight.sql) checks the curren
 | Installation state | No prior replacement installation, inspection proof key, recovery history or unfinished removal detected. The checked records did not require the populated path. |
 | Workflow switches | 23 expected switches. Intake, processing and attachment planning were active. All file switches were closed. |
 
-**The hosted installation remains blocked.** The new policy path requires the exact set of 23 closed switches, the reviewed billing functions and managed admission guards. The read-only comparison did not change any switch. Closing the three active workflows would interrupt users and needs a separate maintenance decision.
+**The hosted installation remains blocked.** The new policy path requires the exact set of 23 closed switches, the reviewed billing functions and managed admission guards. The read-only comparison did not change any switch. A separately committed closure would interrupt users. The transaction rehearsal below tests a way to keep that change private while evaluating its locking cost.
 
 The [recovery test](../scripts/check-output-hosted.mjs) uses the same PostgreSQL prerequisites as the other disposable tests plus tar. Run it from the backend checkout.
 
@@ -204,6 +204,41 @@ Eight groups passed on PostgreSQL 17.12. The test installs the repository’s an
 - Restoring the original archive again and replaying the changes reproduced the upgraded snapshot. The comparison uses type names and field definitions because a failed transaction can consume internal object numbers. An extra field on the renewal type failed comparison.
 
 No isolated hosted branch was listed. These archives cover a synthetic cluster using selected hosted definitions. A complete replay of the 98 migrations, restoration of a hosted backup, production-scale lock timing and real authentication or provider checks remain outstanding.
+
+## Maintenance with active workflows
+
+The [maintenance rehearsal](../scripts/check-output-maintenance.mjs) uses the PostgreSQL prerequisites above. It creates a disposable cluster, accepts no hosted connection string and exercises a submitted case with a synthetic applicant and processor. The scenario requires the original 23 switches, only intake, processing and attachment planning enabled, no output reservations or removal jobs and no enforced quotas. A different starting point requires a fresh review.
+
+```bash
+node scripts/check-output-replacement.mjs --maintenance
+```
+
+On 22 December 2026, the hosted project still listed 98 migrations. The [policy preflight](sql/d2-output-hosted-preflight.sql) and [maintenance preflight](sql/d2-output-maintenance-preflight.sql) matched the reviewed functions, including seven intake and workflow definitions. All nine targeted tables had the expected owner. No conflicting or queued relation locks were observed at that instant. The [installation state query](sql/d2-output-maintenance-state.sql) returned `original`. Only read-only comparisons ran on the hosted database.
+
+### Transaction behavior
+
+The local migration owner obtains all nine planned locks with `NOWAIT` before changing the switches. It repeats the baseline checks under those locks. One transaction closes just the three active switches, applies the six changes, checks the closed row, restores the three switches and compares the complete row with the original. It verifies the installed definitions, private history tables and quota triggers before commit. The original migration guards remain in place.
+
+| Concurrent activity or failure | Observed result in PostgreSQL 17.12 |
+| --- | --- |
+| Staff update already underway, conflicting storage read, locked switch or identity write | Maintenance backed out before any switch changed. The other session retained its work. |
+| Applicant history read during the temporary closure | The applicant saw the committed history. The migration session saw intake closed. |
+| Staff command arriving during installation | PostgreSQL reported an actual lock wait. After either commit or rollback the command advanced one revision with one history entry and one audit event. A stale retry and unrelated applicant were refused. |
+| Permission leak, unexpected switch, incomplete restoration or late SQL error | Both schema and settings rolled back. |
+| Connection closed before commit | Reconnection showed the original schema, counters and settings. |
+| Commit succeeded but the test discarded its reply | A new connection identified the upgraded state. Repeating installation failed the baseline check. |
+
+### Interpreting an uncertain outcome
+
+Use a new connection to the primary after the original transaction has ended. Compare migration history, switches, the maintenance preflight and the installation state together. The hosted policy preflight describes the original definitions and will show expected differences after installation. Do not use an absent response as a reason to retry.
+
+| Observed state | Meaning |
+| --- | --- |
+| `original` | The eight targeted existing routines and 32 meters match. Both new history tables are absent. Confirm the migration history and complete starting checks again before considering another attempt. |
+| `upgraded` | The reviewed set of 41 routines, two private history tables, 34 meters and original workflow settings match. Verify the migration record and intended access. Keep file operations disabled. |
+| `review`, missing result or error | Stop and reconcile the difference. A concurrent switch lock, unexpected caller grant, replica, changed definition or different switch state can invalidate the comparison. |
+
+All ten maintenance groups passed locally. The fingerprints cover selected catalog properties. They cannot certify an entire database or prove a recovery point. A quiet lock sample does not reserve a maintenance window. New writes can wait or time out, and the test does not measure production traffic, hosted event triggers, client deadlines or real account sessions. Keep the feature private pending isolated hosted restore, timing and access checks and a separate maintenance decision.
 
 ## Remaining verification
 

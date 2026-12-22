@@ -6,7 +6,7 @@ import {setup,grantCleanupFixture} from './check-output-cleanup.mjs';
 import {grantInspectionFixture,pending as uncertain,inspector} from './check-output-inspection.mjs';
 import {pending as unused} from './check-output-unused.mjs';
 
-export {changes,gates,migration,snapshot,refused};
+export {changes,gates,migration,migrationBodies,snapshot,refused};
 const changes=['replacement','cleanup','recovery','renewal','inspection','quota'];
 const balances=['organization_database_quota_v1','database_attempt_completion_v1','database_case_completion_v1'];
 
@@ -22,14 +22,18 @@ async function gates(ctx,enabled){
 }
 
 // Execute the actual guarded bodies in order with a single commit boundary.
-function migration(ctx,names,baseline,extra=''){
- const bodies=names.map(name=>{
+function migrationBodies(ctx,names){
+ return names.map(name=>{
   const sql=ctx.sql('d2-output-'+name+'-candidate').trim();
   assert.deepEqual(sql.match(/^(?:begin|commit|rollback);$/gmi),['begin;','commit;']);
   assert.match(sql,/^(?:--[^\n]*\n)*begin;\n/);
   assert.ok(sql.endsWith('\ncommit;'));
   return sql.replace(/^(?:--[^\n]*\n)*begin;\n/,'').replace(/\ncommit;$/,'');
  });
+}
+
+function migration(ctx,names,baseline,extra=''){
+ const bodies=migrationBodies(ctx,names);
  const opt=baseline?"set local tw.output_quota_baseline='"+baseline+"';":'';
  return ['begin;',opt,...bodies,extra,'commit;'].join('\n');
 }
