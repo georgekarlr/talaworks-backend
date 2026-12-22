@@ -37,8 +37,28 @@ end $$;
 create trigger freeze_output_target_v4 before update on tw_identity.storage_removal_jobs_v3
  for each row execute function tw_identity.freeze_output_target_v4();
 
--- Only a published single upload with the matching immutable receipt,
--- an acknowledged put and no unfinished or competing transfer qualifies.
+-- A finished multipart upload is one version. The unique sequence and
+-- part indexes make exact counts plus these per-row checks gap-free.
+create function tw_identity.output_dispatch_complete_v4(a tw_identity.storage_attempts_v2)
+returns boolean language sql stable security invoker set search_path='' as $$
+ select coalesce(a.output_reservation_id is not null and a.generation is not null
+  and not exists(select from tw_identity.multipart_upload_sessions m
+   where m.output_reservation_id=a.output_reservation_id or m.object_id=a.object_id)
+  and count(*)=case a.transfer_kind when 'single' then 1 when 'multipart' then a.part_count+2 end
+  and bool_and((x.state='acknowledged' and x.observed_at is not null and x.result_digest is not null
+   and case a.transfer_kind
+    when 'single' then x.sequence=1 and x.action='put'
+    when 'multipart' then a.provider_session=a.generation and case x.action
+     when 'start' then x.sequence=1
+     when 'part' then x.part_number between 1 and a.part_count and x.sequence=x.part_number+1
+      and x.part_length=least(a.part_bytes,a.expected_bytes-(x.part_number-1)::bigint*a.part_bytes)
+      and x.part_sha1 is not null and x.part_sha256 is not null
+     when 'finish' then x.sequence=a.part_count+2
+     else false end
+    else false end) is true),false)
+ from tw_identity.storage_dispatch_v2 x where x.attempt_id=a.attempt_id
+$$;
+
 create function tw_identity.output_cleanup_source_v4(p_res uuid)
 returns tw_identity.storage_attempts_v2 language sql stable set search_path='' as $$
  select a from tw_identity.approval_output_reservations r
@@ -52,7 +72,7 @@ returns tw_identity.storage_attempts_v2 language sql stable set search_path='' a
  and s.status='submitted' and s.applicant_id<>d.author_id and a.actor_id=d.author_id
  and a.applicant_reservation_id is null and a.output_draft_id=d.id and a.submission_id=s.id
  and a.case_revision=d.case_revision and a.draft_revision=r.claim_revision and d.revision>a.draft_revision
- and a.phase='stored' and a.published_at is not null and a.transfer_kind='single'
+ and a.phase='stored' and a.published_at is not null and tw_identity.output_dispatch_complete_v4(a)
  and a.cleaned_at is null and a.recovery_frozen_at is null and a.generation is not null
  and (a.slot_id,a.object_id,a.destination_id,a.generation,a.expected_bytes,a.expected_sha256,a.expected_mime,a.expires_at)
    =(r.slot_id,r.object_id,r.destination_id,r.generation,r.expected_bytes,r.expected_sha256,r.expected_mime,r.expires_at)
@@ -60,11 +80,26 @@ returns tw_identity.storage_attempts_v2 language sql stable set search_path='' a
    'slotId',r.slot_id,'revision',a.draft_revision+1,'mime',r.expected_mime,'bytes',r.expected_bytes)
  and tw_identity.physical_binding_matches(a.destination_id,a.mode,a.fingerprint)
  and not exists(select from tw_identity.approval_output_releases where draft_id=d.id)
- and not exists(select from tw_identity.multipart_upload_sessions where output_reservation_id=r.id or object_id=r.object_id)
- and (select count(*) from tw_identity.storage_dispatch_v2 x where x.attempt_id=a.attempt_id)=1
- and exists(select from tw_identity.storage_dispatch_v2 x where x.attempt_id=a.attempt_id
-   and x.action='put' and x.sequence=1 and x.state='acknowledged' and x.result_digest is not null)
 $$;
+
+-- The publisher writes its receipt after the reservation update. Check it
+-- at transaction end so a direct commit cannot retire the original first.
+create function tw_identity.check_multipart_replacement_v4()
+returns trigger language plpgsql security definer set search_path='' as $$
+begin
+ if exists(select from tw_identity.multipart_upload_sessions m
+     where m.output_reservation_id=new.id or m.object_id=new.object_id)
+ or (exists(select from tw_identity.storage_attempts_v2 a where a.transfer_kind='multipart'
+     and (a.output_reservation_id=new.id or a.object_id=new.object_id or a.attempt_id=new.attempt_id))
+   and not exists(select from tw_identity.output_cleanup_source_v4(new.id) src
+      where src.attempt_id=new.attempt_id and src.transfer_kind='multipart'))
+ then raise exception 'Multipart replacement publication unavailable' using errcode='40001';end if;
+ return null;
+end $$;
+create constraint trigger multipart_replacement_publication_v4
+ after update on tw_identity.approval_output_reservations deferrable initially deferred
+ for each row when (new.replaces_id is not null and old.committed_at is null and new.committed_at is not null)
+ execute function tw_identity.check_multipart_replacement_v4();
 
 create function tw_identity.output_cleanup_owner_v4(p_org uuid,p_applicant uuid,p_author uuid)
 returns uuid language sql stable set search_path='' as $$
@@ -232,7 +267,7 @@ returns boolean language sql volatile set search_path='' as $$
   join tw_identity.approval_output_drafts d on d.id=r.draft_id and d.id=a.output_draft_id and d.revision=j.request_revision
   join tw_identity.data_submissions s on s.id=d.submission_id and s.id=a.submission_id and s.org_id=j.org_id
   where a.attempt_id=p_attempt and j.state='observed' and j.observed_at=p_stamp and j.job_id=r.cleanup_key
-   and j.requester_id=a.actor_id and j.approved_by<>j.requester_id and a.transfer_kind='single'
+   and j.requester_id=a.actor_id and j.approved_by<>j.requester_id and tw_identity.output_dispatch_complete_v4(a)
    and r.cleanup_requested_at is not null and r.released_at is null and r.committed_at is not null
    and a.generation=r.generation and a.destination_id=r.destination_id and a.object_id=r.object_id
    and a.phase='stored' and a.published_at is not null and a.publication_receipt->>'attachmentId'=r.attachment_id::text
@@ -334,7 +369,8 @@ begin
  insert into tw_identity.audit(actor_id,org_id,event,target_id) values(j.requester_id,j.org_id,'output_cleanup_completed',a.submission_id);
 end $$;
 
-revoke all on function tw_identity.freeze_output_target_v4(),tw_identity.output_cleanup_source_v4(uuid),
+revoke all on function tw_identity.output_dispatch_complete_v4(tw_identity.storage_attempts_v2),
+ tw_identity.check_multipart_replacement_v4(),tw_identity.freeze_output_target_v4(),tw_identity.output_cleanup_source_v4(uuid),
  tw_identity.output_cleanup_owner_v4(uuid,uuid,uuid),tw_identity.lock_output_cleanup_v4(uuid,integer),
  tw_identity.lock_output_job_v4(uuid,text),tw_identity.active_output_owner_v4(tw_identity.storage_attempts_v2),
  tw_identity.request_output_cleanup_v4(uuid,uuid,integer,boolean),tw_identity.authorized_output_job_v4(uuid,text),

@@ -52,12 +52,14 @@ function inventory(f,provider,scenario='normal'){
 }
 
 export async function checkRestart(ctx,f,provider,renewal){
+ const retained=f.receipt.bytes+10;
+ const pending=retained+f.initial.expectedBytes;
  const start=startCleanup(ctx,f,provider,renewal);
  const result=await start(f.job,writer,signal());
  assert.equal(result.status,'pending');
  assert.equal(provider.calls.deletes,1);
  assert.equal(await f.state(f.job),'spent');
- assert.equal(await f.charge(),100);
+ assert.equal(await f.charge(),pending);
  assert.equal((await f.page()).summary.revision,3);
  // Simulate a new process with only the original job reference, read-only
  // credentials and the existing operator's writer assurance reference.
@@ -80,7 +82,7 @@ export async function checkRestart(ctx,f,provider,renewal){
   const recover=createOutputCleanupRecovery({load,inspect,settle});
   assert.deepEqual(await recover(f.job,id,writer,signal()),{status:'held'});
   assert.equal(requests.includes('b2_delete_file_version'),false);
-  assert.equal(await f.charge(),100);
+  assert.equal(await f.charge(),pending);
  }
  const {inspect,requests}=inventory(f,provider);
  const recover=createOutputCleanupRecovery({load,inspect,settle:async(...args)=>{
@@ -89,7 +91,7 @@ export async function checkRestart(ctx,f,provider,renewal){
  }});
  await assert.rejects(recover(f.job,id,writer,signal()),/Lost settlement receipt/);
  assert.deepEqual(requests,['b2_authorize_account','b2_list_buckets','b2_list_file_versions','b2_list_unfinished_large_files']);
- assert.equal(await f.charge(),60);
+ assert.equal(await f.charge(),retained);
  const replay=createOutputCleanupRecovery({load,inspect,settle});
  assert.deepEqual(await replay(f.job,id,writer,signal()),{status:'released'});
  assert.equal(requests.length,4);

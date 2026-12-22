@@ -63,17 +63,17 @@ async function install(){
 }
 const act=id=>one("select set_config('fixture.actor',$1,false) v",[id]);
 const mime='application/pdf',hash='a'.repeat(64),newHash='b'.repeat(64);
-async function fixture(){
+async function fixture({originalBytes=40,replacementBytes=50,slotBytes=80,publishInitial}={}){
  const [org,group,applicant,author,approver,submission,slot,other,destination]=Array.from({length:9},()=>randomUUID());
  await query('insert into tw_identity.principals values($1),($2),($3)',[applicant,author,approver]);
  await query('insert into tw_identity.organizations values($1)',[org]);
  await query("insert into tw_identity.groups values($1,$2,'active','Records')",[org,group]);
  await query("insert into public.staff values($1,$2,$3,'Processor'),($1,$2,$4,'Approver')",[org,group,author,approver]);
  await query("insert into tw_identity.intake_rule_versions values($1,$2,1,'[]')",[org,group]);
- await query('insert into tw_identity.attachment_destinations values($1,$2,$3,100)',[destination,org,group]);
+ await query('insert into tw_identity.attachment_destinations values($1,$2,$3,$4)',[destination,org,group,originalBytes+replacementBytes+10]);
  await query('insert into tw_identity.attachment_reservations values($1,10,null)',[destination]);
  const slots=[slot,other].map((slotId,i)=>({slotId,label:i?'Supporting letter':'Decision letter',
-   minFiles:i?0:1,maxFiles:1,maxBytes:80,allowedMimeTypes:[mime]}));
+   minFiles:i?0:1,maxFiles:1,maxBytes:slotBytes,allowedMimeTypes:[mime]}));
  await query("insert into tw_identity.approval_output_rule_versions values($1,$2,1,'required_files',$3,$4)",[org,group,JSON.stringify(slots),destination]);
  await query("insert into tw_identity.data_submissions values($1,$2,$3,$4,7,1,'submitted',now())",[submission,org,group,applicant]);
  await query("insert into tw_identity.data_case_workflow values($1,'in_review',null,null)",[submission]);
@@ -90,12 +90,16 @@ async function fixture(){
  const store=c=>query("select tw_identity.record_output_stored($1,$2,$3,'version1')",[c.reservationId,c.attemptId,c.objectId]);
  const commit=(c,sha=c.expectedSha256,session=db)=>one("select tw_identity.service_commit_verified_output($1,$2,$3,$4,$5,$6,'version1',$7,$8,$9) v",
    [submission,draft,c.reservationId,c.attemptId,c.draftRevision,c.objectId,c.expectedBytes,sha,c.expectedMime],session);
- const original=(await ordinary(1,randomUUID(),40,hash)).reservationId;
- const initial=await claim(original,1);
- await store(initial);
- const previous=await commit(initial);
+ const original=(await ordinary(1,randomUUID(),originalBytes,hash)).reservationId;
+ async function single(){
+  const initial=await claim(original,1);
+  await store(initial);
+  return {initial,previous:await commit(initial)};
+ }
+ const {initial,previous}=publishInitial
+  ?await publishInitial({author,destination,submission,draft,original}):await single();
  assert.equal(previous.revision,2);
- const replace=({id=original,target=slot,key=randomUUID(),bytes=50,type=mime,rev=2,parent=submission,session=db}={})=>
+ const replace=({id=original,target=slot,key=randomUUID(),bytes=replacementBytes,type=mime,rev=2,parent=submission,session=db}={})=>
   one('select tw_identity.reserve_output_replacement($1,$2,$3,$4,$5,$6,$7,$8,$9) v',
    [parent,draft,rev,target,id,key,bytes,type,newHash],session);
  const approve=rev=>one("select tw_identity.approve_and_release_output($1,7,$2,'Approved',true) v",[draft,rev]);

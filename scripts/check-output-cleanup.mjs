@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {destinationFingerprint} from '../src/storage/destination-manifest.ts';
 import {createExactVersionRemoval} from '../src/storage/exact-version-removal.ts';
+import {checkOutputMultipart} from './check-output-multipart.mjs';
 import {checkOutputRenewal} from './check-output-renewal.mjs';
 import {checkOutputRecovery} from './check-output-recovery.mjs';
 import {createRemovalFinalization} from '../src/storage/removal-finalization.ts';
@@ -43,7 +44,7 @@ async function install({db,section,read,sql,one}){
  assert.equal(await one(`select count(*)::int v from pg_proc p join pg_namespace n on n.oid=p.pronamespace
   where n.nspname='tw_identity' and p.proname like '%_v4'
    and not exists(select from pg_roles r where r.rolname in ('anon','authenticated','service_role','authenticator','tw_attachment_service','tw_attachment_cleanup')
-   and has_function_privilege(r.oid,p.oid,'execute'))`),19);
+   and has_function_privilege(r.oid,p.oid,'execute'))`),21);
  // Only the disposable fixture exposes these functions for role checks.
  await db.exec(`grant execute on function tw_identity.request_output_cleanup_v4(uuid,uuid,integer,boolean),
   tw_identity.approve_output_cleanup_v4(uuid,boolean),tw_identity.review_output_renewal_v4(uuid),
@@ -69,7 +70,7 @@ function simulatedProvider(f,scenario='exact'){
     calls.lists++;
     assert.equal(JSON.parse(init.body).prefix,fileName);
     const present=!calls.deletes||scenario==='still present';
-    const file={bucketId,accountId,fileName,fileId:scenario==='wrong generation'?'other':fileId,action:'upload',contentLength:40};
+    const file={bucketId,accountId,fileName,fileId:scenario==='wrong generation'?'other':fileId,action:'upload',contentLength:f.initial.expectedBytes};
     return Response.json({files:present?[file]:[],nextFileId:null,nextFileName:null});
    }
    case 'b2_list_unfinished_large_files':return Response.json({files:[],nextFileId:null});
@@ -84,23 +85,35 @@ function simulatedProvider(f,scenario='exact'){
  return {calls,http,remove:createExactVersionRemoval(f.config,mode,http)};
 }
 
-async function setup(ctx,{unconfirmed=false}={}){
- const {db,query,one,fixture,act}=ctx;
- const f=await fixture();
- const config={accountId:'fixture',bucketId:'private',prefix:'review/',destinationId:f.destination,
+function providerConfig(destinationId){
+ return {accountId:'fixture',bucketId:'private',prefix:'review/',destinationId,
   keyId:'fixture',applicationKey:'synthetic-provider-only'};
+}
+async function setup(ctx,{unconfirmed=false,publishInitial,sizes,seedOriginal}={}){
+ const {db,query,one,fixture,act}=ctx;
+ async function bind({destination}){
+  const fingerprint=destinationFingerprint(mode,providerConfig(destination));
+  await query('insert into public.bindings values($1,$2)',[destination,fingerprint]);
+  return {destinationId:destination,mode,fingerprint};
+ }
+ const f=await fixture({...sizes,publishInitial:publishInitial&&
+  (async scope=>publishInitial(scope,await bind(scope)))});
+ const config=providerConfig(f.destination);
  const fingerprint=destinationFingerprint(mode,config);
- await query('insert into public.bindings values($1,$2)',[f.destination,fingerprint]);
+ if(!publishInitial)await bind(f);
  await query("insert into tw_identity.memberships values($1,$2,'active')",[f.org,f.approver]);
  await query('update tw_identity.organizations set owner_id=$2 where id=$1',[f.org,f.approver]);
- async function publish(id,receipt,ack){
+ async function seedAttempt(id,partBytes=null,partCount=null){
   await query(`insert into tw_identity.storage_attempts_v2(attempt_id,output_reservation_id,output_draft_id,
    submission_id,actor_id,session_id,destination_id,fingerprint,mode,object_id,slot_id,draft_revision,
-   case_revision,expected_bytes,expected_sha256,expected_mime,transfer_kind,expires_at)
+   case_revision,expected_bytes,expected_sha256,expected_mime,transfer_kind,part_bytes,part_count,expires_at)
    select r.attempt_id,r.id,r.draft_id,d.submission_id,d.author_id,gen_random_uuid(),r.destination_id,$2,$3,
    r.object_id,r.slot_id,r.claim_revision,d.case_revision,r.expected_bytes,r.expected_sha256,r.expected_mime,
-   'single',r.expires_at from tw_identity.approval_output_reservations r
-   join tw_identity.approval_output_drafts d on d.id=r.draft_id where r.id=$1`,[id,fingerprint,mode]);
+   case when $4::bigint is null then 'single' else 'multipart' end,$4,$5,r.expires_at from tw_identity.approval_output_reservations r
+   join tw_identity.approval_output_drafts d on d.id=r.draft_id where r.id=$1`,[id,fingerprint,mode,partBytes,partCount]);
+ }
+ async function publish(id,receipt,ack){
+  await seedAttempt(id);
   await query(`insert into tw_identity.storage_dispatch_v2(operation_id,attempt_id,sequence,action,intent_digest)
    select gen_random_uuid(),attempt_id,1,'put',repeat('c',64) from tw_identity.approval_output_reservations where id=$1`,[id]);
   if(ack)await query(`update tw_identity.storage_dispatch_v2 set state='acknowledged',observed_at=clock_timestamp(),
@@ -109,7 +122,8 @@ async function setup(ctx,{unconfirmed=false}={}){
    published_at=clock_timestamp(),publication_receipt=$2 from tw_identity.approval_output_reservations r
    where r.id=$1 and a.output_reservation_id=r.id`,[id,JSON.stringify(receipt)]);
  }
- await publish(f.original,f.previous,!unconfirmed);
+ if(seedOriginal)await seedOriginal(f,seedAttempt);
+ else if(!publishInitial)await publish(f.original,f.previous,!unconfirmed);
  const asUser=async(actor,run)=>{
   await act(actor);
   await db.exec('set session authorization authenticator;set role authenticated');
@@ -281,6 +295,7 @@ export async function checkOutputCleanup(ctx){
  await checkRaces(ctx);
  await checkOutputRecovery(ctx,approved,simulatedProvider);
  await checkOutputRenewal(ctx,setup,simulatedProvider);
+ await checkOutputMultipart(ctx,setup,simulatedProvider);
 }
 
 // Model an already authorized applicant spend to verify the existing v3

@@ -66,7 +66,7 @@ begin
  or not exists(select from tw_identity.storage_attempts_v2 a join tw_identity.approval_output_reservations r
     on r.id=a.output_reservation_id and r.attempt_id=a.attempt_id
     where a.attempt_id=j.attempt_id and r.id=j.output_reservation_id and r.cleanup_key=j.job_id
-    and a.transfer_kind='single' and a.phase='stored' and a.published_at is not null
+    and tw_identity.output_dispatch_complete_v4(a) and a.phase='stored' and a.published_at is not null
     and (a.destination_id,a.fingerprint,a.object_id,a.generation,a.expected_bytes)
        =(p_destination,p_fingerprint,p_object,p_generation,p_bytes))
  then raise exception 'Output acknowledgment mismatch' using errcode='40001';end if;
