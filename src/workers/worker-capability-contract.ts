@@ -13,10 +13,11 @@ function parse(raw:unknown){
  // Applicant pages require intake. Staff pages additionally require processing.
  const flags=raw.capabilities;
  const intake=flags.dataIntake===true&&flags.groupDirectory===true&&flags.groupIntakeSettings===true;
+ if('receiptLookup' in flags && (flags.receiptLookup!==true||!intake))return fail();
  if('applicantPages' in flags && (flags.applicantPages!==true||!intake))return fail();
  if('receivedPages' in flags && (flags.receivedPages!==true||!intake||flags.dataProcessing!==true))return fail();
  if('repeatStatus' in flags && (flags.repeatStatus!==true||flags.applicantPages!==true||flags.dataProcessing!==true))return fail();
- const keys=Object.keys(flags).filter(k=>k!=='receivedPages'&&k!=='applicantPages'&&k!=='repeatStatus').sort().join(',');
+ const keys=Object.keys(flags).filter(k=>k!=='receiptLookup'&&k!=='receivedPages'&&k!=='applicantPages'&&k!=='repeatStatus').sort().join(',');
  if(keys!==legacyKeys&&(keys!==currentKeys||raw.capabilities.approvalRulePublication!==false))return fail();
  return {...raw.capabilities} as Record<CapabilityKey,boolean>;
 }

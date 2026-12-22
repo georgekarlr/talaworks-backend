@@ -14,6 +14,7 @@ type Features={
  applicantPagesEnabled?:boolean;
  dataIntakeEnabled?:boolean;
  repeatStatusEnabled?:boolean;
+ receiptLookupEnabled?:boolean;
 };
 async function fixture(t:TestContext,features:Features){
  const calls:unknown[]=[];
@@ -33,7 +34,7 @@ async function fixture(t:TestContext,features:Features){
  assert.ok(address&&typeof address==='object');
  const base='http://127.0.0.1:'+address.port+'/api/v1';
  const request=(route:string,method='GET',auth=true)=>fetch(base+route,{method,headers:auth?{authorization}:{}});
- return {calls,request};
+ return {calls,request,base};
 }
 
 test('staff pages use the session and only send a validated organization and optional boundary',async t=>{
@@ -145,4 +146,44 @@ test('repeat status forwards just the signed-in request and group scope',async t
  assert.equal(r.status,200);
  assert.equal(r.headers.get('cache-control'),'no-store');
  assert.deepEqual(calls,[['/rest/v1/rpc/tw_d1_my_repeat_status',{p_org:org,p_group:after}]]);
+});
+
+const personalLookup='/data-receipt-lookup',staffLookup='/organizations/'+org+personalLookup;
+const receiptId='70000000-0000-4000-8000-000000000201';
+function lookup(url:string,input:unknown={receiptId},auth=true){
+ return fetch(url,{method:'POST',headers:{'content-type':'application/json',...(auth?{authorization}:{})},body:JSON.stringify(input)});
+}
+test('receipt lookup accepts only the exact receipt, with staff scope from the route',async t=>{
+ const {request,base,calls}=await fixture(t,{receiptLookupEnabled:true});
+ const caps=await (await request('/capabilities')).json();
+ assert.equal(caps.capabilities.receiptLookup,true);
+ assertStorageFreeCapabilities(caps);
+ assert.throws(()=>assertStorageFreeCapabilities({...caps,capabilities:{...caps.capabilities,dataIntake:false}}));
+ for(const route of [personalLookup,staffLookup]){
+  assert.equal((await request(route)).status,405);
+  assert.equal((await request(route,'POST')).status,415);
+  assert.equal((await lookup(base+route,{},false)).status,401);
+  assert.equal((await lookup(base+route+'?q=invalid')).status,400);
+  for(const body of [{},{receiptId:'short'},{receiptId:null},{receiptId,organizationId:org},{receiptId,applicantId:after}]){
+   assert.equal((await lookup(base+route,body)).status,400);
+  }
+  const result=await lookup(base+route);
+  assert.equal(result.status,200);
+  assert.equal(result.headers.get('cache-control'),'no-store');
+ }
+ assert.equal((await lookup(base+staffLookup.replace(org,'bad'))).status,400);
+ assert.deepEqual(calls,[null,org].map(p_org=>['/rest/v1/rpc/tw_d1_receipt_lookup',{p_receipt:receiptId,p_org}]));
+});
+
+test('receipt lookup defaults off and staff lookup additionally requires processing',async t=>{
+ for(const features of [{},{receiptLookupEnabled:true,dataIntakeEnabled:false}]){
+  const {request,base,calls}=await fixture(t,features);
+  assert.equal((await (await request('/capabilities')).json()).capabilities.receiptLookup,undefined);
+  for(const route of [personalLookup,staffLookup])assert.equal((await lookup(base+route)).status,503);
+  assert.deepEqual(calls,[]);
+ }
+ const {base,calls}=await fixture(t,{receiptLookupEnabled:true,dataProcessingEnabled:false});
+ assert.equal((await lookup(base+staffLookup)).status,503);
+ assert.equal((await lookup(base+personalLookup)).status,200);
+ assert.deepEqual(calls,[['/rest/v1/rpc/tw_d1_receipt_lookup',{p_receipt:receiptId,p_org:null}]]);
 });

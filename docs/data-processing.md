@@ -23,3 +23,14 @@ The optional `applicantPages` capability depends on data intake and works indepe
 With `repeatStatus` available, a form requiring closure uses `GET /api/v1/data-intake/{org}/{group}/my-repeat-status`. This authenticated read returns the same draft and latest receipt summaries as group activity, the number of applications still open and the newest open receipt with its state. All fields use one database snapshot scoped to the caller and group. No query parameters or applicant IDs are accepted. The existing draft and submit commands recheck the repeat policy when saving a new application.
 
 [Repeat status SQL](sql/d1-repeat-status.sql) follows D1 processing and applicant pages. It requires both database gates, including on direct authenticated calls. [Disposable regression](../tests/sql/repeat-status-regression.sql) covers older open applications, closure, repeat submission, retry and account isolation. The Worker requires processing, applicant pages and `TALAWORKS_WORKER_REPEAT_STATUS_REVIEWED=true`. The standalone server uses `TALAWORKS_REPEAT_STATUS_ENABLED=true` with the equivalent prerequisites. Both default to off. Without the capability, clients retain their previous latest-receipt check. Production migration and activation remain pending.
+
+## Exact receipt lookup
+
+With `receiptLookup` enabled, the signed-in client sends a JSON body containing only `receiptId` to a read-only POST route. The full receipt stays out of request URLs. Partial searches remain local.
+
+- `/api/v1/data-receipt-lookup` checks submitted applications belonging to the caller across organizations. It requires data intake.
+- `/api/v1/organizations/{org}/data-receipt-lookup` additionally requires processing. The caller must be a member of that organization with the same explicit group access required by Received.
+
+The response contains a null match for absent and inaccessible receipts. A match supplies only the receipt, submission, group and organization IDs. The existing detail route independently checks access. No public lookup is added.
+
+[Receipt lookup SQL](sql/d1-receipt-lookup.sql) follows D1 processing. The authenticated database function enforces the applicable database gates even when called directly. Run the [isolated regression](../tests/sql/receipt-lookup-regression.sql) after installation in a disposable database. The Worker uses `TALAWORKS_WORKER_RECEIPT_LOOKUP_REVIEWED=true` and the standalone server uses `TALAWORKS_RECEIPT_LOOKUP_ENABLED=true`. Both default to off. Production migration and activation remain pending.

@@ -22,6 +22,6 @@ export function readWorkerApiConfig(env:Record<string,unknown>):OnlineConfig|und
    renewalEnabled:deviceEnabled(env),deviceSessionsEnabled:deviceEnabled(env),
    registrationEnabled:env.TALAWORKS_WORKER_REGISTRATION_REVIEWED==='true',
    recoveryEnabled:env.TALAWORKS_WORKER_RECOVERY_REVIEWED==='true',
-   groupDirectoryEnabled:groups.directory,groupIntakeSettingsEnabled:groups.intake,dataIntakeEnabled:data.data,dataProcessingEnabled:data.processing,repeatStatusEnabled:data.repeatStatus,applicantPagesEnabled:data.applicantPages,receivedPagesEnabled:data.receivedPages,attachmentPlanningEnabled:attachmentPlanningReviewed(env),organizationRoutesReviewed:env.TALAWORKS_WORKER_ORGANIZATION_REVIEWED==='true',credentialConfig:{privateKeyPem,keyId,challengeSecret}};
+   groupDirectoryEnabled:groups.directory,groupIntakeSettingsEnabled:groups.intake,dataIntakeEnabled:data.data,dataProcessingEnabled:data.processing,receiptLookupEnabled:data.receiptLookup,repeatStatusEnabled:data.repeatStatus,applicantPagesEnabled:data.applicantPages,receivedPagesEnabled:data.receivedPages,attachmentPlanningEnabled:attachmentPlanningReviewed(env),organizationRoutesReviewed:env.TALAWORKS_WORKER_ORGANIZATION_REVIEWED==='true',credentialConfig:{privateKeyPem,keyId,challengeSecret}};
  }catch{return undefined;}
 }

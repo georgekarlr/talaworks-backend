@@ -239,3 +239,22 @@ test('annual checkout requires its own approval, exact origin, POST and rate lim
  assert.deepEqual(f.keys,['organization:'+ip]);
  assert.equal(f.calls.length,1);
 });
+
+test('receipt requests keep the number in the JSON body and share the data rate limit',async()=>{
+ const f=fixture();
+ const flags=['API','PUBLIC_API','ORGANIZATION','GROUP_DIRECTORY','GROUP_INTAKE','DATA_INTAKE','DATA_PROCESSING','RECEIPT_LOOKUP'];
+ const env={...Object.fromEntries(flags.map(k=>['TALAWORKS_WORKER_'+k+'_REVIEWED','true'])),TALAWORKS_AUTH_RATE_LIMITER:f.binding};
+ const receiptId='70000000-0000-4000-8000-000000000201';
+ const headers={origin:frontend,'cf-connecting-ip':ip,authorization:'Bearer test-only-session-token','content-type':'application/json'};
+ const post=(path:string)=>request(path,{method:'POST',headers,body:JSON.stringify({receiptId})});
+ for(const prefix of ['','/organizations/20000000-0000-4000-8000-000000000001']){
+  const path='/api/v1'+prefix+'/data-receipt-lookup';
+  assert.equal((await dispatchDirectApi(post(path+'?receiptId='+receiptId),env,frontend,f.dispatch)).status,400);
+  assert.equal((await dispatchDirectApi(post(path),env,frontend,f.dispatch)).status,200);
+  const forwarded=f.calls.at(-1)!;
+  assert.equal(forwarded.url,API_ORIGIN+path);
+  assert.equal(forwarded.headers.get('authorization'),headers.authorization);
+  assert.deepEqual(await forwarded.json(),{receiptId});
+ }
+ assert.deepEqual(f.keys,['data:'+ip,'data:'+ip]);
+});
