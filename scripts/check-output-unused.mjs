@@ -135,7 +135,7 @@ async function checkDispatched(ctx,start){
  for(const stage of ['spent','unknown','stored']){
   const f=await pending(ctx,start);
   if(stage==='spent')await f.spend();
-  else await f.upload.write(f.c,'version2',{interrupt:stage==='unknown'});
+  else await f.upload.write(f.c,'version2',{interrupt:stage==='unknown'?'part':false});
   await assert.rejects(f.cancel(),/Unused replacement required/);
   assert.equal(await f.charge(),f.held);
   const state=await f.state();

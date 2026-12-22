@@ -1,6 +1,7 @@
 // Disposable PostgreSQL only. Real ledger operations with synthetic provider observations.
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
+import {checkOutputInspection} from './check-output-inspection.mjs';
 import {checkUnusedReplacement} from './check-output-unused.mjs';
 import {checkRestart} from './check-output-recovery.mjs';
 
@@ -48,17 +49,18 @@ async function transfer({one,query},scope,binding){
    assert.equal(await one('select tw_identity.storage_multipart_record_v2($1,$2,$3,$4,$5) v',
     [c.attemptId,op,intent,'d'.repeat(64),generation]),true);
   }
+  if(interrupt==='start')return step('start',null,true);
   if(!parts.length)await step('start');
   for(let n=parts.length+1;n<=c.partCount;n++){
    const offset=(n-1)*c.partBytes;
    const part={partNumber:n,offset,bytes:Math.min(c.partBytes,c.expectedBytes-offset),
     sha1:String(n).repeat(40),sha256:String(n).repeat(64)};
-   if(interrupt&&n===c.partCount)return step('part',part,true);
+   if(interrupt==='part'&&n===c.partCount)return step('part',part,true);
    await step('part',part);
    parts.push(part);
    if(n===pauseAfter)return;
   }
-  await step('finish');
+  await step('finish',null,interrupt==='finish');
  }
  const publish=(c,generation)=>one('select tw_identity.storage_publish_multipart_v2($1,$2,$3,$4,$5,$6,$7) v',
   [author,session,c.attemptId,generation,c.expectedBytes,c.expectedSha256,c.expectedMime]);
@@ -88,7 +90,7 @@ async function checkInterrupted(ctx,setup){
  const f=await start(ctx,setup);
  await assert.rejects(f.replace({bytes:sizes.replacementBytes+1}),/Invalid output reservation/);
  const r=await f.replace(),c=await f.upload.claim(r.reservationId,2);
- await f.upload.write(c,'version2',{interrupt:true});
+ await f.upload.write(c,'version2',{interrupt:'part'});
  const w=await f.upload.work(r.reservationId,2,c.attemptId);
  assert.equal(w.dispatchable,false);
  assert.equal(w.progress.pendingPart,2);
@@ -190,4 +192,5 @@ export async function checkOutputMultipart(ctx,setup,simulatedProvider){
  await checkInterrupted(ctx,setup);
  await checkSwap(ctx,setup,simulatedProvider);
  await checkUnusedReplacement(ctx,()=>start(ctx,setup));
+ await checkOutputInspection(ctx,()=>start(ctx,setup));
 }

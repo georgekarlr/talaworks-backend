@@ -37,7 +37,7 @@ Five groups passed in PGlite and PostgreSQL 17.12. They cover private access, re
 
 ## Private staff cleanup
 
-The two-session command also installs the [staff cleanup candidate](sql/d2-output-cleanup-candidate.sql) in the same disposable cluster after testing the original restriction. PostgreSQL 17.12 passed seven cleanup groups, four [recovery groups](#recover-an-interrupted-cleanup), eight [renewal groups](#renew-an-expired-cleanup-approval), five [multipart groups](#completed-multipart-uploads) and ten [interruption groups](#interrupted-replacements) in addition to the nine baseline groups. PGlite runs the five original groups only.
+The two-session command also installs the [staff cleanup candidate](sql/d2-output-cleanup-candidate.sql) in the same disposable cluster after testing the original restriction. PostgreSQL 17.12 passed seven cleanup groups, four [recovery groups](#recover-an-interrupted-cleanup), eight [renewal groups](#renew-an-expired-cleanup-approval), five [multipart groups](#completed-multipart-uploads), ten [interruption groups](#interrupted-replacements) and sixteen [inspection groups](#uncertain-storage-replies) in addition to the nine baseline groups. PGlite runs the five original groups only.
 
 The [existing charge guard](sql/hosted-atomic-removal-finalization-13d20f.sql) protects attempted staff files from premature release. The new candidate reuses the existing removal job table. Each job belongs to exactly one applicant or staff reservation. Deleting a published staff upload requires an acknowledged write or a complete multipart history, an exact publication receipt and an unchanged destination.
 
@@ -65,6 +65,27 @@ For an unused single or multipart claim, the database takes the same budget lock
 The tests force both orders of the race between cancellation and dispatch. Only one succeeds. Two competing cancellations return the same receipt. A failed audit write rolls the transaction back. The multipart restart check retrieves the confirmed first part from the database and completes a two-part upload in four operations including start and finish.
 
 The no-dispatch rule assumes all writers durably register requests before sending them and the ledger has remained intact. Current trigger checks cannot detect a past database restore or an untracked writer. Suspend this recovery path if either is suspected. Expiration or an empty storage listing alone cannot establish that an upload never started.
+
+## Uncertain storage replies
+
+The [private inspection candidate](sql/d2-output-inspection-candidate.sql) covers a single upload or a multipart start, part or finish whose storage reply was lost. Use the two-session command for the [signed inspection tests](../scripts/check-output-inspection.mjs). A positive inventory match records what was visible at the time of inspection. The original remains committed, approval stays blocked and both reservations stay charged.
+
+1. An active manager or staff member with the Owner role requests inspection of a specific replacement and revision. The operator must be distinct from the author, applicant and organization owner. The database identifies the outstanding operation and binds the request to the operator’s current session.
+2. The active organization owner has five minutes to confirm the request. Duplicate confirmations return one job. The approved job has a five-minute inspection window.
+3. The [private coordinator](../src/storage/output-inspection.ts) checks the saved job status first. Only an approved job can open. The existing signed command freezes the attempt before the operator checks storage using a separate listing credential.
+4. A matching observation is recorded against the original operation. After a lost reply or restart, read the status again. An opened or completed job cannot start a second provider inspection.
+
+| Status | Meaning |
+| --- | --- |
+| `requested` | Awaiting owner confirmation |
+| `approved` | Authorized to open once in the original operator session |
+| `opened-held` | The attempt is frozen without a saved positive observation |
+| `observed-held` | Matching evidence was recorded and capacity is still held |
+| `expired-held` | The request or job expired without a completed observation |
+
+An incomplete listing, mismatched part, changed storage version or credential with write access cannot establish a match. An observation cannot prove that writes have stopped or that every byte of the object matches. An unresolved opened job or expired approved job requires independent review. No automatic retry, cancellation, publication or capacity release follows.
+
+The rehearsal loads the [closed user inspection functions](sql/hosted-user-recovery-inspection-13d21c.sql), checks the original observation function body and replaces its unsupported 512-character repetition bound with explicit length and character checks. The correction applies only in the disposable cluster. The tests exercise the existing signer, database verification and storage inspection adapter with a temporary proof key, synthetic session claims and simulated provider responses. No live sign-in, provider or hosted deployment is exercised.
 
 ## Completed multipart uploads
 
@@ -94,7 +115,7 @@ The [private recovery candidate](sql/d2-output-recovery-candidate.sql) separates
 Use the two-session test command above. The [recovery checks](../scripts/check-output-recovery.mjs) use a simulated provider, synthetic identities and a new inspection client to model a restart. For the focused Node checks, run the following command from the backend checkout.
 
 ```bash
-node --test tests/output-cleanup-recovery.test.ts tests/b2-cleanup.test.ts
+node --test tests/output-cleanup-recovery.test.ts tests/b2-cleanup.test.ts tests/output-inspection.test.ts
 ```
 
 After an interruption, resolve the original dispatch from the job and writer assurance reference. Confirm that exclusive control of writes is still in effect. The reference alone cannot establish that. Use only the recovery operation. Never issue a second delete for the job.
@@ -109,10 +130,10 @@ After an interruption, resolve the original dispatch from the job and writer ass
 
 Recovery uses a separate inventory key with listing permissions. A key with deletion permission fails the inventory check. The inspection has a 60-second window and is bound to the saved acknowledgment, so an earlier read cannot settle a later acknowledgment. The database rechecks the target, cleanup switches and deadline under lock. Once settled, repeat checks return the stored result even after approval. The existing applicant operation retains its original behavior.
 
-The 43 PostgreSQL groups include overlapping settlement, a lost database reply and an interruption after the provider reply. Five baseline groups also passed in PGlite. Ten focused Node tests passed. These checks make no live calls.
+The 59 PostgreSQL groups include overlapping settlement, a lost database reply and an interruption after the provider reply. Five baseline groups also passed in PGlite. Fifteen focused Node tests passed. These checks make no live calls.
 
 ## Remaining verification
 
-The test loads the two storage identifier constraints from the [compatibility correction](sql/review-storage-identifier-compatibility-phase-49d8.sql). The historical ledger expressions failed on PostgreSQL 17.12. Verify the target schema before any rollout. The disposable test grants cancellation, request, approval and renewal access only in its temporary cluster. It seeds single uploads and malformed history, simulates identity and storage, and excludes the full hosted database quota triggers. The multipart cases use the cleanup-enabled ledger guard in the fixture. The hosted retained-capacity mode remains untested.
+The test loads the two storage identifier constraints from the [compatibility correction](sql/review-storage-identifier-compatibility-phase-49d8.sql). The historical ledger expressions failed on PostgreSQL 17.12. Verify the target schema before any rollout. The disposable test grants inspection, cancellation, request, approval and renewal access only in its temporary cluster. It seeds single uploads and malformed history, simulates identity and storage, and excludes the full hosted database quota triggers. The multipart cases use the cleanup-enabled ledger guard in the fixture. The hosted retained-capacity mode remains untested.
 
-Keep the feature private pending a complete migration and quota rehearsal, independent account and provider testing, quota checks for cancellation receipts and renewal history, legacy and uncertain multipart recovery and independent resolution of jobs without a confirmed deletion reply. No application route, production permission or user control changed.
+Keep the feature private pending a complete migration and quota rehearsal, independent account and provider testing, quota checks for inspection requests, cancellation receipts and renewal history, legacy and uncertain multipart recovery and independent resolution of jobs without a confirmed deletion reply. No application route, production permission or user control changed.
