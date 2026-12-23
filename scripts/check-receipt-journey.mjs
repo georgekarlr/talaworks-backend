@@ -17,8 +17,10 @@ const group='30000000-0000-4000-8000-000000000001';
 const submission='60000000-0000-4000-8000-000000000201';
 const receipt='70000000-0000-4000-8000-000000000201';
 const applicant='fixture-only-receipt-applicant',staff='fixture-only-receipt-staff';
-const actors=new Map([[applicant,'00000000-0000-4000-8000-000000000002'],[staff,'00000000-0000-4000-8000-000000000003']]);
+const owner='fixture-only-receipt-owner';
+const actors=new Map([[owner,'00000000-0000-4000-8000-000000000001'],[applicant,'00000000-0000-4000-8000-000000000002'],[staff,'00000000-0000-4000-8000-000000000003']]);
 const calls=new Map([
+ ['tw_d1_staff_command',['p_org','p_group','p_id','p_revision','p_command','p_reason']],
  ['tw_d1_my_page',['p_after']],['tw_d1_received_page',['p_org','p_after']],
  ['tw_d1_receipt_lookup',['p_receipt','p_org']],['tw_d1_my_submission',['p_id']],
  ['tw_d1_staff_detail',['p_org','p_group','p_id']],['tw_d1_my_history',['p_id']]
@@ -42,8 +44,12 @@ export async function receiptFixture(){
   const boundary=regression.indexOf('do $$begin');
   assert.ok(boundary>0);
   await db.exec(regression.slice(0,boundary)+'commit;');
-  await db.query('update tw_identity.data_submissions set metadata_values=$1::jsonb where id=$2',
-    [JSON.stringify({'40000000-0000-4000-8000-000000000001':321}),submission]);
+  // Give each reviewer scenario its own valid, submitted amount.
+  const cases=Array.from({length:10},(_,i)=>submission.slice(0,-3)+(201-i));
+  for(const [i,id] of cases.entries()){
+   await db.query('update tw_identity.data_submissions set metadata_values=$1::jsonb where id=$2',
+     [JSON.stringify({'40000000-0000-4000-8000-000000000001':321+i}),id]);
+  }
   const verify=token=>{
    const actor=actors.get(token);
    if(!actor)throw new ApiError(401,'SIGN_IN_REQUIRED');
@@ -62,6 +68,8 @@ export async function receiptFixture(){
      return result.rows[0].result;
     });
    }catch(error){
+    if(error.code==='40001')throw new ApiError(409,'CONFLICT_REFRESH_AND_RETRY');
+    if(error.code==='22023')throw new ApiError(400,'INVALID_REQUEST');
     if(error.code==='42501')throw new ApiError(403,'ACCESS_DENIED');
     throw error;
    }
@@ -74,7 +82,7 @@ export async function receiptFixture(){
   const origin='http://127.0.0.1:'+server.address().port;
   config.allowedOrigin=origin;
   const revoke=()=>db.query('delete from tw_identity.group_grants where principal_id=$1',[actors.get(staff)]);
-  return {origin,org,group,submission,receipt,applicant,staff,revoke,close};
+  return {origin,org,group,submission,cases,receipt,applicant,staff,owner,revoke,close};
  }catch(error){await close();throw error;}
 }
 
@@ -93,6 +101,25 @@ if(import.meta.main){
    assert.deepEqual(await lookup(token,token===staff),{organizationId:org,groupId:group,submissionId:submission,receiptId:receipt});
    assert.equal(await lookup(token,token!==staff),null);
   }
+  async function act(token,expectedRevision,command,status){
+   const response=await fetch(f.origin+'/api/v1/organizations/'+org+'/data-received/'+group+'/'+submission+'/commands',{
+    method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json',Origin:f.origin},
+    body:JSON.stringify({expectedRevision,command,reason:'  Fixture '+command+'  '})
+   });
+   assert.equal(response.status,status,command);
+   return response.json();
+  }
+  const started=await act(staff,1,'start_review',200);
+  assert.equal(started.workflow.state,'in_review');
+  assert.deepEqual(started.allowedCommands,[]);
+  await act(owner,1,'start_review',409);
+  await act(staff,2,'approve',403);
+  await act(owner,2,'reject',200);
+  const closed=await act(owner,3,'close',200);
+  assert.equal(closed.submission.revision,4);
+  assert.equal(closed.workflow.decision,'rejected');
+  assert.deepEqual(closed.workflow.history.map(e=>e.reason),['Fixture start_review','Fixture reject','Fixture close']);
+  console.log('PASS stale reviewer conflict, role restriction and exact decision history');
   await f.revoke();
   assert.equal(await lookup(staff,true),null);
   assert.equal((await lookup(applicant,false)).submissionId,submission);
