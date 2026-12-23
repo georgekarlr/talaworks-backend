@@ -19,7 +19,7 @@ function parse(raw:unknown){
  if('repeatStatus' in flags && (flags.repeatStatus!==true||flags.applicantPages!==true||flags.dataProcessing!==true))return fail();
  const keys=Object.keys(flags).filter(k=>k!=='receiptLookup'&&k!=='receivedPages'&&k!=='applicantPages'&&k!=='repeatStatus').sort().join(',');
  if(keys!==legacyKeys&&(keys!==currentKeys||raw.capabilities.approvalRulePublication!==false))return fail();
- return {...raw.capabilities} as Record<CapabilityKey,boolean>;
+ return {...raw.capabilities} as Record<CapabilityKey,boolean>&Partial<Record<'receiptLookup'|'applicantPages'|'receivedPages'|'repeatStatus',true>>;
 }
 export function assertStorageFreeCapabilities(raw:unknown){
  const flags=parse(raw);

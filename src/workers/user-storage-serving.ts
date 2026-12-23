@@ -61,7 +61,7 @@ export function createUserStorageServing(config:Config){
    },{bindings,ctx},scope.signal);
   });
  }
- return Object.freeze({fetchStorage,async dispatch(request:Request,bindings:unknown,ctx:unknown,baseDispatch:(r:Request)=>Promise<Response>){
+ return Object.freeze({frontend,fetchStorage,async dispatch(request:Request,bindings:unknown,ctx:unknown,baseDispatch:(r:Request)=>Promise<Response>){
   const u=new URL(request.url);
   if(u.origin!==API_ORIGIN||request.headers.has('expect')||request.headers.has('content-encoding'))return unavailable(request);
   if(!storageRoute(u.pathname)){const denied=denyUnactivatedStorage(request,frontend);if(denied)return denied;}

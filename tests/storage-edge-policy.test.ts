@@ -125,6 +125,21 @@ test('candidate capability projection never advertises legacy fallback or disabl
  const base={contractVersion:'2026-11-30.v1',capabilities:Object.fromEntries(keys.map((k,i)=>[k,i===0||i>=5&&i<=9]))};
  const env={...flags,TALAWORKS_STORAGE_RATE_LIMITER:{async limit(){return {success:true};}}};
  const all=projectWorkerCapabilities(base,env,{...caps,staffMultipart:true}).capabilities;
+ const optional={receiptLookup:true,applicantPages:true,receivedPages:true,repeatStatus:true};
+ const reviewed={...env,TALAWORKS_WORKER_RECEIPT_LOOKUP_REVIEWED:'true',TALAWORKS_WORKER_APPLICANT_PAGES_REVIEWED:'true',
+  TALAWORKS_WORKER_RECEIVED_PAGES_REVIEWED:'true',TALAWORKS_WORKER_REPEAT_STATUS_REVIEWED:'true'};
+ const current={...base,capabilities:{...base.capabilities,...optional,approvalRulePublication:false}};
+ const project=(patch:Record<string,string>)=>projectWorkerCapabilities(current,{...reviewed,...patch},caps).capabilities;
+ const retained=project({});
+ assert.equal(retained.approvalRulePublication,false);
+ for(const key of Object.keys(optional)){
+  assert.equal(retained[key as keyof typeof retained],true);
+  assert.ok(!(key in projectWorkerCapabilities(current,env,caps).capabilities));
+  assert.ok(!(key in projectWorkerCapabilities(base,reviewed,caps).capabilities));
+ }
+ const limited=project({TALAWORKS_WORKER_APPLICANT_PAGES_REVIEWED:'false'});
+ assert.ok(!('applicantPages' in limited)&&!('repeatStatus' in limited));
+ assert.equal(limited.receivedPages,true);
  assert.equal(all.staffOutputMultipart,true);assert.equal(all.releasedOutputPages,true);assert.equal(all.approvalOutputDownloads,false);assert.equal(all.approvalOutputManagement,false);
  for(const patch of [{TALAWORKS_WORKER_STORAGE_ROUTES_REVIEWED:'false'},{TALAWORKS_WORKER_GROUP_DIRECTORY_REVIEWED:'false'},{TALAWORKS_STORAGE_RATE_LIMITER:undefined},{TALAWORKS_WORKER_PROBE_REVIEWED:'true'},{TALAWORKS_WORKER_ACCEPTANCE_REVIEWED:'true'}]){
   const c=projectWorkerCapabilities(base,{...env,...patch},caps).capabilities;

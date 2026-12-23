@@ -13,15 +13,28 @@ function profile(name,entry){
  assert.equal(output.entryPoint,entry);
  return {meta,output};
 }
-for(const [name,entry] of [['compatibility','src/workers/compatibility-entry.ts'],['canonical-review','src/workers/canonical-production-entry.ts']]){
- const {meta,output}=profile(name,entry);
- assertInactiveBillingBundle(meta,entry);
- assert.ok(!output.exports.includes('AnnualCheckoutReader'));
+for(const [name,entry,annual,storage] of [
+ ['compatibility','compatibility-entry',false,false],
+ ['canonical-review','canonical-production-entry',false,true],
+ ['annual','annual-compatibility-entry',true,false],
+ ['annual-storage','annual-storage-entry',true,true]
+]){
+ const path='src/workers/'+entry+'.ts';
+ const {meta,output}=profile(name,path);
+ for(const module of ['user-storage-worker','user-storage-serving','user-storage-candidate']){
+  const source='src/workers/'+module+'.ts';
+  if(storage)assert.ok(output.inputs[source]?.bytesInOutput>0,name+' missing '+source);
+  else assert.ok(!Object.hasOwn(meta.inputs,source),name+' includes '+source);
+ }
+ if(!annual){
+  assertInactiveBillingBundle(meta,path);
+  assert.ok(!output.exports.includes('AnnualCheckoutReader'));
+  continue;
+ }
+ assert.deepEqual([...output.exports].sort(),['AnnualCheckoutReader','default']);
+ for(const path of ['src/workers/annual-checkout-reader.mjs','src/workers/paymongo-webhook.mjs',
+  'src/workers/annual-owner-edge.ts','src/http/annual-checkout.ts','src/billing/qrph.ts']){
+  assert.ok(output.inputs[path]?.bytesInOutput>0,'Missing annual implementation '+path);
+ }
 }
-const {output}=profile('annual','src/workers/annual-compatibility-entry.ts');
-assert.deepEqual([...output.exports].sort(),['AnnualCheckoutReader','default']);
-for(const path of ['src/workers/annual-checkout-reader.mjs','src/workers/paymongo-webhook.mjs',
- 'src/workers/annual-owner-edge.ts','src/http/annual-checkout.ts','src/billing/qrph.ts']){
- assert.ok(output.inputs[path]?.bytesInOutput>0,'Missing annual implementation '+path);
-}
-console.log('PASS separate annual Worker, checkout, webhook and reader. Both inactive graphs remain closed.');
+console.log('PASS four Worker profiles preserve annual and storage boundaries.');

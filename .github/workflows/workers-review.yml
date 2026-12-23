@@ -3,6 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches:
+      - stage-1
       - review/phase-49-integrated-verification
       - review/pilot-persistence-readiness
 permissions:
@@ -32,6 +33,7 @@ jobs:
           node scripts/check-inactive-billing-bundle.mjs "$d/compatibility-meta.json" "$d/canonical-review-meta.json"
           # Test only. The packaged artifact below remains the inactive Worker.
           "$d/node_modules/.bin/esbuild" src/workers/annual-compatibility-entry.ts --bundle --platform=node --format=esm --external:cloudflare:* --outfile="$d/annual-review.mjs" --metafile="$d/annual-meta.json"
+          "$d/node_modules/.bin/esbuild" src/workers/annual-storage-entry.ts --bundle --platform=node --format=esm --external:cloudflare:* --outfile="$d/annual-storage-review.mjs" --metafile="$d/annual-storage-meta.json"
           node scripts/check-worker-profiles.mjs "$d"
           "$d/node_modules/.bin/esbuild" tests/workers/b2-probe-entry.ts --bundle --platform=node --format=esm --external:cloudflare:* --outfile="$d/b2-probe-test.mjs"
           "$d/node_modules/.bin/esbuild" tests/workers/machine-identity-entry.ts --bundle --platform=node --format=esm --external:cloudflare:* --outfile="$d/machine-identity-test.mjs"

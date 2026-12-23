@@ -45,3 +45,13 @@ npm test
 ```
 
 The [Workers review workflow](../.github/workflows/workers-review.yml) builds the profiles and runs the graph checks before the runtime suite. Local verification used its pinned tools and test fixtures. No hosted CI run, production traffic change, database migration, payment or physical file transfer was performed. Protected account acceptance, multi-session PostgreSQL tests and release authorization remain open.
+
+## 23 December 2026 · Combined API review
+
+The annual service calls the API through `AnnualCheckoutReader`. Replacing that API with the billing-free canonical profile would remove the service entrypoint and the PayMongo receiver. The [combined review profile](../src/workers/annual-storage-entry.ts) retains both and adds the same user-session file routes as the canonical profile. It uses one HTTP adapter. The annual and combined graphs each contain 13 billing modules. The two inactive graphs still contain zero.
+
+The combined profile keeps checkout and file permissions independent. Enabling file access requires the existing release identifier, review flags, limiter, distinct keys, and a matching destination manifest. Unavailable file configuration leaves ordinary API and annual handling intact. Once a transfer is admitted, a failure cannot send it to another writer. Capability discovery preserves receipt lookup, applicant pages, received pages and repeat status only when the base API and route reviews both allow them.
+
+The Workers review now runs on default-branch pushes. It checks all four module graphs and uses simulated identity, database and provider responses in the Worker runtime. The combined tests cover missing authorization, reservation, upload, receipt recovery without a second write, verified download and refusal of altered contents. They also check annual status and webhook routing with storage enabled and disabled.
+
+Only the inactive compatibility build is packaged. The combined build stays in the test directory. No live release flags, service bindings or provider settings change. A live file transfer and an actual payment remain unverified by these tests.

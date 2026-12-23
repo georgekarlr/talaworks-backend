@@ -16,11 +16,17 @@ export function projectWorkerCapabilities(raw:unknown,env:Record<string,unknown>
  const group=groupReview(env),data=dataReview(env);
  const directory=b.groupDirectory===true&&group.directory,intake=directory&&b.groupIntakeSettings===true&&group.intake;
  const dataIntake=intake&&b.dataIntake===true&&data.data,processing=dataIntake&&b.dataProcessing===true&&data.processing,planning=processing&&b.attachmentPlanning===true&&attachmentPlanningReviewed(env);
+ const applicantPages=dataIntake&&data.applicantPages&&b.applicantPages===true;
  const f=workerStorageFeatures(env,caps),base=planning&&f.base;
  return {contractVersion:version,capabilities:{
   acceptedInvitationFlow:b.acceptedInvitationFlow===true&&env.TALAWORKS_WORKER_ORGANIZATION_REVIEWED==='true',
   organizationProfileEditing:false,organizationOwnershipTransfer:false,organizationMultiGroupAssignment:false,groupInvitationAcceptance:false,
   groupDirectory:directory,groupIntakeSettings:intake,dataIntake,dataProcessing:processing,attachmentPlanning:planning,
+  approvalRulePublication:false,
+  ...(dataIntake&&data.receiptLookup&&b.receiptLookup===true&&{receiptLookup:true}),
+  ...(applicantPages&&{applicantPages:true}),
+  ...(processing&&data.receivedPages&&b.receivedPages===true&&{receivedPages:true}),
+  ...(processing&&applicantPages&&data.repeatStatus&&b.repeatStatus===true&&{repeatStatus:true}),
   attachmentDownload:base,fileLifecycle:base,attachmentPages:base,draftAttachmentPages:base,attachmentTransfer:base,
   approvalOutputManagement:false,staffOutputPages:base&&f.staffPages,staffOutputTransfers:base&&f.staffTransfers,
   attachmentMultipart:base&&f.multipart,staffOutputMultipart:base&&f.staffMultipart,
