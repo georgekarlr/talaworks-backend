@@ -13,6 +13,8 @@ export function storageOutboundResponseLimit(project:string,route:StorageRequest
  const kind=hostedStorageAdmission(route.path,route.method),definition=storageRoute(route.path);
  if(!kind||!definition||typeof input!=='string'||!init||
    !/^https:\/\/[a-z0-9]+\.supabase\.co$/.test(project))return fail();
+ const metadata=storageMetadataRpcForRoute(route.path,route.method);
+ if(metadata&&lane!=='identity')return fail();
  const readOnly=kind==='read',u=new URL(input),method=init.method??'GET';
  if(u.protocol!=='https:'||u.port||u.username||u.password||u.hash||!['GET','POST'].includes(method)||
    (method==='GET'&&init.body!=null))return fail();
@@ -29,7 +31,7 @@ export function storageOutboundResponseLimit(project:string,route:StorageRequest
    new TextEncoder().encode(init.body).byteLength>65536)return fail();
   const name=u.pathname.slice('/rest/v1/rpc/'.length);
   if(lane==='identity'&&canonicalIdentityRpcAllowed(name,readOnly)&&
-    (name==='tw_c2_session'||name===storageMetadataRpcForRoute(route.path,route.method)))return MAX_STORAGE_JSON_RESPONSE;
+    (name==='tw_c2_session'||name===metadata))return MAX_STORAGE_JSON_RESPONSE;
   if(lane==='user-storage'&&userStorageRpcAllowed(name,readOnly))return MAX_STORAGE_JSON_RESPONSE;
   return fail();
  }

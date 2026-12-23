@@ -55,3 +55,11 @@ The combined profile keeps checkout and file permissions independent. Enabling f
 The Workers review now runs on default-branch pushes. It checks all four module graphs and uses simulated identity, database and provider responses in the Worker runtime. The combined tests cover missing authorization, reservation, upload, receipt recovery without a second write, verified download and refusal of altered contents. They also check annual status and webhook routing with storage enabled and disabled.
 
 Only the inactive compatibility build is packaged. The combined build stays in the test directory. No live release flags, service bindings or provider settings change. A live file transfer and an actual payment remain unverified by these tests.
+
+## 23 December 2026 · Interrupted attachment recovery
+
+The two storage review profiles previously resolved a physical destination before reading attachment status. A group with no currently eligible destination could lose access to its attachment list and cancellation action. Within a configured storage release, the Worker now routes attachment status, draft pages, submitted pages and unclaimed reservation cancellation through the caller's existing database permissions. Each request rechecks the same account and session. These routes have no object store access. Transfers and downloads still require an authorized destination.
+
+The cancellation handler requires the [cancellation-only database contract](sql/hosted-cancellation-only-13d20d.sql). The database locks the draft and checks for prior attempts. The Worker checks that the reply belongs to the requested draft and that the reservation is gone before confirming cancellation. An interrupted transfer stays reserved until resolved. The API never repeats the transfer or deletes an object as part of this check.
+
+The Worker suite exercises missing destinations, session changes, stale replies and conflicts. The disposable [private file check](../scripts/check-private-file-recovery.mjs) exercises the cancellation and status SQL bodies with synthetic accounts and verifies that only the unused reservation releases space. It does not install a migration or test production grants. The existing release gates still apply.

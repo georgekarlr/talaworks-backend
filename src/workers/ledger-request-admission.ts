@@ -3,7 +3,7 @@
 // the distributed authority for provider mutations and capacity holds.
 // No Durable Object, password login, automatic replay or global request slot.
 import {randomUUID} from 'node:crypto';
-import {responseLimit} from './canonical-request-admission.ts';
+import {storageOutboundResponseLimit} from './user-storage-outbound-policy.ts';
 import {collectStorageResponse} from './storage-response.ts';
 import {hostedStorageAdmission} from './storage-routes.ts';
 import type {StorageEdgeAdmission} from './storage-edge-admission.ts';
@@ -52,7 +52,8 @@ export function createLedgerRequestAdmission(project:string){
     try{
      live(s);if(s.pending||++s.calls>MAX_OUTBOUND_OPERATIONS)return fail();
      s.pending=true;entered=true;
-     const max=responseLimit(project,lane,lease.kind==='read',input,init);
+     if(init?.redirect!=='manual'||init.cache!=='no-store')return fail();
+     const max=storageOutboundResponseLimit(project,s,lane,input,init);
      if(lane!=='provider'&&new Headers(init?.headers).get('authorization')!==authorization)return fail();
      const signal=AbortSignal.any([s.signal,...(init?.signal?[init.signal]:[])]);
      if(signal.aborted)return fail();

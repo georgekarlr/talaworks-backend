@@ -1,4 +1,4 @@
-// Inactive, caller-authorized metadata bridge. No object provider, generic
+// Caller-authorized metadata bridge. No object provider, generic
 // RPC name from a client, or file deletion. Use the existing bounded pages.
 import {ApiError} from '../http/gateway.ts';
 import {attachmentPageRequest,attachmentPageProjection} from '../http/attachment-page.ts';
@@ -36,7 +36,7 @@ export function projectAttachmentStatus(raw:unknown,submissionId:string){
   const x=record(rawItem,'attachmentId,bytes,canRemove,expiresAt,mime,reservationId,slotId,status');
   if(!id(x.reservationId)||ids.has(x.reservationId)||!id(x.slotId)||!slotIds.has(x.slotId)||
    !whole(x.bytes,1,MAX_STAGED_BYTES)||!whole(x.expiresAt,1,Number.MAX_SAFE_INTEGER)||!isAttachmentMime(x.mime)||
-   !['reserved','expired','unconfirmed','committed','removal_pending'].includes(String(x.status))||
+   typeof x.status!=='string'||!['reserved','expired','unconfirmed','committed','removal_pending'].includes(x.status)||
    !(x.attachmentId===null||id(x.attachmentId))||(x.status==='committed')!==(x.attachmentId!==null)||
    typeof x.canRemove!=='boolean'||x.canRemove&&(!v.cleanupAvailable||!['reserved','expired'].includes(String(x.status))))return unavailable();
   ids.add(x.reservationId);
@@ -79,7 +79,10 @@ export function createStorageMetadataAdapter(rpc:MetadataRpc,allowCancellation=f
   const v=raw as Record<string,unknown>;
   if(v.confirm!==true||!whole(v.expectedRevision)||!id(m.reservationId))return bad();
   const projected=projectAttachmentStatus(await rpc('tw_d2_request_attachment_removal',{p_submission:m.submissionId,p_res:m.reservationId,p_revision:v.expectedRevision,p_confirm:true}),m.submissionId);
-  if(projected.revision!==v.expectedRevision&&projected.revision!==v.expectedRevision+1)return unavailable();
+  // An already released reservation can return an unchanged revision. An
+  // active or removal-pending target is never proof of cancellation.
+  if((projected.revision!==v.expectedRevision&&projected.revision!==v.expectedRevision+1)||
+     projected.items.some(item=>item.reservationId===m.reservationId))return unavailable();
   return json(projected);
  };
 }

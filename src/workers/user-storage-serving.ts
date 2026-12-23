@@ -6,7 +6,9 @@ import {createRequestDestinationSelector} from './request-destination-selector.t
 import {createLedgerRequestAdmission} from './ledger-request-admission.ts';
 import {createStorageEdgeDispatcher} from './storage-edge-policy.ts';
 import {collectStorageResponse,MAX_STORAGE_JSON_RESPONSE} from './storage-response.ts';
-import {createGateway} from '../http/gateway.ts';
+import {ApiError,createGateway} from '../http/gateway.ts';
+import {storageMetadataRpcForRoute} from './canonical-identity-rpcs.ts';
+import {createStorageMetadataAdapter} from './storage-metadata-adapter.ts';
 import {storageRoute} from './storage-routes.ts';
 import {API_ORIGIN} from './direct-api-policy.ts';
 import {denyUnactivatedStorage} from './production-storage-boundary.ts';
@@ -51,12 +53,33 @@ export function createUserStorageServing(config:Config){
   return edge(request,env,async(normalized,actor,lease)=>{
    if(!lease)return unavailable(normalized);
    const scope=admission.bind(lease,normalized,actor);
+   const identity=scope.transport('identity',identityHttp);
+   const metadata=storageMetadataRpcForRoute(path,normalized.method);
+   if(metadata){
+    // A closed destination must not strand a draft. These four caller-scoped
+    // RPCs have their own SQL permissions and never receive a provider port.
+    const gateway=createGateway(base,identity);
+    const token=normalized.headers.get('authorization')?.slice(7);
+    if(!token)return unavailable(normalized);
+    const handle=createStorageMetadataAdapter(async(name,args)=>{
+     if(name!==metadata||scope.signal.aborted)return fail();
+     const current=await gateway.verifiedTransferActor(token);
+     if(current.principalId!==actor.principalId||current.sessionId!==actor.sessionId)throw new ApiError(403,'ACCESS_DENIED');
+     return gateway.rpc(name,token,args);
+    },env.TALAWORKS_USER_STORAGE_INTEGRATION_REVIEWED==='true');
+    try{return await handle(normalized,scope.signal);}
+    catch(error){
+     // Preserve caller errors inside the lease. A failed transport still
+     // invalidates the lease and cannot become a successful response.
+     if(!(error instanceof ApiError))throw error;
+     return Response.json({error:error.code},{status:error.status,headers:{'cache-control':'no-store'}});
+    }
+   }
    const rpc=scope.transport('user-storage',rpcHttp);
    const storage=await selectStorage(normalized,actor,rpc,scope.signal);
    const candidate=createUserStorageCandidate({base,storage,proofKey:config.proofKey});
    return candidate(normalized,actor,{
-    identity:scope.transport('identity',identityHttp),
-    rpc,
+    identity,rpc,
     provider:scope.transport('provider',providerHttp)
    },{bindings,ctx},scope.signal);
   });

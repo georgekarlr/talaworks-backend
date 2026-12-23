@@ -6,6 +6,7 @@ import {readFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
 import {parseDownloadTarget,readCommittedAttachment} from '../src/storage/attachment-download.ts';
 import {reconcileAttachmentRemoval} from '../src/storage/attachment-cleanup.ts';
+import {projectAttachmentStatus} from '../src/workers/storage-metadata-adapter.ts';
 import {createB2RemovalStore} from '../src/storage/b2-private-store.ts';
 
 const {PGlite}=createRequire(import.meta.url)(process.env.TALAWORKS_TEST_PGLITE||'@electric-sql/pglite');
@@ -153,4 +154,58 @@ try{
  assert.equal(await charge(),base+body.length);
  assert.equal(await value("select count(*)::int v from tw_identity.audit where event='attachment_cleanup_completed'"),1);
  console.log('PASS wrong generation, unfinished upload, lost deletion reply, verified absence and exactly one release with unrelated charges preserved');
+
+ // Reuse the disposable schema for the user-session cancellation contract.
+ // Extract only the predicate, cancellation and status bodies. Deployment
+ // guards, role grants and the migration itself are outside this simulation.
+ const source=readFileSync(new URL('../docs/sql/hosted-cancellation-only-13d20d.sql',import.meta.url),'utf8');
+ const predicate=source.indexOf('CREATE FUNCTION tw_identity.unclaimed_file_reservation_v3(');
+ const grantsStart=source.indexOf('REVOKE ALL ON FUNCTION',predicate);
+ const cancel=source.indexOf('CREATE OR REPLACE FUNCTION tw_identity.request_attachment_removal(');
+ const page=source.indexOf('CREATE OR REPLACE FUNCTION tw_identity.my_attachment_page(');
+ assert.ok(predicate>=0&&predicate<grantsStart&&grantsStart<cancel&&cancel<page);
+ await db.exec(`
+ alter table tw_identity.attachment_reservations add column created_at timestamptz default now();
+ alter table tw_identity.data_intake_gate add column attachment_reservations_enabled boolean default true,
+  add column attachment_transfers_enabled boolean default true;
+ alter table tw_identity.attachment_rule_versions add column mode text, add column slots jsonb;
+ alter table tw_identity.approval_output_reservations add column id uuid,add column object_id uuid,
+  add column attempt_id uuid,add column generation text,add column committed_at timestamptz,
+  add column cleanup_requested_at timestamptz,add column cleanup_key uuid;
+ create table tw_identity.storage_attempts_v2(object_id uuid,applicant_reservation_id uuid,output_reservation_id uuid);
+ create table tw_identity.multipart_upload_sessions(like tw_identity.storage_attempts_v2);
+ create table tw_identity.intake_rule_versions(org_id uuid,group_id uuid,version integer);
+ create table tw_identity.group_attachment_plans(org_id uuid,group_id uuid,mode text,destination_id uuid,slots jsonb);
+ create function tw_identity.destination_accepts_new_files(uuid) returns boolean language sql as $$ select false $$;
+ create function tw_identity.native_applicant_eligible(uuid,uuid) returns boolean language sql as $$ select true $$;
+ drop function tw_identity.my_attachment_status(uuid);
+ `+source.slice(predicate,grantsStart)+source.slice(cancel,page));
+ await query('update tw_identity.attachment_rule_versions set slots=$1::jsonb',[JSON.stringify([
+  {slotId:slot,label:'Document',minFiles:1,maxFiles:null,maxBytes:null,allowedMimeTypes:['text/plain']}
+ ])]);
+ const status=async()=>projectAttachmentStatus(await value('select tw_identity.my_attachment_status($1) v',[draft]),draft);
+ const neverStarted=randomUUID(),attempt=randomUUID(),partial=randomUUID(),partialObject=randomUUID();
+ await allocate(draft,neverStarted,randomUUID(),null);
+ await allocate(draft,attempt,randomUUID(),null);
+ await allocate(draft,partial,partialObject,null);
+ await query('insert into tw_identity.storage_attempts_v2(applicant_reservation_id) values($1)',[attempt]);
+ await query('insert into tw_identity.multipart_upload_sessions(object_id) values($1)',[partialObject]);
+ const before=await status(),held=await charge();
+ assert.equal(before.canUpload,false);
+ assert.deepEqual(before.items.filter(x=>x.canRemove).map(x=>x.reservationId),[neverStarted]);
+ await asActor(other);
+ await assert.rejects(status(),/Access denied/);
+ await assert.rejects(remove(neverStarted,4),/Access denied/);
+ await asActor(applicant);
+ await assert.rejects(remove(neverStarted,3),/Revision conflict/);
+ for(const id of [uncertain,attempt,partial])await assert.rejects(remove(id,4),/Attempted file/);
+ assert.equal(await charge(),held);
+ const after=projectAttachmentStatus(await remove(neverStarted,4),draft);
+ assert.equal(after.revision,5);
+ assert.equal(after.items.some(x=>x.reservationId===neverStarted),false);
+ assert.deepEqual(after,await status());
+ assert.deepEqual(await remove(neverStarted,5),after);
+ assert.equal(await charge(),held-body.length);
+ assert.equal(await revision(),5);
+ console.log('PASS closed destination, caller-only status, unclaimed cancellation and retained legacy, ledger and multipart holds');
 }finally{await db.close();}

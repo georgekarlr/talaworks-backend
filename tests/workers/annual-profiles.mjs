@@ -1,3 +1,4 @@
+import {attachmentRecovery} from './attachment-recovery.mjs';
 import {userFileRoundtrip} from './user-file-roundtrip.mjs';
 import assert from 'node:assert/strict';
 import {resolve} from 'node:path';
@@ -43,7 +44,7 @@ export async function checkAnnualProfiles(Miniflare,bindings){
  ]){
   const calls=[];
   const config={...bindings,...storageBindings(destinationId),...patch};
-  let roundtrip;
+  let roundtrip,recovery;
   const mf=new Miniflare({
    modules:true,modulesRoot:root,scriptPath:resolve(root,file),compatibilityDate:'2026-07-30',
    compatibilityFlags:['nodejs_compat','enable_nodejs_http_server_modules'],cf:false,host:'127.0.0.1',
@@ -52,6 +53,7 @@ export async function checkAnnualProfiles(Miniflare,bindings){
    ratelimits:{TALAWORKS_AUTH_RATE_LIMITER:{namespace_id:'12373',simple:{limit:20,period:60}},
     TALAWORKS_STORAGE_RATE_LIMITER:{namespace_id:'12374',simple:{limit:20,period:60}}},
    outboundService:async req=>{
+    if(recovery)return recovery.respond(req);
     const url=new URL(req.url);
     if(roundtrip&&(url.origin!==bindings.SUPABASE_URL||url.pathname.startsWith('/rest/v1/rpc/tw_user_storage_')))return roundtrip.respond(req);
     calls.push(url.pathname);
@@ -86,6 +88,9 @@ export async function checkAnnualProfiles(Miniflare,bindings){
     assert.deepEqual(calls.splice(0),storage?[...verify,...verify,'/rest/v1/rpc/tw_user_storage_resolve_scope']:[]);
    }
    if(storage){
+    recovery=attachmentRecovery(config,{submissionId,principalId,sessionId},headers);
+    await recovery.check(mf,submission);
+    recovery=undefined;
     roundtrip=userFileRoundtrip(config,{submissionId,principalId,sessionId},headers);
     await roundtrip.check(mf,submission);
     roundtrip=undefined;
@@ -104,5 +109,5 @@ export async function checkAnnualProfiles(Miniflare,bindings){
    assert.deepEqual(calls,['/auth/v1/user','/rest/v1/rpc/tw_c2_annual_payment_status',...(patch.TALAWORKS_ANNUAL_CHECKOUT_REVIEWED==='false'?[]:['/auth/v1/user'])]);
   }finally{await mf.dispose();}
  }
- console.log('PASS annual webhook isolation, read-only billing, storage gates, private upload, receipt replay and verified download');
+ console.log('PASS annual webhook isolation, read-only billing, storage gates, interrupted upload recovery, private upload, receipt replay and verified download');
 }
