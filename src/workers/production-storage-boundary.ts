@@ -13,7 +13,7 @@ import {collectStorageResponse} from './storage-response.ts';
 const reserved=[
  /^\/api\/v1\/file-intake(?:\/|$)/,
  /^\/api\/v1\/organizations\/[^/]+\/group-directory\/[^/]+\/file-intake-control(?:\/|$)/,
- /^\/api\/v1\/data-submissions\/[^/]+\/(?:file-commands|draft-attachment-pages|submitted-attachment-pages|submitted-attachments|attachments|attachment-reservations|staff-output-pages|staff-output-commands|output-drafts|approval-output-pages|approval-outputs|output-management)(?:\/|$)/
+ /^\/api\/v1\/data-submissions\/[^/]+\/(?:file-commands|draft-attachment-pages|submitted-attachment-pages|submitted-attachments|attachments|attachment-reservations|staff-output-pages|staff-output-commands|output-drafts|approval-output-pages|approval-outputs|output-acknowledgment|output-management)(?:\/|$)/
 ];
 function headers(request:Request,frontend:string){
  const h=new Headers({'cache-control':'no-store','x-content-type-options':'nosniff'});

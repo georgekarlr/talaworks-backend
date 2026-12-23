@@ -46,7 +46,7 @@ export function attachmentRecovery(config,{principalId,sessionId,submissionId},h
    default:assert.fail('Unexpected call '+name);
   }
  }
- async function check(mf,submission){
+ async function check(mf,submission,withReceipts=false){
   const cancel=id=>'/attachment-reservations/'+id+'/remove';
   const post={method:'POST',headers:{...headers,'content-type':'application/json'},body:JSON.stringify({expectedRevision:7,confirm:true})};
   async function expect(path,init,code,body,rpc){
@@ -67,6 +67,11 @@ export function attachmentRecovery(config,{principalId,sessionId,submissionId},h
   await expect('/attachments',get,503,{error:'SERVICE_UNAVAILABLE'},'tw_d2_my_attachment_status');
   changed=true;
   await expect(cancel(reserved.reservationId),post,403,{error:'ACCESS_DENIED'});
+  if(withReceipts){
+   checks=0;
+   await expect('/output-acknowledgment',{...post,headers:{...post.headers,'cf-connecting-ip':'192.0.2.4'},
+    body:JSON.stringify({receiptId:uid(5),releaseId:uid(6),confirm:true})},403,{error:'ACCESS_DENIED'});
+  }
   changed=false;
   const rpc='tw_d2_request_attachment_removal';
   await expect(cancel(pending.reservationId),post,409,{error:'CONFLICT_REFRESH_AND_RETRY'},rpc);

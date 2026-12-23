@@ -23,6 +23,7 @@ const definitions:readonly [string,Feature,readonly string[],Framing,Query,Stora
  [sub+'/staff-output-commands','staffPages',['POST'],'json','none','local'],
  [staff,'staffTransfers',['POST'],'json','none','local'],
  [staff+'/'+uuid+'/transfer','staffTransfers',['POST'],'binary','none','write'],
+ [sub+'/output-acknowledgment','releasedPages',['POST'],'json','none','local'],
  [sub+'/approval-output-pages','releasedPages',['GET'],'none','releasedPage','local'],
  [sub+'/approval-outputs/'+uuid+'/download','releasedPages',['GET'],'none','none','read'],
  [app+'/'+uuid+'/multipart','multipart',['POST'],'empty','none','write'],

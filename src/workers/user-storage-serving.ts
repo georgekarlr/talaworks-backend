@@ -24,6 +24,7 @@ export function createUserStorageServing(config:Config){
  typeof config.identityHttp!=='function'||typeof config.rpcHttp!=='function'||typeof config.providerHttp!=='function')return fail();
  const caps=canonicalStorageCapabilities(config.storage);
  if(!caps)return fail();
+ const allowAcknowledgment=caps.releasedOutputPages&&caps.approvalOutputDownloads;
  const selectStorage=createRequestDestinationSelector(config.storage,config.proofKey,base);
  const admission=createLedgerRequestAdmission(base.url);
  const {identityHttp,rpcHttp,providerHttp}=config;
@@ -56,7 +57,7 @@ export function createUserStorageServing(config:Config){
    const identity=scope.transport('identity',identityHttp);
    const metadata=storageMetadataRpcForRoute(path,normalized.method);
    if(metadata){
-    // A closed destination must not strand a draft. These four caller-scoped
+    // A closed destination must not strand a draft. These caller-scoped
     // RPCs have their own SQL permissions and never receive a provider port.
     const gateway=createGateway(base,identity);
     const token=normalized.headers.get('authorization')?.slice(7);
@@ -66,7 +67,7 @@ export function createUserStorageServing(config:Config){
      const current=await gateway.verifiedTransferActor(token);
      if(current.principalId!==actor.principalId||current.sessionId!==actor.sessionId)throw new ApiError(403,'ACCESS_DENIED');
      return gateway.rpc(name,token,args);
-    },env.TALAWORKS_USER_STORAGE_INTEGRATION_REVIEWED==='true');
+    },env.TALAWORKS_USER_STORAGE_INTEGRATION_REVIEWED==='true',allowAcknowledgment);
     try{return await handle(normalized,scope.signal);}
     catch(error){
      // Preserve caller errors inside the lease. A failed transport still

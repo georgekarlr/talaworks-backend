@@ -30,6 +30,9 @@ export function storageOutboundResponseLimit(project:string,route:StorageRequest
   if(method!=='POST'||!u.pathname.startsWith('/rest/v1/rpc/')||typeof init.body!=='string'||
    new TextEncoder().encode(init.body).byteLength>65536)return fail();
   const name=u.pathname.slice('/rest/v1/rpc/'.length);
+  // This mutation is exclusive to the applicant's receipt route. Keep it
+  // outside the older, non-route-specific identity RPC inventory.
+  if(lane==='identity'&&!readOnly&&name==='tw_d2_acknowledge_output'&&name===metadata)return MAX_STORAGE_JSON_RESPONSE;
   if(lane==='identity'&&canonicalIdentityRpcAllowed(name,readOnly)&&
     (name==='tw_c2_session'||name===metadata))return MAX_STORAGE_JSON_RESPONSE;
   if(lane==='user-storage'&&userStorageRpcAllowed(name,readOnly))return MAX_STORAGE_JSON_RESPONSE;

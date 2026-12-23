@@ -86,7 +86,7 @@ export function createUserStorageServingComposition(config:UserStorageServingCon
    const result=await admission.run(request,actor,(t,signal)=>config.verify(t,signal),async context=>{
     const normalized=await normalizeStorageRequest(request,plan,undefined,context.signal);
     const ports=config.ports(context,normalized);
-    if(metadata)return createStorageMetadataAdapter(ports.metadata,cancellationReviewed)(normalized,context.signal);
+    if(metadata)return createStorageMetadataAdapter(ports.metadata,cancellationReviewed,features.releasedPages)(normalized,context.signal);
     const selected=await select(normalized,payload=>ports.storage.resolveScope(payload),context.signal);
     const composed=config.runtime(selected,context,ports.storage);
     const ids=new Set(selected.map(x=>x.destinationId));

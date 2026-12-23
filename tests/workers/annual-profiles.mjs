@@ -5,7 +5,7 @@ import {resolve} from 'node:path';
 import {nativeSession} from '../fixtures/native-session.ts';
 import {buildDestinationManifest} from '../../src/storage/destination-manifest.ts';
 
-function storageBindings(destinationId){
+function storageBindings(destinationId,staff){
  const managed=[{destinationId,accountId:'account',bucketId:'bucket',prefix:'fixture/',keyId:'key',applicationKey:'synthetic-fixture-only'}];
  const reviews=['GROUP_DIRECTORY','GROUP_INTAKE','DATA_INTAKE','DATA_PROCESSING','ATTACHMENT_PLANNING','STORAGE_ROUTES',
   'RECEIPT_LOOKUP','APPLICANT_PAGES','RECEIVED_PAGES','REPEAT_STATUS'];
@@ -15,7 +15,7 @@ function storageBindings(destinationId){
   TALAWORKS_USER_STORAGE_RELEASE:'user-session-v1',TALAWORKS_USER_STORAGE_INTEGRATION_REVIEWED:'true',
   TALAWORKS_CANONICAL_INTENT_KEY:'22'.repeat(32),TALAWORKS_USER_STORAGE_PROOF_KEY:'33'.repeat(32),
   TALAWORKS_CANONICAL_STORAGE_REVIEW:JSON.stringify({enabled:true,reviewed:true,fileLifecycle:true,
-   multipart:false,staffPages:false,staffTransfers:false,staffMultipart:false,releasedDownloads:false,releasedPages:false}),
+   multipart:false,staffPages:staff,staffTransfers:staff,staffMultipart:false,releasedDownloads:staff,releasedPages:staff}),
   TALAWORKS_CANONICAL_MANAGED_DESTINATIONS:JSON.stringify(managed),TALAWORKS_CANONICAL_BYOS_DESTINATIONS:'[]',
   TALAWORKS_CANONICAL_DESTINATION_MANIFEST:JSON.stringify(buildDestinationManifest(managed,[]))
  };
@@ -33,17 +33,18 @@ export async function checkAnnualProfiles(Miniflare,bindings){
  const sessionId='30000000-0000-4000-8000-000000000004';
  const submissionId='30000000-0000-4000-8000-000000000005';
  const unknownId='30000000-0000-4000-8000-000000000006';
- for(const [file,annual,storage,patch] of [
+ for(const [file,annual,storage,patch,staff=false] of [
   ['worker.mjs',false,false,{}],['annual-review.mjs',true,false,{}],
   [combined,true,false,{TALAWORKS_USER_STORAGE_RELEASE:'off'}],
   [combined,true,false,{TALAWORKS_USER_STORAGE_INTEGRATION_REVIEWED:'false'}],
   [combined,true,false,{TALAWORKS_CANONICAL_DESTINATION_MANIFEST:'[]'}],
   [combined,true,false,{TALAWORKS_MACHINE_PASSWORD:'synthetic'}],
   [combined,true,true,{}],
+  [combined,true,true,{},true],
   [combined,true,true,{TALAWORKS_ANNUAL_CHECKOUT_REVIEWED:'false'}]
  ]){
   const calls=[];
-  const config={...bindings,...storageBindings(destinationId),...patch};
+  const config={...bindings,...storageBindings(destinationId,staff),...patch};
   let roundtrip,recovery;
   const mf=new Miniflare({
    modules:true,modulesRoot:root,scriptPath:resolve(root,file),compatibilityDate:'2026-07-30',
@@ -55,6 +56,15 @@ export async function checkAnnualProfiles(Miniflare,bindings){
    outboundService:async req=>{
     if(recovery)return recovery.respond(req);
     const url=new URL(req.url);
+    const approval=roundtrip?.approval;
+    if(approval&&req.headers.get('authorization')===approval.applicant.headers.authorization){
+     assert.equal(url.origin,bindings.SUPABASE_URL);
+     assert.ok(approval.released);
+     const {principalId,sessionId}=approval.applicant;
+     if(url.pathname==='/auth/v1/user')return Response.json({id:principalId,email:'applicant@fixture.invalid',email_confirmed_at:'2026-01-01'});
+     if(url.pathname==='/rest/v1/rpc/tw_c2_session')return Response.json(nativeSession(principalId,sessionId));
+     if(url.pathname==='/rest/v1/rpc/tw_d2_acknowledge_output')return approval.acknowledge(req);
+    }
     if(roundtrip&&(url.origin!==bindings.SUPABASE_URL||url.pathname.startsWith('/rest/v1/rpc/tw_user_storage_')))return roundtrip.respond(req);
     calls.push(url.pathname);
     assert.equal(url.origin,bindings.SUPABASE_URL);
@@ -72,9 +82,19 @@ export async function checkAnnualProfiles(Miniflare,bindings){
    const {capabilities}=await discovery.json();
    for(const key of ['attachmentTransfer','attachmentDownload','fileLifecycle'])assert.equal(capabilities[key],storage,file+' '+key);
    for(const key of ['attachmentPlanning','receiptLookup','applicantPages','receivedPages','repeatStatus'])assert.equal(capabilities[key],true,key);
-   for(const key of ['approvalRulePublication','attachmentMultipart','staffOutputTransfers'])assert.equal(capabilities[key],false,key);
+   for(const key of ['approvalRulePublication','attachmentMultipart','staffOutputMultipart','approvalOutputDownloads','approvalOutputManagement'])assert.equal(capabilities[key],false,key);
+   for(const key of ['staffOutputPages','staffOutputTransfers','releasedOutputPages'])assert.equal(capabilities[key],staff,key);
    assert.deepEqual(calls.splice(0),['/auth/v1/user']);
    const submission=base+'/data-submissions/'+submissionId;
+   const receiptUrl=submission+'/output-acknowledgment';
+   const options=await mf.dispatchFetch(receiptUrl,{method:'OPTIONS',headers:{origin:headers.origin,
+    'access-control-request-method':'POST','access-control-request-headers':'authorization, content-type, x-talaworks-contract'}});
+   assert.equal(options.status,staff?204:503);
+   if(!staff){
+    const denied=await mf.dispatchFetch(receiptUrl,{method:'POST',headers:{...headers,'content-type':'application/json','content-length':'2'},body:'{}'});
+    assert.equal(denied.status,503,file);
+   }
+   assert.deepEqual(calls,[]);
    for(const [path,method] of [['/attachment-reservations/'+unknownId+'/transfer','POST'],['/submitted-attachments/'+unknownId+'/download','GET']]){
     const url=submission+path;
     const preflight=await mf.dispatchFetch(url,{method:'OPTIONS',headers:{origin:headers.origin,'access-control-request-method':method}});
@@ -89,9 +109,9 @@ export async function checkAnnualProfiles(Miniflare,bindings){
    }
    if(storage){
     recovery=attachmentRecovery(config,{submissionId,principalId,sessionId},headers);
-    await recovery.check(mf,submission);
+    await recovery.check(mf,submission,staff);
     recovery=undefined;
-    roundtrip=userFileRoundtrip(config,{submissionId,principalId,sessionId},headers);
+    roundtrip=userFileRoundtrip(config,{submissionId,principalId,sessionId},headers,staff);
     await roundtrip.check(mf,submission);
     roundtrip=undefined;
     assert.ok(calls.splice(0).every(path=>['/auth/v1/user','/rest/v1/rpc/tw_c2_session'].includes(path)));
@@ -109,5 +129,5 @@ export async function checkAnnualProfiles(Miniflare,bindings){
    assert.deepEqual(calls,['/auth/v1/user','/rest/v1/rpc/tw_c2_annual_payment_status',...(patch.TALAWORKS_ANNUAL_CHECKOUT_REVIEWED==='false'?[]:['/auth/v1/user'])]);
   }finally{await mf.dispose();}
  }
- console.log('PASS annual webhook isolation, read-only billing, storage gates, interrupted upload recovery, private upload, receipt replay and verified download');
+ console.log('PASS annual webhook isolation, read-only billing, storage gates, interrupted upload recovery, applicant and staff uploads, release, verified download and applicant confirmation');
 }

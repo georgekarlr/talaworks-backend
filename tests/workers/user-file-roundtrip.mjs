@@ -1,9 +1,10 @@
 // Disposable user-session RPC and private object store for the combined Worker.
 // All outbound requests are intercepted by Miniflare.
+import {approvalRoundtrip} from './approval-roundtrip.mjs';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 
-export function userFileRoundtrip(bindings,{submissionId,principalId,sessionId},headers){
+export function userFileRoundtrip(bindings,{submissionId,principalId,sessionId},headers,staff=false){
  const [store]=JSON.parse(bindings.TALAWORKS_CANONICAL_MANAGED_DESTINATIONS);
  const manifest=JSON.parse(bindings.TALAWORKS_CANONICAL_DESTINATION_MANIFEST);
  const {destinationId,bucketId,accountId}=store;
@@ -15,7 +16,10 @@ export function userFileRoundtrip(bindings,{submissionId,principalId,sessionId},
  const sha1=createHash('sha1').update(data).digest('hex');
  const name=store.prefix+destinationId+'/'+objectId;
  const expiresAt=Date.now()+300000;
- const receipt={submissionId,attachmentId,slotId,revision:2,bytes:size,mime};
+ const draftId=staff?id(7):null;
+ const scope=staff?{draftId}:{};
+ const receipt={submissionId,attachmentId,slotId,revision:2,bytes:size,mime,...scope};
+ const approval=staff?approvalRoundtrip({...receipt,reservationId},headers):null;
  let stage='new',stored,reads=0;
  const events=[];
  function advance(before,after){
@@ -27,29 +31,39 @@ export function userFileRoundtrip(bindings,{submissionId,principalId,sessionId},
   const auth=req.headers.get('authorization');
   events.push(op);
   if(u.origin===bindings.SUPABASE_URL){
-   assert.equal(auth,headers.authorization);
+   const actor=approval?.released?approval.applicant:{headers,principalId,sessionId};
+   assert.equal(auth,actor.headers.authorization);
    const {p_envelope,p_signature}=await req.json();
    assert.match(p_signature,/^[0-9a-f]{64}$/);
    const {actorId,sessionId:boundSession,payload}=JSON.parse(p_envelope);
-   assert.equal(actorId,principalId);
-   assert.equal(boundSession,sessionId);
+   assert.equal(actorId,actor.principalId);
+   assert.equal(boundSession,actor.sessionId);
    if(op==='tw_user_storage_resolve_scope'){
     assert.equal(payload.p_submission,submissionId);
     return Response.json(manifest);
    }
    assert.deepEqual(payload.p_manifest,manifest);
+   if(approval){
+    if(op==='tw_user_storage_staff_output_page'||op==='tw_user_storage_staff_output_command')
+     return approval.respond(op,payload,stage==='published');
+    if(op==='tw_user_storage_released_output_page')return approval.list(payload);
+   }
    switch(op){
-    case 'tw_user_storage_reserve':
+    case staff?'tw_user_storage_output_reserve':'tw_user_storage_reserve':
+     if(staff)assert.equal(payload.p_draft,draftId);
      advance('new','reserved');
      assert.equal(payload.p_sha256,sha256);
-     return Response.json({reservationId,submissionId,slotId,expiresAt,bytes:size,mime});
+     return Response.json({reservationId,submissionId,slotId,expiresAt,bytes:size,mime,...scope});
     case 'tw_user_storage_receipt_v2':
+     assert.equal(payload.p_draft,draftId);
      assert.equal(payload.p_res,reservationId);
      assert.equal(payload.p_sha256,sha256);
      return Response.json(stage==='published'?receipt:null);
     case 'tw_user_storage_claim_v2':
      advance('reserved','claimed');
-     return Response.json({...manifest[0],reservationId,objectId,attemptId,slotId,draftRevision:1,caseRevision:1,
+     assert.equal(payload.p_draft,draftId);
+     return Response.json({...manifest[0],reservationId,objectId,attemptId,slotId,draftRevision:1,caseRevision:approval?.caseRevision??1,
+      ...(staff?{submissionId,draftId}:{}),
       transferKind:'single',partBytes:null,partCount:null,expectedBytes:size,expectedSha256:sha256,
       expectedMime:mime,allowedMimeTypes:[mime],expiresAt});
     case 'tw_user_storage_spend_v2':
@@ -65,7 +79,8 @@ export function userFileRoundtrip(bindings,{submissionId,principalId,sessionId},
      assert.equal(reads,1);
      assert.equal(payload.p_sha256,sha256);
      return Response.json(receipt);
-    case 'tw_user_storage_read_target':
+    case staff?'tw_user_storage_released_output_target':'tw_user_storage_read_target':
+     if(staff)assert.ok(approval.released);
      assert.equal(stage,'published');
      assert.equal(payload.p_attachment,attachmentId);
      return Response.json({submissionId,attachmentId,destinationId,objectId,generation,bytes:size,sha256,mime});
@@ -97,7 +112,9 @@ export function userFileRoundtrip(bindings,{submissionId,principalId,sessionId},
   return new Response(stored,{headers:{'X-Bz-File-Id':generation,'X-Bz-File-Name':name,'Content-Length':String(size)}});
  }
  async function check(mf,submission){
-  const route=submission+'/attachment-reservations';
+  await approval?.check(mf,submission,false);
+  const route=submission+(staff?'/output-drafts/'+draftId+'/output-reservations':'/attachment-reservations');
+  const downloadUrl=submission+(staff?'/approval-outputs/':'/submitted-attachments/')+attachmentId+'/download';
   const reserve=await mf.dispatchFetch(route,{method:'POST',headers:{...headers,'content-type':'application/json'},
    body:JSON.stringify({expectedRevision:1,slotId,idempotencyKey:id(6),bytes:size,mime,sha256})});
   assert.equal(reserve.status,201,events.join(','));
@@ -110,19 +127,23 @@ export function userFileRoundtrip(bindings,{submissionId,principalId,sessionId},
    assert.deepEqual(await result.json(),receipt);
   }
   assert.equal(events.filter(x=>x==='tw_user_storage_spend_v2').length,1);
-  const download=await mf.dispatchFetch(submission+'/submitted-attachments/'+attachmentId+'/download',{headers});
+  await approval?.check(mf,submission,true);
+  const reader={headers:approval?.applicant.headers??headers};
+  const download=await mf.dispatchFetch(downloadUrl,reader);
   assert.equal(download.status,200,events.join(','));
   assert.equal(download.headers.get('content-disposition'),'attachment');
   assert.equal(download.headers.get('cache-control'),'private, no-store');
   assert.deepEqual(Buffer.from(await download.arrayBuffer()),data);
   assert.equal(reads,2);
+  await approval?.confirm(mf,submission);
+  assert.equal(reads,2);
   // A matching object reference and length cannot substitute for byte integrity.
   stored=Buffer.alloc(size,65);
-  const corrupt=await mf.dispatchFetch(submission+'/submitted-attachments/'+attachmentId+'/download',{headers});
+  const corrupt=await mf.dispatchFetch(downloadUrl,reader);
   assert.equal(corrupt.status,403);
   assert.deepEqual(await corrupt.json(),{error:'ATTACHMENT_READ_UNAVAILABLE'});
   assert.equal(corrupt.headers.get('content-disposition'),null);
   assert.equal(reads,3);
  }
- return {respond,check};
+ return {respond,check,approval};
 }
