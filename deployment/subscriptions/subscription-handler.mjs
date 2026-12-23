@@ -1,3 +1,4 @@
+import {privateOwnerFiles} from '../../src/workers/private-owner-files.ts';
 import {managedKeyStatus} from '../../src/workers/managed-key-status.ts';
 import {normalizeIdentityPost} from '../../src/workers/json-request.ts';
 
@@ -5,6 +6,7 @@ import {normalizeIdentityPost} from '../../src/workers/json-request.ts';
 export function subscriptionHandler(original,http=fetch){
  return async(request,env,ctx)=>{
   const url=new URL(request.url);
+  if(url.pathname==='/api/v1/private-owner-files')return privateOwnerFiles(request,env,http);
   const ownerFiles=url.pathname==='/api/v1/owner-storage';
   if(!ownerFiles&&url.pathname!=='/api/v1/subscription-admin')return original.fetch(request,env,ctx);
   const origin=request.headers.get('origin');

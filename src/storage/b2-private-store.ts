@@ -39,12 +39,13 @@ export async function boundedJson(r:Response){
 }
 // Internal server-only access shared by the multipart candidate; never pass to a browser.
 type AccessRole='inventory'|'transfer'|'multipart-transfer'|'inspection'|'cleanup'|'multipart-cleanup';
-function createScopedB2Access(config:B2Config,http:Fetch,role:AccessRole){
+function createScopedB2Access(config:B2Config,http:Fetch,role:AccessRole,owner=false){
  const {destinationId,bucketId,keyId,applicationKey,prefix,expectedAccountId}=config;
  const required=role==='inventory'?['listFiles','listBuckets']:role==='inspection'?['readFiles','listFiles','listBuckets']:role==='multipart-cleanup'?['listFiles','deleteFiles','listBuckets','writeFiles']:role==='cleanup'?['listFiles','deleteFiles','listBuckets']:['readFiles','writeFiles','listBuckets',...(role==='multipart-transfer'?['listFiles']:[])];
  // Only the managed transfer path can use a bucket-scoped standard key.
  // Allowed calls still come from the transfer transport, never the provider permission list.
- const managed=config.managedTransfer===true&&!!expectedAccountId&&(role==='transfer'||role==='multipart-transfer')&&
+ if(owner&&(!expectedAccountId||prefix!=='own-'+destinationId+'/'||!['transfer','cleanup'].includes(role)))return fail();
+ const managed=owner||config.managedTransfer===true&&!!expectedAccountId&&(role==='transfer'||role==='multipart-transfer')&&
   /^org-[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\/$/.test(prefix);
  const permitted=[...required,'listAllBucketNames',...(role==='transfer'?['listFiles']:[])];
  if((expectedAccountId!==undefined&&!opaque.test(expectedAccountId))||!uuid.test(destinationId)||!opaque.test(bucketId)||!opaque.test(keyId)||!token(applicationKey)||!/^[a-z0-9-]{1,40}\/$/.test(prefix))fail();
@@ -117,7 +118,9 @@ export function createB2InspectionReader(config:B2Config,http:Fetch){
  return Object.freeze({destinationId:access.destinationId,reader:createGenerationReader(access)});
 }
 export function createB2PrivateStore(config:B2Config,http:Fetch=fetch):PrivateObjectStore{
- const {destinationId,bucketId,objectName,request,authorize}=createB2Access(config,http,false);
+ return privateStore(createB2Access(config,http,false));
+}
+function privateStore({destinationId,bucketId,objectName,request,authorize}:B2Access):PrivateObjectStore{
  return {
   destinationId,
   async put(reservation,input,signal){
@@ -144,7 +147,9 @@ export function createB2PrivateStore(config:B2Config,http:Fetch=fetch):PrivateOb
 /** Known generation only. Unexpected versions or unfinished uploads require operator reconciliation.
  * Separate key has list/delete capability, never write or retention bypass. */
 export function createB2RemovalStore(config:B2Config,http:Fetch=fetch):VerifiedRemovalStore{
- const {destinationId,bucketId,objectName,request,authorize}=createB2Access(config,http,true);
+ return removalStore(createB2Access(config,http,true));
+}
+function removalStore({destinationId,bucketId,objectName,request,authorize}:B2Access):VerifiedRemovalStore{
  return {destinationId,async removeAndVerifyAbsent(target:CleanupTarget,signal:AbortSignal){
   try{
    if(target.destinationId!==destinationId||!opaque.test(target.generation)||signal.aborted)return 'unknown';
@@ -169,4 +174,25 @@ export function createB2RemovalStore(config:B2Config,http:Fetch=fetch):VerifiedR
    return 'verified_absent';
   }catch{return 'unknown';}
  }};
+}
+
+// Owner documents use a disjoint namespace. Case cleanup retains its dedicated key policy.
+export function ownerStore(config:Omit<B2Config,'prefix'>,http:Fetch){
+ const scoped={...config,prefix:'own-'+config.destinationId+'/'};
+ const read=createScopedB2Access(scoped,http,'transfer',true);
+ const cleanup=createScopedB2Access(scoped,http,'cleanup',true);
+ return {...privateStore(read),...removalStore(cleanup),
+  async recoverVersion(id:string,signal:AbortSignal):Promise<string|null>{
+   const name=cleanup.objectName(id),auth=await cleanup.authorize(signal);
+   const data=await boundedJson(await cleanup.request(auth.api+'/b2api/v4/b2_list_file_versions',{
+    method:'POST',headers:{Authorization:auth.auth,'Content-Type':'application/json'},
+    body:JSON.stringify({bucketId:config.bucketId,prefix:name,maxFileCount:2})
+   },signal));
+   if(!Array.isArray(data?.files)||data.nextFileName!==null||data.nextFileId!==null||data.files.length>1)return fail();
+   if(!data.files.length)return null; // owner documents only allow single-request uploads
+   const f=data.files[0];
+   if(f.fileName!==name||f.bucketId!==config.bucketId||f.action!=='upload'||!opaqueString(f.fileId))return fail();
+   return f.fileId;
+  }
+ };
 }
