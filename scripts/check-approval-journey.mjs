@@ -27,7 +27,12 @@ export async function approvalFixture(required=true,documentCount=1){
  create table tw_identity.organizations(id uuid,status text default 'active');
  create table tw_identity.groups(org_id uuid,id uuid,status text,name text,revision integer default 1);
  create table tw_identity.intake_rule_versions(org_id uuid,group_id uuid,version int,metadata_fields jsonb,instructions text,repeat_policy text,published_by uuid,primary key(group_id,version));
- create table tw_identity.group_intake_settings(org_id uuid,group_id uuid,instructions text,metadata_fields jsonb);
+ create table tw_identity.group_intake_settings(org_id uuid,group_id uuid,instructions text,metadata_fields jsonb,eligibility_mode text default 'open_authenticated');
+ create schema auth;
+ create table auth.users(id uuid,email_confirmed_at timestamptz,is_anonymous boolean,email text,banned_until timestamptz);
+ create table tw_identity.group_applicants(org_id uuid,group_id uuid,principal_id uuid);
+ create table tw_identity.principals(id uuid,state text);
+ create table tw_identity.identities(principal_id uuid,kind text,issuer text,subject text,status text);
  create table tw_identity.data_submissions(id uuid primary key,org_id uuid,group_id uuid,applicant_id uuid,receipt_id uuid,revision int,rule_version int,status text,updated_at timestamptz,submitted_at timestamptz default now());
  create table tw_identity.data_case_workflow(submission_id uuid primary key,state text,decision text,closed_at timestamptz);
  create table tw_identity.data_case_events(submission_id uuid,revision int,actor_id uuid,state text,reason text,created_at timestamptz default now(),primary key(submission_id,revision));
@@ -52,7 +57,7 @@ export async function approvalFixture(required=true,documentCount=1){
  create function tw_identity.runtime_destination_registered(uuid) returns boolean language sql as $$select true$$;
  create function tw_identity.data_submission_projection(s tw_identity.data_submissions) returns jsonb language sql as $$
  select jsonb_build_object('submissionId',s.id,'organizationId',s.org_id,'groupId',s.group_id,'revision',s.revision,'receiptId',s.receipt_id,'ruleVersion',s.rule_version,'status',s.status,'createdAt',s.submitted_at,'updatedAt',s.updated_at,'submittedAt',s.submitted_at,'values','{}'::jsonb) $$;
- `+functions('d1-data-processing','data_case_public_history','data_case_state','data_my_history','data_staff_command')
+ `+functions('d1-data-processing','data_intake_control','data_set_intake','data_case_public_history','data_case_state','data_my_history','data_staff_command')
  +functions('d1-data-intake','publish_data_rules')
  +functions('d2-approval-output-foundation','validate_approval_output_slots','guard_approval_output_rule')
  +functions('d2-output-staging','destination_charged_bytes','output_case_context','create_output_draft')
@@ -82,14 +87,17 @@ export async function approvalFixture(required=true,documentCount=1){
  const ruleSettings=(who=owner)=>run(who,'select public.tw_d2_approval_rules($1,$2) v',[org,group],true);
  const publish=(who,p)=>run(who,'select public.tw_d2_publish_approval_rules($1,$2,$3,$4,$5,$6,$7,$8,$9) v',
   [org,group,p.p_revision,p.p_repeat,p.p_policy,p.p_destination,JSON.stringify(p.p_slots),p.p_ack,p.p_confirm],true);
+ const control=(who=owner)=>run(who,'select tw_identity.data_intake_control($1,$2) v',[org,group],true);
+ const transition=(who,revision,command,confirm)=>run(who,'select tw_identity.data_set_intake($1,$2,$3,$4,$5) v',[org,group,revision,command,confirm],true);
  async function submit(){
   const version=await scalar('select max(version) v from tw_identity.intake_rule_versions');
   assert.ok(version);
-  await query("update tw_identity.groups set status='active'");
+  assert.equal((await control()).status,'active','Open intake before adding a synthetic submission');
   await query("insert into tw_identity.data_submissions values($1,$2,$3,$4,$5,1,$6,'submitted',now(),now())",[id,org,group,applicant,receipt,version]);
  }
  if(required!==null){
   await publish(owner,{p_revision:1,p_repeat:'after_closure',p_policy:'required_files',p_destination:destination,p_slots:slots,p_ack:required,p_confirm:true});
+  await transition(owner,2,'open',true);
   await submit();
  }
  const detail=()=>run(approver,'select tw_identity.data_staff_detail($1,$2,$3) v',[org,group,id]);
@@ -117,6 +125,10 @@ export async function approvalFixture(required=true,documentCount=1){
   const gateway={verify:actor,verifiedTransferActor:token=>({principalId:actor(token)}),
    rpc:async(name,token,p)=>{
     const who=actor(token);
+    if(name==='tw_d1_intake_control'||name==='tw_d1_set_intake'){
+     assert.equal(p.p_org,org);assert.equal(p.p_group,group);
+     return name==='tw_d1_intake_control'?control(who):transition(who,p.p_revision,p.p_command,p.p_confirm);
+    }
     if(name==='tw_d2_approval_rules'||name==='tw_d2_publish_approval_rules'){
      assert.equal(p.p_org,org);assert.equal(p.p_group,group);
      return name==='tw_d2_approval_rules'?ruleSettings(who):publish(who,p);
@@ -160,7 +172,7 @@ export async function approvalFixture(required=true,documentCount=1){
   config.allowedOrigin=origin;
   return {origin,ownerToken,staffToken,applicantToken,stop:()=>new Promise(resolve=>{server.close(resolve);server.closeAllConnections();})};
  }
- return {org,group,id,owner,manager,destination,slots,ruleSettings,publish,submit,receipt,applicant,approver,processor,other,query,scalar,detail,staff,outputs,released,history,acknowledge,stage,listen,close:()=>db.close()};
+ return {org,group,id,owner,manager,destination,slots,ruleSettings,publish,control,transition,submit,receipt,applicant,approver,processor,other,query,scalar,detail,staff,outputs,released,history,acknowledge,stage,listen,close:()=>db.close()};
 }
 
 if(import.meta.main){
