@@ -26,6 +26,10 @@ export async function approvalFixture(required=true,documentCount=1){
  const scalar=async(sql,params)=>(await query(sql,params))[0].v;
  await db.exec(`
  create role anon; create role authenticated; create role tw_attachment_service; create role tw_attachment_cleanup;
+ -- Reproduce broad default grants in the hosted public schema. Each migration
+ -- must explicitly restrict its new functions before the transaction commits.
+ create role service_role;
+ alter default privileges in schema public grant execute on functions to anon,authenticated,service_role;
  create schema tw_identity; grant usage on schema tw_identity to authenticated;
  create table tw_identity.organizations(id uuid,status text default 'active');
  create table tw_identity.groups(org_id uuid,id uuid,status text,name text,revision integer default 1,owner_id uuid);

@@ -1,6 +1,8 @@
--- Local D2 candidate after output visibility and output commands. Existing
+-- Apply after output visibility and output commands. Existing
 -- published rules and releases retain their original behavior.
 begin;
+set local lock_timeout='3s';
+set local statement_timeout='30s';
 alter table tw_identity.approval_output_rule_versions
  add column require_acknowledgment boolean not null default false,
  add constraint acknowledgment_requires_output check (not require_acknowledgment or policy<>'status_only');
@@ -96,4 +98,30 @@ begin
  end if;
 end $guard$;
 grant execute on function tw_identity.acknowledge_output(uuid,uuid,uuid,boolean),public.tw_d2_acknowledge_output(uuid,uuid,uuid,boolean) to authenticated;
+-- An unexpected default grant must abort installation before the public
+-- endpoint or receipt triggers become visible to other transactions.
+do $receipt_acl$
+declare
+ confirmers oid[]:=array[
+  'tw_identity.acknowledge_output(uuid,uuid,uuid,boolean)'::regprocedure::oid,
+  'public.tw_d2_acknowledge_output(uuid,uuid,uuid,boolean)'::regprocedure::oid
+ ];
+ triggers oid[]:=array[
+  'tw_identity.capture_output_receipt()'::regprocedure::oid,
+  'tw_identity.guard_output_closure()'::regprocedure::oid
+ ];
+begin
+ if exists(
+  select 1 from pg_catalog.pg_proc p
+  cross join lateral pg_catalog.aclexplode(coalesce(p.proacl,pg_catalog.acldefault('f',p.proowner))) a
+  where p.oid=any(confirmers||triggers) and a.grantee<>p.proowner
+   and (p.oid=any(triggers) or a.grantee<>'authenticated'::regrole or a.is_grantable)
+ ) or exists(
+  select 1 from pg_catalog.pg_class c
+  cross join lateral pg_catalog.aclexplode(coalesce(c.relacl,pg_catalog.acldefault('r',c.relowner))) a
+  where c.oid='tw_identity.output_receipts'::regclass and a.grantee<>c.relowner
+ ) then
+  raise exception 'Unexpected receipt privilege';
+ end if;
+end $receipt_acl$;
 commit;
