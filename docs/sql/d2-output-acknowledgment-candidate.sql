@@ -8,6 +8,7 @@ alter table tw_identity.approval_output_rule_versions
 create table tw_identity.output_receipts(
  submission_id uuid primary key references tw_identity.approval_output_releases(submission_id),
  release_id uuid not null unique default gen_random_uuid(),
+ document_count bigint not null check (document_count between 1 and 9007199254740991),
  acknowledged_at timestamptz
 );
 alter table tw_identity.output_receipts enable row level security;
@@ -20,11 +21,13 @@ language plpgsql security definer set search_path='' as $$
 begin
  if exists(select 1 from tw_identity.data_submissions s
   join tw_identity.approval_output_rule_versions v on v.org_id=s.org_id and v.group_id=s.group_id and v.rule_version=s.rule_version
-  where s.id=new.submission_id and v.require_acknowledgment)
- and exists(select 1 from tw_identity.approval_output_reservations r
-  where r.draft_id=new.draft_id and r.committed_at is not null and r.attachment_id is not null
-   and r.cleanup_key is null and r.released_at is null) then
-  insert into tw_identity.output_receipts(submission_id) values(new.submission_id);
+  where s.id=new.submission_id and v.require_acknowledgment) then
+  -- Capture the size of the approved set before later access changes can hide rows.
+  insert into tw_identity.output_receipts(submission_id,document_count)
+  select new.submission_id,count(*) from tw_identity.approval_output_reservations r
+   where r.draft_id=new.draft_id and r.committed_at is not null and r.attachment_id is not null
+    and r.cleanup_key is null and r.released_at is null
+   having count(*)>0;
  end if;
  return new;
 end $$;
@@ -48,7 +51,7 @@ create or replace function tw_identity.data_case_state(p_id uuid) returns jsonb
 language sql stable set search_path='' as $$
  select jsonb_build_object('state',coalesce(w.state,'received'),'decision',w.decision,'closedAt',w.closed_at,'history',tw_identity.data_case_public_history(p_id))
  || case when r.release_id is not null and w.decision='approved' then
-    jsonb_build_object('outputReceipt',jsonb_build_object('releaseId',r.release_id,'acknowledgedAt',r.acknowledged_at))
+    jsonb_build_object('outputReceipt',jsonb_build_object('releaseId',r.release_id,'documentCount',r.document_count,'acknowledgedAt',r.acknowledged_at))
     else '{}'::jsonb end
  from (select 1) seed left join tw_identity.data_case_workflow w on w.submission_id=p_id
  left join tw_identity.output_receipts r on r.submission_id=w.submission_id
@@ -68,7 +71,13 @@ begin
  end if;
  if r.acknowledged_at is null then
   perform tw_identity.released_output_scope(s.id);
-  if not exists(select 1 from tw_identity.released_output_rows(s.id)) then raise exception 'Release unavailable' using errcode='42501';end if;
+  -- The same released rows and availability predicate back both list APIs.
+  -- Replays of a recorded receipt remain read-only even if availability changes.
+  if not exists(
+   select 1 from tw_identity.released_output_rows(s.id) doc
+   having count(*)=r.document_count and count(distinct doc.attachment_id)=r.document_count
+    and bool_and(tw_identity.runtime_destination_registered(doc.destination_id) is true)
+  ) then raise exception 'Release unavailable' using errcode='42501';end if;
   update tw_identity.output_receipts set acknowledged_at=clock_timestamp() where submission_id=s.id;
   insert into tw_identity.audit(actor_id,org_id,event,target_id) values(a,s.org_id,'output_acknowledged',s.id);
  end if;

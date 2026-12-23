@@ -15,7 +15,7 @@ function functions(file,...names){
   return text.slice(start,end+3);
  }).join('\n');
 }
-export async function approvalFixture(required=true){
+export async function approvalFixture(required=true,documentCount=1){
  const db=new PGlite();
  const owner=randomUUID(),manager=randomUUID();
  const [org,group,id,receipt,applicant,approver,processor,other,slot,destination]=Array.from({length:10},()=>randomUUID());
@@ -58,6 +58,7 @@ export async function approvalFixture(required=true){
  +functions('d2-output-staging','destination_charged_bytes','output_case_context','create_output_draft')
  +functions('d2-output-release','lock_output_draft','output_ready_for_release','guard_output_release_insert','approve_and_release_output','guard_approval_output_decision')
  +functions('d2-output-visibility','released_output_scope','released_output_rows','released_output_list','staff_output_status')
+ +functions('d2-released-output-page','released_output_page')
  +functions('d2-staff-output-readiness','staff_output_readiness')
  +functions('d2-staff-output-page','staff_output_page')
  +functions('d2-output-command','service_output_command','data_staff_detail')
@@ -71,8 +72,8 @@ export async function approvalFixture(required=true){
  await query('insert into tw_identity.organizations values($1)',[org]);
  await query("insert into tw_identity.groups values($1,$2,'paused','Document requests')",[org,group]);
  await query('insert into tw_identity.group_intake_settings values($1,$2,$4,$3)',[org,group,JSON.stringify([{id:randomUUID(),label:'Request',type:'short_text',required:false}]),'Fixture instructions']);
- await query('insert into tw_identity.attachment_destinations values($1,$2,$3,1000)',[destination,org,group]);
- const slots=[{slotId:slot,label:'Decision letter',minFiles:1,maxFiles:1,maxBytes:1000,allowedMimeTypes:['application/pdf']}];
+ await query('insert into tw_identity.attachment_destinations values($1,$2,$3,$4)',[destination,org,group,Math.max(1000,documentCount*120)]);
+ const slots=[{slotId:slot,label:'Decision letter',minFiles:1,maxFiles:documentCount,maxBytes:1000,allowedMimeTypes:['application/pdf']}];
  const run=(actor,sql,args=[],authenticated=false)=>db.transaction(async tx=>{
   await tx.query("select set_config('fixture.actor',$1,true)",[actor]);
   if(authenticated)await tx.exec('set local role authenticated');
@@ -99,7 +100,7 @@ export async function approvalFixture(required=true){
  const acknowledge=(actor,release,ref=receipt,confirm=true)=>run(actor,'select public.tw_d2_acknowledge_output($1,$2,$3,$4) v',[id,release,ref,confirm],true);
  async function stage(){
   const {draftId,slots:published}=await outputs(processor,{kind:'create',caseRevision:2});
-  await query("insert into tw_identity.approval_output_reservations(draft_id,destination_id,slot_id,expected_bytes,expected_mime,attachment_id,object_id,generation,committed_at) values($1,$2,$3,120,'application/pdf',gen_random_uuid(),gen_random_uuid(),'v1',now())",[draftId,destination,published[0].slotId]);
+  await query("insert into tw_identity.approval_output_reservations(draft_id,destination_id,slot_id,expected_bytes,expected_mime,attachment_id,object_id,generation,committed_at) select $1,$2,$3,120,'application/pdf',gen_random_uuid(),gen_random_uuid(),'v1',now() from generate_series(1,$4::int)",[draftId,destination,published[0].slotId,documentCount]);
   await query('update tw_identity.approval_output_drafts set revision=2 where id=$1',[draftId]);
   return {kind:'approve_release',caseRevision:2,revision:2,draftId,reason:'Approved request',confirm:true};
  }
@@ -144,6 +145,10 @@ export async function approvalFixture(required=true){
     return {kind:command.kind,submissionId,caseRevision,draftId,revision,released};
    },
    async outputManagement(verify,submission,command){assert.equal(submission,id);return outputs((await verify()).principalId,command);},
+   async outputPage(verify,submission,after,limit){
+    assert.equal(submission,id);
+    return run((await verify()).principalId,'select tw_identity.released_output_page($1,$2,$3) v',[submission,after,limit]);
+   },
    async outputList(verify,submission){assert.equal(submission,id);return released((await verify()).principalId);},
    async outputDownload(){throw Error('No private file in this fixture');}
   };
@@ -160,7 +165,8 @@ export async function approvalFixture(required=true){
 
 if(import.meta.main){
  for(const required of [true,false]){
-  const f=await approvalFixture(required);
+  const count=required?101:1;
+  const f=await approvalFixture(required,count);
   try{
    assert.equal(await f.scalar("select has_function_privilege('anon','public.tw_d2_acknowledge_output(uuid,uuid,uuid,boolean)','execute') v"),false);
    assert.equal(await f.scalar("select has_table_privilege('authenticated','tw_identity.output_receipts','select,insert,update,delete') v"),false);
@@ -179,7 +185,7 @@ if(import.meta.main){
    const result=await f.outputs(f.approver,command);
    assert.ok(result.released);
    await assert.rejects(f.outputs(f.approver,command),/immutable/);
-   assert.equal((await f.released()).items.length,1);
+   assert.equal((await f.released()).items.length,count);
    const {workflow}=await f.history();
    assert.equal(workflow.decision,'approved');
    if(required){
@@ -193,8 +199,23 @@ if(import.meta.main){
     await f.query('update tw_identity.data_intake_gate set approval_output_downloads_enabled=false');
     await assert.rejects(f.acknowledge(f.applicant,releaseId),/downloads unavailable/);
     await f.query('update tw_identity.data_intake_gate set approval_output_downloads_enabled=true');
+    assert.equal(workflow.outputReceipt.documentCount,count);
+    // Simulate a partial projection in the isolated fixture. The production
+    // freeze triggers intentionally do not run in this disposable database.
+    const first=(await f.released()).items[0].attachmentId;
+    await f.query('update tw_identity.approval_output_reservations set generation=null where attachment_id=$1',[first]);
+    assert.equal((await f.released()).items.length,count-1);
+    await assert.rejects(f.acknowledge(f.applicant,releaseId),/Release unavailable/);
+    await f.query("update tw_identity.approval_output_reservations set generation='v1' where attachment_id=$1",[first]);
+    const availability=value=>f.query('create or replace function tw_identity.runtime_destination_registered(uuid) returns boolean language sql as $$select '+value+'$$');
+    await availability('false');
+    await assert.rejects(f.acknowledge(f.applicant,releaseId),/Release unavailable/);
+    assert.equal((await f.history()).workflow.outputReceipt.acknowledgedAt,null);
+    assert.equal(await f.scalar("select count(*)::int v from tw_identity.audit where event='output_acknowledged'"),0);
+    await availability('true');
     const ack=await f.acknowledge(f.applicant,releaseId);
     assert.ok(ack.workflow.outputReceipt.acknowledgedAt);
+    await availability('false');
     assert.deepEqual(await f.acknowledge(f.applicant,releaseId),ack);
     assert.equal(await f.scalar("select count(*)::int v from tw_identity.audit where event='output_acknowledged'"),1);
    }else{
