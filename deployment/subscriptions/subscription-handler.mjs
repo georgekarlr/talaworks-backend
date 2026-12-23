@@ -33,10 +33,15 @@ export function subscriptionHandler(original,http=fetch){
    const input=await normalized.request.json().catch(()=>null);
    if(!['access','list','activate','configure'].includes(input?.action))return error(400,'INVALID_REQUEST');
    const r=await http(env.SUPABASE_URL+'/rest/v1/rpc/tw_c2_subscription_admin',{
-    method:'POST',redirect:'error',cache:'no-store',signal:AbortSignal.timeout(10000),
+    method:'POST',redirect:'manual',cache:'no-store',signal:AbortSignal.timeout(10000),
     headers:{authorization:bearer,apikey:env.SUPABASE_PUBLISHABLE_KEY,'content-type':'application/json'},
     body:JSON.stringify({p_input:input})
    });
+   // Match the pinned Worker transport. Never follow a redirect with credentials.
+   if(r.status>=300&&r.status<400){
+    await r.body?.cancel().catch(()=>{});
+    return unavailable();
+   }
    if(!r.ok){
     const code=(await r.json().catch(()=>null))?.code;
     if(r.status===401)return error(401,'SIGN_IN_REQUIRED');

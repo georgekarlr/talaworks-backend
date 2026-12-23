@@ -13,6 +13,8 @@ test('only a scoped session can reach the subscription command and no provider s
  let calls=0;
  const handler=subscriptionHandler({fetch:()=>new Response('unchanged')},async(input,init={})=>{
   calls++;
+  assert.equal(init.redirect,'manual');
+  if(calls===3)return Response.json({superadmin:true},{status:307,headers:{location:'https://example.test/'}});
   assert.equal(input,env.SUPABASE_URL+'/rest/v1/rpc/tw_c2_subscription_admin');
   assert.equal(new Headers(init.headers).get('authorization'),headers.authorization);
   assert.deepEqual(JSON.parse(String(init.body)),{p_input:{action:'access'}});
@@ -31,4 +33,8 @@ test('only a scoped session can reach the subscription command and no provider s
  assert.deepEqual(await ok.json(),{superadmin:true});
  const denied=await handler(command(),env,{});
  assert.deepEqual(await denied.json(),{error:'ACCESS_DENIED'});
+ const redirect=await handler(command(),env,{});
+ assert.equal(redirect.status,503);
+ assert.deepEqual(await redirect.json(),{error:'SERVICE_UNAVAILABLE'});
+ assert.equal(calls,3);
 });

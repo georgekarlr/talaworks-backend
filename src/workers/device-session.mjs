@@ -1,11 +1,18 @@
 // The browser stores a public selector. The refresh credential is held only
 // in a host-only authenticated cookie, bound to that selector and origin.
-const deviceTTL = 7 * 86400;
+
 const deviceSelector = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const deviceActions = new Set(['sign-in','refresh','sign-out']);
 const deviceFields = ['principalId','sessionId','identityId','issuer'];
 function validDeviceBinding(value) {
   return deviceFields.every(key=>typeof value[key]==='string' && value[key].length>0);
+}
+function activeNativeSession({user,principal,session,identities}){
+  const matches=identities.filter(i=>i.identityId===session.activeIdentityId);
+  return user.id===principal.principalId && principal.accountState==='active' &&
+    session.principalId===user.id && session.authMethod==='native_tala' &&
+    matches.length===1 && matches[0].principalId===user.id && matches[0].status==='active' &&
+    matches[0].issuer===session.providerIssuer && matches[0].providerKind===session.authMethod;
 }
 export function deviceAction(path) {
   const action=path.slice('/api/v1/auth/device/'.length);
@@ -17,7 +24,7 @@ export function deviceEnabled(env) {
 }
 async function deviceVault(secret,name,frontend){
   const key=await crypto.subtle.importKey('raw',Uint8Array.from(secret.match(/../g),p=>parseInt(p,16)),'AES-GCM',false,['encrypt','decrypt']);
-  const additionalData=new TextEncoder().encode('TalaWorks/device/v1:'+frontend+':'+name);
+  const additionalData=new TextEncoder().encode('TalaWorks/device/v2:'+frontend+':'+name);
   return {
     async seal(data){
       const iv=crypto.getRandomValues(new Uint8Array(12));
@@ -60,8 +67,10 @@ export async function serveDevice(request,env,frontend,identity,action,limit,nor
   const selector=request.headers.get('x-talaworks-device');
   if(!deviceSelector.test(selector)||request.headers.get('x-talaworks-contract')!=='2026-11-30.v1')return deny(400,'INVALID_REQUEST');
   const name='__Host-tw-'+selector;
-  const setCookie=(value,seconds)=>headers.set('set-cookie',name+'='+value+'; Path=/; Max-Age='+seconds+'; HttpOnly; Secure; SameSite=Strict');
-  if(action==='sign-out')setCookie('',0);
+  // A session cookie has no persistent lifetime. Only explicit deletion sets Max-Age.
+  const setCookie=value=>headers.set('set-cookie',name+'='+value+'; Path=/; '+
+    (value?'':'Max-Age=0; ')+'HttpOnly; Secure; SameSite=Strict');
+  if(action==='sign-out')setCookie('');
   const limited=await limit(request,env,'auth');
   if(limited!=='allowed')return limited==='limited'?deny(429,'TRY_AGAIN_LATER'):deny(503,'SERVICE_UNAVAILABLE');
   const input=await normalize(request);
@@ -79,30 +88,31 @@ export async function serveDevice(request,env,frontend,identity,action,limit,nor
       return reply(200,{status:'signed_out'});
     }
     const vault=await deviceVault(env.TALAWORKS_DEVICE_KEY,name,frontend);
-    let until=Date.now()+deviceTTL*1000;
+    const startedAt=Date.now();
     let saved;
     if(action==='sign-in'){
       const login=await credentials.decrypt(body,'device-sign-in');
       issued=await gateway.signIn(login.email,login.password,true);
     }else{
       try{saved=await vault.open(request.headers.get('cookie')||'');}
-      catch{setCookie('',0);return deny();}
-      until=saved.until;
+      catch{setCookie('');return deny();}
       issued=await gateway.rotateBoundSession(saved,saved.refreshToken);
     }
     const {refreshToken,accessToken,user,session,principal,identities,expiresIn}=issued;
     const binding={principalId:user.id,sessionId:session.sessionId,identityId:session.activeIdentityId,issuer:session.providerIssuer};
+    // Each successful provider renewal supplies its own session lifetime.
+    const until=startedAt+expiresIn*1000;
     const remaining=Math.floor((until-Date.now())/1000);
-    if(!refreshToken||remaining<1||session.authMethod!=='native_tala'||!validDeviceBinding(binding)||
+    if(!refreshToken||!Number.isSafeInteger(until)||remaining<1||!activeNativeSession(issued)||!validDeviceBinding(binding)||
         (saved&&deviceFields.some(key=>saved[key]!==binding[key]))){
       throw Object.assign(new Error(),{status:401});
     }
     const sealed=await vault.seal({until,...binding,refreshToken});
     if(sealed.length>3700)throw Error();
-    setCookie(sealed,remaining);
-    return reply(200,{accessToken,user,session,principal,identities,expiresIn:Math.min(remaining,expiresIn),renewalVersion:2});
+    setCookie(sealed);
+    return reply(200,{accessToken,user,session,principal,identities,expiresIn:remaining,renewalVersion:2});
   }catch(e){
-    if(action==='refresh'||issued)setCookie('',0);
+    if(action==='refresh'||issued)setCookie('');
     // A provider may have rotated successfully even if the cookie could not be issued.
     if(issued?.accessToken)await gateway.signOut(issued.accessToken).catch(()=>{});
     if(e?.status===429)return deny(429,'TRY_AGAIN_LATER');

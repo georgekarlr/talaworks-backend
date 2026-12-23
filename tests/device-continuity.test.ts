@@ -44,11 +44,11 @@ function fixture(){
     return serveDevice(request,env,origin,{credentials,gateway},action,async()=>'allowed',async()=>({request}));
   }
   // Reproduce the old wire format with a disposable key. No live cookie is used.
-  async function oldCookie(){
+  async function oldCookie(version='v1'){
     const name='__Host-tw-'+selector;
     const key=await crypto.subtle.importKey('raw',Buffer.from(env.TALAWORKS_DEVICE_KEY,'hex'),'AES-GCM',false,['encrypt']);
     const iv=randomBytes(12);
-    const additionalData=Buffer.from('TalaWorks/device/v1:'+origin+':'+name);
+    const additionalData=Buffer.from('TalaWorks/device/'+version+':'+origin+':'+name);
     const old={principalId:id,sessionId,refreshToken:'refresh-0',until:Date.now()+60000};
     const bytes=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData},key,Buffer.from(JSON.stringify(old)));
     return name+'='+Buffer.concat([iv,Buffer.from(bytes)]).toString('base64');
@@ -59,6 +59,7 @@ function cookie(res:Response){
   assert.equal(res.status,200);
   const header=res.headers.get('set-cookie')!;
   assert.match(header,/HttpOnly; Secure; SameSite=Strict/);
+  assert.doesNotMatch(header,/max-age|expires=/i);
   return header.split(';')[0];
 }
 async function denied(res:Response){
@@ -68,22 +69,21 @@ async function denied(res:Response){
   assert.deepEqual(await res.json(),{error:'SIGN_IN_REQUIRED'});
 }
 
-test('device rotation preserves the original deadline and omits refresh tokens from JSON responses',async t=>{
+test('session rotation renews only within the provider lifetime and omits refresh tokens from JSON responses',async t=>{
   t.mock.timers.enable({apis:['Date'],now:Date.UTC(2026,11,20)});
   const f=fixture();
   const login=await f.send('sign-in');
   const first=cookie(login);
   assert.equal('refreshToken' in await login.json(),false);
-  t.mock.timers.tick(7*86400000-30000);
+  t.mock.timers.tick(3600000-30000);
   const renewal=await f.send('refresh',first);
   const second=cookie(renewal);
   assert.notEqual(first,second);
-  assert.match(renewal.headers.get('set-cookie')!,/Max-Age=30;/);
   const body=await renewal.json();
-  assert.equal(body.expiresIn,30);
+  assert.equal(body.expiresIn,3600);
   assert.equal(body.renewalVersion,2);
   assert.equal('refreshToken' in body,false);
-  t.mock.timers.tick(30000);
+  t.mock.timers.tick(3600000);
   await denied(await f.send('refresh',second));
   assert.equal(f.rotations(),1);
   assert.deepEqual(f.revoked,[]);
@@ -92,6 +92,7 @@ test('device rotation preserves the original deadline and omits refresh tokens f
 test('a cookie without the original identity and issuer expires before provider contact',async()=>{
   const f=fixture();
   await denied(await f.send('refresh',await f.oldCookie()));
+  await denied(await f.send('refresh',await f.oldCookie('v2')));
   assert.equal(f.rotations(),0);
   assert.deepEqual(f.revoked,[]);
 });
