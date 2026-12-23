@@ -55,13 +55,28 @@ try{
  assert.equal((await f.transition(owner,5,'open',true)).publishedVersion,2);
  assert.equal(await f.scalar("select count(*)::int v from tw_identity.audit where event='data_intake_open'"),2);
  console.log('PASS intake permissions, eligibility, confirmation, stale command, pause and reopen');
- await f.submit();
- await assert.rejects(f.publish(owner,{...input,p_revision:6}),/Pause intake/);
- await f.staff('start_review',1);
- const draft=await f.outputs(f.processor,{kind:'create',caseRevision:2});
- await f.outputs(f.approver,{kind:'approve_release',draftId:draft.draftId,caseRevision:2,revision:1,confirm:true,reason:'No document needed'});
+ const initialDraft=await f.createDraft(2);
+ await assert.rejects(f.mine(f.other),/Access denied/);
+ await assert.rejects(f.draftCommand('submit',1),/Meaningful intake required/);
+ await assert.rejects(f.draftCommand('save',2,{[f.field]:'stale'}),/Revision conflict/);
+ await f.transition(owner,6,'pause',true);
+ await assert.rejects(f.draftCommand('save',1,{[f.field]:'paused'}),/Access denied/);
+ const discarded=await f.draftCommand('discard',1);
+ assert.deepEqual(await f.draftCommand('discard',1),discarded);
+ assert.equal(discarded.status,'discarded');
+ assert.equal(discarded.submissionId,initialDraft.submissionId);
+ await f.transition(owner,7,'open',true);
+ const sent=await f.submit();
+ assert.deepEqual(await f.draftCommand('submit',2),sent);
+ assert.equal(sent.values[f.field],'Application for review');
+ assert.equal(await f.scalar("select count(*)::int v from tw_identity.audit where event='data_submission_received'"),1);
+ console.log('PASS draft ownership, required content, pause, discard, duplicate submit and receipt');
+ await assert.rejects(f.publish(owner,{...input,p_revision:8}),/Pause intake/);
+ await f.staff('start_review',3);
+ const draft=await f.outputs(f.processor,{kind:'create',caseRevision:4});
+ await f.outputs(f.approver,{kind:'approve_release',draftId:draft.draftId,caseRevision:4,revision:1,confirm:true,reason:'No document needed'});
  assert.equal((await f.history()).workflow.outputReceipt,undefined);
- await f.staff('close',3);
+ await f.staff('close',5);
  console.log('PASS optional release with no documents has no acknowledgment requirement');
  const server=await f.listen(false);
  try{
@@ -75,9 +90,9 @@ try{
  assert.equal(publication.approval.policy,'status_only');
  await status.transition(status.owner,2,'open',true);
  await status.submit();
- await status.staff('start_review',1);
- await status.staff('approve',2);
- await status.staff('close',3);
+ await status.staff('start_review',3);
+ await status.staff('approve',4);
+ await status.staff('close',5);
  assert.equal((await status.history()).workflow.outputReceipt,undefined);
  console.log('PASS publication routes disabled by default and status-only processing unchanged');
 }finally{await status.close();}

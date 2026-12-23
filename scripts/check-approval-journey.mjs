@@ -18,7 +18,10 @@ function functions(file,...names){
 export async function approvalFixture(required=true,documentCount=1){
  const db=new PGlite();
  const owner=randomUUID(),manager=randomUUID();
- const [org,group,id,receipt,applicant,approver,processor,other,slot,destination]=Array.from({length:10},()=>randomUUID());
+ let id,receipt;
+ const [org,group,field,applicant,approver,processor,other,slot,destination]=Array.from({length:9},()=>randomUUID());
+ const submissionTable=source('d1-data-intake').match(/create table tw_identity\.data_submissions\([\s\S]*?create unique index data_one_draft[^;]+;/);
+ assert.ok(submissionTable);
  const query=async(sql,params=[])=>(await db.query(sql,params)).rows;
  const scalar=async(sql,params)=>(await query(sql,params))[0].v;
  await db.exec(`
@@ -26,14 +29,14 @@ export async function approvalFixture(required=true,documentCount=1){
  create schema tw_identity; grant usage on schema tw_identity to authenticated;
  create table tw_identity.organizations(id uuid,status text default 'active');
  create table tw_identity.groups(org_id uuid,id uuid,status text,name text,revision integer default 1);
- create table tw_identity.intake_rule_versions(org_id uuid,group_id uuid,version int,metadata_fields jsonb,instructions text,repeat_policy text,published_by uuid,primary key(group_id,version));
+ create table tw_identity.intake_rule_versions(org_id uuid,group_id uuid,version int,metadata_fields jsonb,instructions text,repeat_policy text,published_by uuid,primary key(group_id,version),unique(org_id,group_id,version));
  create table tw_identity.group_intake_settings(org_id uuid,group_id uuid,instructions text,metadata_fields jsonb,eligibility_mode text default 'open_authenticated');
  create schema auth;
  create table auth.users(id uuid,email_confirmed_at timestamptz,is_anonymous boolean,email text,banned_until timestamptz);
  create table tw_identity.group_applicants(org_id uuid,group_id uuid,principal_id uuid);
- create table tw_identity.principals(id uuid,state text);
+ create table tw_identity.principals(id uuid primary key,state text);
  create table tw_identity.identities(principal_id uuid,kind text,issuer text,subject text,status text);
- create table tw_identity.data_submissions(id uuid primary key,org_id uuid,group_id uuid,applicant_id uuid,receipt_id uuid,revision int,rule_version int,status text,updated_at timestamptz,submitted_at timestamptz default now());
+ ${submissionTable[0]}
  create table tw_identity.data_case_workflow(submission_id uuid primary key,state text,decision text,closed_at timestamptz);
  create table tw_identity.data_case_events(submission_id uuid,revision int,actor_id uuid,state text,reason text,created_at timestamptz default now(),primary key(submission_id,revision));
  create table tw_identity.audit(actor_id uuid,org_id uuid,event text,target_id uuid,group_revision integer);
@@ -55,10 +58,10 @@ export async function approvalFixture(required=true,documentCount=1){
  create function tw_identity.group_directory_lock(uuid,uuid) returns void language plpgsql as $$begin return; end$$;
  create function tw_identity.configured_destination_accepts_new_files(uuid) returns boolean language sql as $$select true$$;
  create function tw_identity.runtime_destination_registered(uuid) returns boolean language sql as $$select true$$;
- create function tw_identity.data_submission_projection(s tw_identity.data_submissions) returns jsonb language sql as $$
- select jsonb_build_object('submissionId',s.id,'organizationId',s.org_id,'groupId',s.group_id,'revision',s.revision,'receiptId',s.receipt_id,'ruleVersion',s.rule_version,'status',s.status,'createdAt',s.submitted_at,'updatedAt',s.updated_at,'submittedAt',s.submitted_at,'values','{}'::jsonb) $$;
- `+functions('d1-data-processing','data_intake_control','data_set_intake','data_case_public_history','data_case_state','data_my_history','data_staff_command')
- +functions('d1-data-intake','publish_data_rules')
+ `+functions('c3-group-intake','native_applicant_eligible')
+ +functions('d1-data-intake','publish_data_rules','data_rule_for_applicant','data_form','validate_data_values',
+    'data_submission_projection','data_create_draft','data_my_submission','data_my_list','data_draft_command')
+ +functions('d1-data-processing','data_repeat_check','data_intake_control','data_set_intake','data_case_public_history','data_case_state','data_my_history','data_staff_command')
  +functions('d2-approval-output-foundation','validate_approval_output_slots','guard_approval_output_rule')
  +functions('d2-output-staging','destination_charged_bytes','output_case_context','create_output_draft')
  +functions('d2-output-release','lock_output_draft','output_ready_for_release','guard_output_release_insert','approve_and_release_output','guard_approval_output_decision')
@@ -74,9 +77,11 @@ export async function approvalFixture(required=true,documentCount=1){
  await db.exec(source('d2-approval-rule-publication'));
  await query("insert into roles values($1,$2,$3,'Owner'),($4,$2,$3,'Manager')",[owner,org,group,manager]);
  await query('insert into roles values($1,$2,$3,\'Approver\'),($4,$2,$3,\'Processor\')',[approver,org,group,processor]);
+ await query("insert into tw_identity.principals values($1,'active')",[applicant]);
+ await query("insert into tw_identity.identities values($1,'native_tala','talaworks://auth',$1::uuid::text,'active')",[applicant]);
  await query('insert into tw_identity.organizations values($1)',[org]);
  await query("insert into tw_identity.groups values($1,$2,'paused','Document requests')",[org,group]);
- await query('insert into tw_identity.group_intake_settings values($1,$2,$4,$3)',[org,group,JSON.stringify([{id:randomUUID(),label:'Request',type:'short_text',required:false}]),'Fixture instructions']);
+ await query('insert into tw_identity.group_intake_settings values($1,$2,$4,$3)',[org,group,JSON.stringify([{id:field,label:'Request',type:'short_text',required:false}]),'Fixture instructions']);
  await query('insert into tw_identity.attachment_destinations values($1,$2,$3,$4)',[destination,org,group,Math.max(1000,documentCount*120)]);
  const slots=[{slotId:slot,label:'Decision letter',minFiles:1,maxFiles:documentCount,maxBytes:1000,allowedMimeTypes:['application/pdf']}];
  const run=(actor,sql,args=[],authenticated=false)=>db.transaction(async tx=>{
@@ -89,11 +94,23 @@ export async function approvalFixture(required=true,documentCount=1){
   [org,group,p.p_revision,p.p_repeat,p.p_policy,p.p_destination,JSON.stringify(p.p_slots),p.p_ack,p.p_confirm],true);
  const control=(who=owner)=>run(who,'select tw_identity.data_intake_control($1,$2) v',[org,group],true);
  const transition=(who,revision,command,confirm)=>run(who,'select tw_identity.data_set_intake($1,$2,$3,$4,$5) v',[org,group,revision,command,confirm],true);
+ const form=()=>run(applicant,'select tw_identity.data_form($1,$2) v',[org,group],true);
+ const mine=(who=applicant)=>run(who,'select tw_identity.data_my_submission($1) v',[id],true);
+ async function createDraft(version,key=randomUUID()){
+  const record=await run(applicant,'select tw_identity.data_create_draft($1,$2,$3,$4) v',[org,group,version,key],true);
+  id=record.submissionId;
+  return record;
+ }
+ async function draftCommand(command,revision,values=null){
+  const record=await run(applicant,'select tw_identity.data_draft_command($1,$2,$3,$4) v',
+   [id,revision,command,values===null?null:JSON.stringify(values)],true);
+  receipt=record.receiptId;
+  return record;
+ }
  async function submit(){
-  const version=await scalar('select max(version) v from tw_identity.intake_rule_versions');
-  assert.ok(version);
-  assert.equal((await control()).status,'active','Open intake before adding a synthetic submission');
-  await query("insert into tw_identity.data_submissions values($1,$2,$3,$4,$5,1,$6,'submitted',now(),now())",[id,org,group,applicant,receipt,version]);
+  const draft=await createDraft((await form()).version);
+  const saved=await draftCommand('save',draft.revision,{[field]:'Application for review'});
+  return draftCommand('submit',saved.revision);
  }
  if(required!==null){
   await publish(owner,{p_revision:1,p_repeat:'after_closure',p_policy:'required_files',p_destination:destination,p_slots:slots,p_ack:required,p_confirm:true});
@@ -107,10 +124,11 @@ export async function approvalFixture(required=true,documentCount=1){
  const history=()=>run(applicant,'select tw_identity.data_my_history($1) v',[id]);
  const acknowledge=(actor,release,ref=receipt,confirm=true)=>run(actor,'select public.tw_d2_acknowledge_output($1,$2,$3,$4) v',[id,release,ref,confirm],true);
  async function stage(){
-  const {draftId,slots:published}=await outputs(processor,{kind:'create',caseRevision:2});
+  const caseRevision=(await detail()).submission.revision;
+  const {draftId,slots:published}=await outputs(processor,{kind:'create',caseRevision});
   await query("insert into tw_identity.approval_output_reservations(draft_id,destination_id,slot_id,expected_bytes,expected_mime,attachment_id,object_id,generation,committed_at) select $1,$2,$3,120,'application/pdf',gen_random_uuid(),gen_random_uuid(),'v1',now() from generate_series(1,$4::int)",[draftId,destination,published[0].slotId,documentCount]);
   await query('update tw_identity.approval_output_drafts set revision=2 where id=$1',[draftId]);
-  return {kind:'approve_release',caseRevision:2,revision:2,draftId,reason:'Approved request',confirm:true};
+  return {kind:'approve_release',caseRevision,revision:2,draftId,reason:'Approved request',confirm:true};
  }
 
  async function listen(enabled=true){
@@ -133,11 +151,19 @@ export async function approvalFixture(required=true,documentCount=1){
      assert.equal(p.p_org,org);assert.equal(p.p_group,group);
      return name==='tw_d2_approval_rules'?ruleSettings(who):publish(who,p);
     }
+    if(who===applicant){
+     if(name==='tw_d1_my_list')return run(who,'select tw_identity.data_my_list() v',[],true);
+     if(name==='tw_d1_data_form'||name==='tw_d1_create_draft'){
+      assert.equal(p.p_org,org);assert.equal(p.p_group,group);
+      return name==='tw_d1_data_form'?form():createDraft(p.p_version,p.p_key);
+     }
+    }
     assert.equal(p.p_id,id);
     if(name==='tw_d2_acknowledge_output')return acknowledge(who,p.p_release,p.p_receipt,p.p_confirm);
     if(who===applicant){
      if(name==='tw_d1_my_history')return history();
-     if(name==='tw_d1_my_submission')return (await detail()).submission;
+     if(name==='tw_d1_my_submission')return mine();
+     if(name==='tw_d1_draft_command')return draftCommand(p.p_command,p.p_revision,p.p_values);
     }
     assert.equal(who,approver);assert.equal(p.p_org,org);assert.equal(p.p_group,group);
     if(name==='tw_d1_staff_detail')return detail();
@@ -172,7 +198,7 @@ export async function approvalFixture(required=true,documentCount=1){
   config.allowedOrigin=origin;
   return {origin,ownerToken,staffToken,applicantToken,stop:()=>new Promise(resolve=>{server.close(resolve);server.closeAllConnections();})};
  }
- return {org,group,id,owner,manager,destination,slots,ruleSettings,publish,control,transition,submit,receipt,applicant,approver,processor,other,query,scalar,detail,staff,outputs,released,history,acknowledge,stage,listen,close:()=>db.close()};
+ return {org,group,field,get id(){return id;},get receipt(){return receipt;},form,mine,createDraft,draftCommand,owner,manager,destination,slots,ruleSettings,publish,control,transition,submit,applicant,approver,processor,other,query,scalar,detail,staff,outputs,released,history,acknowledge,stage,listen,close:()=>db.close()};
 }
 
 if(import.meta.main){
@@ -183,10 +209,10 @@ if(import.meta.main){
    assert.equal(await f.scalar("select has_function_privilege('anon','public.tw_d2_acknowledge_output(uuid,uuid,uuid,boolean)','execute') v"),false);
    assert.equal(await f.scalar("select has_table_privilege('authenticated','tw_identity.output_receipts','select,insert,update,delete') v"),false);
    assert.equal((await f.history()).workflow.state,'received');
-   await f.staff('start_review',1);
+   await f.staff('start_review',3);
    const command=await f.stage();
    assert.deepEqual((await f.released()).items,[]);
-   await assert.rejects(f.staff('approve',2),/Access denied/);
+   await assert.rejects(f.staff('approve',4),/Access denied/);
    await assert.rejects(f.outputs(f.processor,command),/Approval denied/);
    await assert.rejects(f.outputs(f.approver,{...command,revision:1}),/revision conflict/);
    await assert.rejects(f.outputs(f.approver,{...command,reason:' '}),/Reason required/);
@@ -203,7 +229,7 @@ if(import.meta.main){
    if(required){
     const {releaseId,acknowledgedAt}=workflow.outputReceipt;
     assert.equal(acknowledgedAt,null);
-    await assert.rejects(f.staff('close',3),/acknowledgment pending/);
+    await assert.rejects(f.staff('close',5),/acknowledgment pending/);
     for(const actor of [f.other,f.approver,f.processor])await assert.rejects(f.acknowledge(actor,releaseId),/Access denied/);
     await assert.rejects(f.acknowledge(f.applicant,releaseId,randomUUID()),/Access denied/);
     await assert.rejects(f.acknowledge(f.applicant,randomUUID()),/Release unavailable/);
@@ -234,7 +260,7 @@ if(import.meta.main){
     assert.equal(workflow.outputReceipt,undefined);
     await assert.rejects(f.acknowledge(f.applicant,randomUUID()),/Release unavailable/);
    }
-   await f.staff('close',3);
+   await f.staff('close',5);
    const closed=(await f.history()).workflow;
    assert.equal(closed.state,'closed');assert.equal(closed.decision,'approved');
    assert.deepEqual(closed.history.map(x=>x.state),['in_review','approved','closed']);
