@@ -1,0 +1,93 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import {readFileSync} from 'node:fs';
+import {PGlite} from '@electric-sql/pglite';
+const sql=(name:string)=>readFileSync(new URL('../docs/sql/'+name+'.sql',import.meta.url),'utf8');
+const part=(file:string,start:string,end:string)=>{
+ const source=sql(file),a=source.indexOf(start),b=source.indexOf(end,a+1);
+ assert.ok(a>=0&&b>a);return source.slice(a,b);
+};
+test('manual annual activation, live role checks, quotas, expiration and separate online coverage',async t=>{
+ const db=new PGlite();t.after(()=>db.close());
+ const [owner,other,org]=[randomUUID(),randomUUID(),randomUUID()];
+ await db.exec(`
+ BEGIN;
+ CREATE ROLE authenticated; CREATE ROLE anon; CREATE ROLE service_role;
+ CREATE SCHEMA tw_identity; CREATE SCHEMA tw_billing_private;
+ GRANT USAGE ON SCHEMA tw_identity TO authenticated;
+ SET LOCAL search_path=tw_identity,public;
+ CREATE TABLE principals(id uuid PRIMARY KEY,state text);
+ CREATE TABLE organizations(id uuid PRIMARY KEY,owner_id uuid,name text,status text);
+ CREATE TABLE memberships(id uuid DEFAULT gen_random_uuid(),org_id uuid,principal_id uuid,status text,joined_at timestamptz DEFAULT now());
+ CREATE TABLE organization_database_quota_v1(org_id uuid PRIMARY KEY,additional_gb integer,used_bytes bigint,reserved_bytes bigint,enforcement_enabled boolean,policy_mode text);
+ CREATE TABLE attachment_destinations(org_id uuid,quota_bytes bigint,mode text);
+ CREATE FUNCTION actor() RETURNS uuid LANGUAGE sql AS $$SELECT current_setting('test.actor')::uuid$$;
+ INSERT INTO principals VALUES('${owner}','active'),('${other}','active');
+ INSERT INTO organizations VALUES('${org}','${owner}','Records','active');
+ INSERT INTO memberships(org_id,principal_id,status) SELECT '${org}',id,'active' FROM principals;
+ INSERT INTO organization_database_quota_v1 VALUES('${org}',null,0,0,false,'data_only');
+ SET LOCAL search_path=tw_billing_private,public;
+ CREATE TABLE annual_reviews_v1(org_id uuid,owner_id uuid,revision integer,saved_at timestamptz,staff integer,extra_db integer,extra_tb integer);
+ INSERT INTO annual_reviews_v1 VALUES('${org}','${owner}',1,now(),0,0,0);
+ CREATE TABLE seat_preferences_v1(org_id uuid,priority uuid[],revision int);
+ CREATE TABLE annual_checkout_claims_v1(org_id uuid,settled boolean);
+ CREATE TABLE organization_invoices(org_id uuid,period_end timestamptz,invoice_id uuid,approved_quote_reference text);
+ CREATE TABLE organization_payment_receipts(invoice_id uuid);
+ CREATE TABLE storage_terms_v1(org_id uuid,kind text,units int,starts_at timestamptz,ends_at timestamptz);
+ CREATE TABLE online(org_id uuid,ends_at timestamptz,staff_seats int,extra_db int,extra_tb int);
+ CREATE FUNCTION annual_coverage_v2(uuid,timestamptz) RETURNS SETOF tw_billing_private.online LANGUAGE sql AS
+ $$ SELECT * FROM tw_billing_private.online WHERE org_id=$1 AND ends_at>$2 $$;
+ CREATE FUNCTION deny_invoice_history_change() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN RAISE EXCEPTION 'immutable'; END$$;
+ SET LOCAL search_path=public;
+ ${part('annual-organization-access','CREATE FUNCTION tw_billing_private.roster_v1','CREATE FUNCTION tw_billing_private.access_v1')}
+ ${part('independent-storage','CREATE FUNCTION tw_billing_private.storage_capacity_v1','CREATE FUNCTION tw_billing_private.storage_schedule_v1')}
+ ${part('independent-storage','CREATE OR REPLACE FUNCTION tw_billing_private.annual_term_v1','CREATE OR REPLACE FUNCTION tw_billing_private.current_organization_entitlement')}
+ ${sql('superadmin-subscriptions')}
+ INSERT INTO tw_billing_private.subscription_admins_v1(principal_id) VALUES('${owner}');
+ COMMIT;`);
+ const call=async(input:object)=> (await db.query<{result:any}>('select public.tw_c2_subscription_admin($1::jsonb) result',[JSON.stringify(input)])).rows[0].result;
+ const as=async(id:string)=>db.exec(`reset role; set test.actor='${id}';set role authenticated`);
+ const lookup=async()=> (await call({action:'list'})).organizations[0];
+ const summary=async(id:string)=> (await db.query<{result:any}>('select tw_billing_private.subscription_summary_v1($1,$2) result',[org,id])).rows[0].result;
+ await db.exec('set role anon');await assert.rejects(call({action:'access'}),/permission denied/);
+ await as(other);assert.deepEqual(await call({action:'access'}),{superadmin:false});
+ await assert.rejects(lookup(),/Superadmin required/);
+ await assert.rejects(db.query('select * from tw_billing_private.subscription_admins_v1'),/permission denied/);
+ await as(owner);assert.deepEqual(await call({action:'access'}),{superadmin:true});
+ const first=await lookup();assert.equal(first.state,'available');
+ const cmd={action:'activate',organizationId:org,version:first.version,requestId:randomUUID(),staffSeats:0,additionalDatabaseGb:0,managedStorageTb:0};
+ await as(other);await assert.rejects(call(cmd),/Superadmin required/);
+ await as(owner);
+ await assert.rejects(call({...cmd,administrator:owner}),/Invalid subscription/);
+ await assert.rejects(call({...cmd,additionalDatabaseGb:100001}),/Invalid subscription/);
+ await db.exec(`reset role;insert into tw_billing_private.annual_checkout_claims_v1 values('${org}',false)`);
+ await as(owner);await assert.rejects(call(cmd),/Subscription changed/);
+ await db.exec('reset role;delete from tw_billing_private.annual_checkout_claims_v1');
+ await as(owner);const result=await call(cmd);
+ assert.deepEqual(await call(cmd),result);
+ await assert.rejects(call({...cmd,staffSeats:1}),/Request changed/);
+ await assert.rejects(call({...cmd,requestId:randomUUID()}),/Subscription changed/);
+ const next=await lookup();assert.equal(next.state,'manual');
+ await db.exec('reset role');
+ assert.equal((await summary(owner)).fileBytes,1e9);
+ assert.equal((await summary(other)).access,'seat_required');
+ await assert.rejects(db.exec(`insert into tw_billing_private.annual_checkout_claims_v1 values('${org}',false)`),/active/);
+ await assert.rejects(db.exec(`insert into tw_billing_private.organization_invoices(org_id) values('${org}')`),/active/);
+ await as(owner);
+ const change={...cmd,requestId:randomUUID(),action:'configure',version:next.version,staffSeats:1,additionalDatabaseGb:2,managedStorageTb:1};
+ assert.equal((await call(change)).endsAt,result.endsAt);
+ await db.exec('reset role');
+ assert.equal((await summary(other)).access,'active');
+ assert.equal((await summary(owner)).databaseBytes,3e9);
+ const row=(await db.query<{v:string;annual:boolean}>('select tw_billing_private.paid_managed_bytes_v3($1,2)::text as v,bool_and(ends_at=starts_at+make_interval(months=>12)) as annual from tw_billing_private.manual_subscriptions_v1',[org])).rows[0];
+ assert.equal(row.v,'1001000000000');assert.equal(row.annual,true);
+ await assert.rejects(db.exec('delete from tw_billing_private.manual_subscriptions_v1'),/immutable/);
+ assert.equal((await db.query('select * from tw_billing_private.organization_payment_receipts')).rows.length,0);
+ await db.exec(`update tw_billing_private.subscription_admins_v1 set enabled=false`);
+ await as(owner);await assert.rejects(call(change),/Superadmin required/);
+ await db.exec(`reset role;insert into tw_billing_private.online values('${org}',now()+interval '1 year',4,5,1)`);
+ assert.equal((await summary(owner)).databaseBytes,6e9);
+ assert.equal((await db.query("select * from tw_billing_private.annual_term_v1($1)",[org])).rows.length,1);
+ assert.equal((await db.query("select * from tw_billing_private.storage_capacity_v1($1,now()+interval '2 years')",[org])).rows.length,0);
+});
