@@ -5,7 +5,7 @@ import {randomUUID} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
 import {projectOrganizationDetail} from '../src/http/organization-detail.ts';
-import {planManagedGroups} from '../src/storage/managed-group-plan.ts';
+import {planCentralManagedGroups} from '../src/storage/managed-group-plan.ts';
 import {checkManagedDestination} from '../src/storage/managed-preflight.ts';
 
 const {PGlite}=createRequire(import.meta.url)(process.env.TALAWORKS_TEST_PGLITE||'@electric-sql/pglite');
@@ -24,11 +24,12 @@ async function install(){
  await db.exec([
   'BEGIN;',read('../tests/managed-pilot-fixture.sql'),
   section('d2-attachment-planning-candidate','create table tw_identity.attachment_destinations(','create table tw_identity.group_attachment_plans('),
+  section('d2-managed-binding-candidate','create function tw_identity.guard_managed_binding()', 'create or replace function tw_identity.guard_byos_registration()'),
   section('d2-output-staging-candidate','create function tw_identity.destination_charged_bytes','create or replace function tw_identity.reserve_attachment'),
   section('effective-database-capacity','CREATE OR REPLACE FUNCTION tw_identity.organization_database_capacity_v1','CREATE OR REPLACE FUNCTION tw_identity.guard_data_only_quota_activation_v2'),
   section(quota,'CREATE OR REPLACE FUNCTION tw_identity.guard_data_only_quota_activation_v2','DROP TRIGGER quota_data_only_activation_v2'),
   section(quota,'CREATE TRIGGER quota_data_only_activation_v2','REVOKE ALL ON FUNCTION tw_identity.enable_paid_file_quota_v3'),
-  ...['managed-file-capacity','managed-preflight','managed-activation','managed-admission','20261217185634_managed_storage_inventory_v1'].map(sql),
+  ...['managed-file-capacity','managed-preflight','managed-activation','managed-admission','20261217185634_managed_storage_inventory_v1','central-managed-bucket'].map(sql),
   'COMMIT;'
  ].join('\n'));
 }
@@ -49,10 +50,11 @@ const ids=[org,group,dest];
 const config={destinationId:dest,accountId:'fixture-account',bucketId:'fixture-bucket',prefix:'org-'+org+'/',
  keyId:'fixture-transfer',applicationKey:'synthetic-transfer-key-for-local-tests'};
 const full=config.prefix+dest+'/';
-const stage=()=>query('select tw_identity.stage_managed_group_v1($1,$2,$3,$4,$5,600000000,2,1000,4,2000)',[...ids,config.accountId,config.bucketId]);
+const stage=()=>query('select tw_attachment_http_private.stage_central_group_v1($1,$2,$3,600000000,2,1000,4,2000)',ids);
 const enroll=()=>query('select tw_identity.enable_paid_file_quota_v3($1)',[org]);
 const meter=()=>one('select tw_identity.owner_managed_files_v1($1) v',[org]);
-const plan=async()=>planManagedGroups(config.accountId,config.bucketId,await one('select tw_identity.managed_storage_inventory_v1() v'));
+const inventorySql=read('central-managed-inventory.sql');
+const plan=async()=>planCentralManagedGroups((await query(inventorySql))[0]?.inventory);
 const gate=()=>one('select attachment_transfers_enabled v from tw_identity.data_intake_gate');
 async function ownerStage(stage,charged='0'){
  const summary=await meter();
@@ -66,6 +68,10 @@ async function ownerStage(stage,charged='0'){
  assert.equal(await gate(),false);
 }
 async function seed(){
+ await assert.rejects(plan(),/MANAGED_GROUP_PLAN_DENIED/);
+ await query('insert into tw_attachment_http_private.managed_bucket_v1(account_id,bucket_id,bucket_name) values($1,$2,$3)',
+  [config.accountId,config.bucketId,'fixture-bucket-name']);
+ assert.deepEqual((await plan()).scopes,[]);
  await query('insert into fixture values($1,$2,null)',[owner,org]);
  await query("insert into tw_identity.organizations values($1,$2,'active')",[org,owner]);
  await query("insert into tw_identity.memberships values($1,$2,'active')",[org,owner]);
@@ -78,6 +84,7 @@ async function seed(){
  await capture('unassigned');
  await assert.rejects(enroll(),/Initial file quota enrollment unavailable/);
  await stage();
+ await assert.rejects(stage(),/Group already configured/);
  await ownerStage('assigned');
  assert.equal((await plan()).scopes[0].namePrefix,undefined);
  await enroll();
@@ -91,7 +98,7 @@ async function seed(){
  assert.ok(!('managedFiles' in staff||'databaseCapacity' in staff));
  await assert.rejects(meter(),/Owner required/);
  await query('update fixture set actor=$1',[owner]);
- report('PASS staged allocation, quota enrollment, scoped inventory and owner-only visibility');
+ report('PASS fixed bucket staging, duplicate rejection, quota enrollment, scoped inventory and owner-only visibility');
 }
 
 // Each database call is a separate transaction. The fixture can change the

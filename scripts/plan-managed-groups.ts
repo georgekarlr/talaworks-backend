@@ -1,10 +1,18 @@
 // Offline only. The input and output never require provider keys.
-import {readFileSync} from 'node:fs';
-import {planManagedGroups} from '../src/storage/managed-group-plan.ts';
+import {planCentralManagedGroups,planManagedGroups} from '../src/storage/managed-group-plan.ts';
 try{
- const input=readFileSync(0);
- if(input.length>16777216||process.argv.length!==4)throw Error();
- const plan=planManagedGroups(process.argv[2],process.argv[3],JSON.parse(input.toString('utf8')));
+ const args=process.argv.slice(2);
+ const central=args[0]==='--central';
+ if(args.length!==(central?1:2)||process.stdin.isTTY)throw Error();
+ const chunks:Buffer[]=[];
+ let size=0;
+ for await(const chunk of process.stdin){
+  size+=chunk.length;
+  if(size>16777216)throw Error();
+  chunks.push(chunk);
+ }
+ const input:unknown=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks)));
+ const plan=central?planCentralManagedGroups(input):planManagedGroups(args[0],args[1],input);
  process.stdout.write(JSON.stringify(plan,null,2)+'\n');
 }catch{
  process.stderr.write('MANAGED_GROUP_PLAN_DENIED\n');

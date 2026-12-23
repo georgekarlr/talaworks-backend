@@ -19,20 +19,35 @@ Install [the central bucket migration](sql/central-managed-bucket.sql) once befo
 
 For each eligible group, use `tw_attachment_http_private.stage_central_group_v1` with the organization, group and new destination UUIDs, allocated bytes, destination attempt and byte limits, and global attempt and byte limits. It uses the fixed configuration and preserves the existing subscription, quota and service checks. A binding to a different organization or account fails atomically. External storage remains separate.
 
-Use the existing inventory after enrollment to obtain the exact prefix for each transfer key. Keep credentials in the server secret store. The fixed setting does not grant provider access, verify a destination or activate transfers. Leave existing access and privacy protections in place.
+## Plan transfer key scopes after enrollment
 
-The central bucket test uses two synthetic organizations and three groups. It runs without provider access and covers incorrect folder assignments, missing allowances, paused groups and restricted configuration access.
+From the backend root, use Bash with `PGSERVICE` set to the reviewed administrator connection. This read-only query takes the fixed account and bucket IDs and the active group inventory together. Pipe it directly to the planner. Do not supply identifiers or provider keys on the command line.
+
+```bash
+set -eo pipefail
+: "${PGSERVICE:?Select the administrator service first}"
+psql -X -qAt -w -v ON_ERROR_STOP=1 -c 'BEGIN READ ONLY' \
+  -f scripts/central-managed-inventory.sql -c 'COMMIT' |
+  node scripts/plan-managed-groups.ts --central
+```
+
+Check both the organization and group IDs. Only a row marked `binding-matches` provides the complete `namePrefix` for a transfer key. Never use the shorter organization `prefix`. A group awaiting allocation, without a current allowance or over its allocation limit has no usable scope. Paused groups are omitted.
+
+An empty list means the bucket is configured and no active groups were returned. Missing configuration, a duplicate group, a mismatched binding or malformed input stops the entire plan. If either command fails, discard the output, reconcile the configuration and inventory, then run the query again. The older two-identifier command accepts legacy inventory arrays only.
+
+Keep the inventory and plan private and credentials in the server secret store. This command does not contact the provider, create keys, verify a destination or enable transfers.
 
 ## What the checks establish
 
-- The [pilot rehearsal](../scripts/check-managed-pilot.mjs) loads the staging, inventory, quota enrollment, verification, activation and suspension functions from repository SQL. It checks the owner view at each step. The [fixture](../tests/managed-pilot-fixture.sql) supplies simplified tables, a synthetic actor and an allowance. Provider replies are simulated.
+- The [central bucket test](../tests/central-managed-bucket.test.ts) checks two synthetic organizations and three groups, including folder isolation, missing allowances, paused groups and restricted inventory access.
+- The [pilot rehearsal](../scripts/check-managed-pilot.mjs) runs the fixed bucket setup, group staging, inventory, quota enrollment, verification, activation and suspension functions from repository SQL. It checks the owner view at each step. The [fixture](../tests/managed-pilot-fixture.sql) supplies simplified tables, a synthetic actor and an allowance. Provider replies are simulated.
 - The inventory includes active groups. Their combined allocations must fit the organization total. Paused groups can account for a difference. If the visible sum exceeds the total, discard the entire plan and refresh the inventory before issuing any key.
 - A dry run leaves no verification record. An unfinished upload prevents recording. Activation requires a prior record and another check. Changing the service switch, group status, allowance or destination revision during that check must block activation.
 - The rehearsal loses confirmation after a successful database commit. The coordinator must report an unconfirmed result. Reading the stored state determines the outcome without repeating the write.
 - With public transfers closed, direct inserts test the three database admission triggers. Suspension must block new applicant reservations, staff output reservations and transfer attempts. It keeps the existing allocation and the 100 synthetic bytes already charged. The private file recovery script separately checks release after verified deletion.
 - The organization detail response now includes the SQL projections for both storage meters. The fixture supplies membership data, access state and a synthetic subscription. The rehearsal verifies that staff receive neither meter. After expiration, the owner keeps usage and reservation totals without an active allowance or group directory.
 
-Expect six passing pilot checks and three passing recovery checks. Any error leaves the rehearsal incomplete. A pass does not establish live billing, multi-session isolation, deployment readiness or actual provider access.
+Expect six passing pilot checks and four passing recovery checks. Any error leaves the rehearsal incomplete. A pass does not establish live billing, multi-session isolation, deployment readiness or actual provider access.
 
 ## Verify the owner view in Chromium
 

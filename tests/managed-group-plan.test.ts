@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {planManagedGroups} from '../src/storage/managed-group-plan.ts';
+import {spawnSync} from 'node:child_process';
+import {planCentralManagedGroups,planManagedGroups} from '../src/storage/managed-group-plan.ts';
 import {verifyManagedDestination} from '../src/storage/b2-private-store.ts';
 import {destinationFingerprint} from '../src/storage/destination-manifest.ts';
 
@@ -12,6 +13,42 @@ const group=(n:number,org=1)=>{
  return {orgId,prefix,groupId:uid(100+n),destinationId,quotaBytes:'1024',allocatedBytes:'2048',allowanceBytes:'2048',
   fingerprint:destinationFingerprint('talaworks_managed',{...input,destinationId,prefix})};
 };
+
+test('central inventory rejects the whole snapshot on ambiguous groups or inconsistent bindings',()=>{
+ const groups=[group(1),group(2)],snapshot={...input,groups};
+ assert.deepEqual(planCentralManagedGroups(snapshot),planFor(groups));
+ assert.deepEqual(planCentralManagedGroups({...input,groups:[]}).scopes,[]);
+ const pending={...group(1),destinationId:null,quotaBytes:null,fingerprint:null};
+ for(const invalid of [
+  null,groups,{...snapshot,accountId:'wrong'},{...snapshot,bucketId:'wrong'},
+  {...input,groups:[],accountId:'a'.repeat(129)},{...input,groups:[],bucketId:'b'.repeat(129)},
+  {...snapshot,applicationKey:'fixture-only'},{...snapshot,groups:[group(1),pending]},
+  {...snapshot,groups:[group(1),{...group(2),groupId:group(1).groupId}]},
+  {...snapshot,groups:[group(1),{...group(2),fingerprint:null}]},
+  {...snapshot,groups:[{...group(1),allowanceBytes:null,fingerprint:'wrong'}]}
+ ])assert.throws(()=>planCentralManagedGroups(invalid),/MANAGED_GROUP_PLAN_DENIED/);
+});
+
+test('central command needs no identifiers, emits no partial scopes and retains legacy input',()=>{
+ const run=(args:string[],data:string)=>spawnSync(process.execPath,['scripts/plan-managed-groups.ts',...args],
+  {encoding:'utf8',input:data});
+ const groups=[group(1),group(2)],snapshot={...input,groups};
+ const central=run(['--central'],JSON.stringify(snapshot)+'\n');
+ assert.equal(central.status,0);
+ assert.equal(central.stderr,'');
+ assert.deepEqual(JSON.parse(central.stdout),planFor(groups));
+ const legacy=run([input.accountId,input.bucketId],JSON.stringify(groups));
+ assert.equal(legacy.status,0);
+ assert.equal(legacy.stdout,central.stdout);
+ for(const data of ['',JSON.stringify(groups),JSON.stringify({...snapshot,keyId:'secret'}),
+  JSON.stringify({...input,groups:[group(1),{...group(2),fingerprint:'wrong'}]})]){
+  const result=run(['--central'],data);
+  assert.equal(result.status,1);
+  assert.equal(result.stdout,'');
+  assert.equal(result.stderr.trim(),'MANAGED_GROUP_PLAN_DENIED');
+ }
+ assert.equal(run(['--central','override'],JSON.stringify(snapshot)).status,1);
+});
 
 test('one private bucket, one stable organization prefix and distinct group scopes',async()=>{
  const plan=planFor([group(1),group(2),group(3,2)]);

@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import {PGlite} from '@electric-sql/pglite';
 import {destinationFingerprint} from '../src/storage/destination-manifest.ts';
-import {planManagedGroups} from '../src/storage/managed-group-plan.ts';
+import {planCentralManagedGroups} from '../src/storage/managed-group-plan.ts';
 
 const read=(path:string)=>readFileSync(new URL(path,import.meta.url),'utf8');
 const sql=(name:string)=>read('../docs/sql/'+name+'.sql');
@@ -25,6 +25,7 @@ test('one fixed bucket isolates organizations and group destinations without ena
   sql('20261217185634_managed_storage_inventory_v1'),sql('central-managed-bucket'),'COMMIT;'
  ].join('\n'));
  const bucket='tw_attachment_http_private.managed_bucket_v1';
+ const inventorySql=read('../scripts/central-managed-inventory.sql');
  const stage=(org:string,group:string,dest:string)=>db.query(
   'select tw_attachment_http_private.stage_central_group_v1($1,$2,$3,1000,1,500,5,2500)',[org,group,dest]);
  const org=randomUUID(),other=randomUUID(),a=randomUUID(),b=randomUUID(),c=randomUUID();
@@ -38,6 +39,7 @@ test('one fixed bucket isolates organizations and group destinations without ena
  for(const [o,g] of [[org,a],[org,b],[other,c]])
   await db.query("insert into tw_identity.groups values($1,$2,gen_random_uuid(),'Records','active')",[g,o]);
  await assert.rejects(stage(org,a,d1),/no rows/);
+ assert.deepEqual((await db.query(inventorySql)).rows,[]);
  const setup='insert into '+bucket+'(account_id,bucket_id,bucket_name) values($1,$2,$3)';
  await db.query(setup,[accountId,bucketId,'example-files']);
  await assert.rejects(db.query(setup,[accountId,'another','another-bucket']),/duplicate key/);
@@ -46,6 +48,7 @@ test('one fixed bucket isolates organizations and group destinations without ena
  for(const role of ['anon','authenticated','service_role']){
   await db.exec('set role '+role);
   await assert.rejects(db.query('select * from '+bucket),/permission denied/);
+  await assert.rejects(db.query(inventorySql),/permission denied/);
   await assert.rejects(stage(org,a,d1),/permission denied/);
   await db.exec('reset role');
  }
@@ -67,8 +70,11 @@ test('one fixed bucket isolates organizations and group destinations without ena
  await assert.rejects(db.query("insert into tw_identity.managed_destination_bindings values($1,'b2_native_v4',$2)",[rogue,foreign]),/scope mismatch/);
  await db.query('delete from tw_identity.attachment_destinations where id=$1',[rogue]);
  await stage(org,a,d1);await stage(org,b,d2);await stage(other,c,d3);
- const inventory=(await db.query('select tw_identity.managed_storage_inventory_v1() as groups')).rows[0].groups;
- const scopes=planManagedGroups(accountId,bucketId,inventory).scopes;
+ await db.exec('BEGIN READ ONLY');
+ const {inventory}=(await db.query<{inventory:unknown}>(inventorySql)).rows[0];
+ await db.exec('COMMIT');
+ const {scopes}=planCentralManagedGroups(inventory);
+ assert.doesNotMatch(JSON.stringify(scopes),/sample-account|sample-bucket|fingerprint|example-files/);
  assert.equal(scopes.length,3);
  assert.deepEqual(scopes.map(s=>s.namePrefix).sort(),[
   'org-'+org+'/'+d1+'/','org-'+org+'/'+d2+'/','org-'+other+'/'+d3+'/'
