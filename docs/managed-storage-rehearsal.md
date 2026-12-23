@@ -4,12 +4,34 @@ Use the backend checkout with Node 22.18 or later and PGlite. The rehearsal crea
 
 ```bash
 set -eu
-node --test tests/central-managed-bucket.test.ts tests/organization-storage.test.ts tests/managed-group-plan.test.ts tests/managed-preflight.test.ts tests/managed-bucket-probe.test.ts
+node --test tests/managed-upload-readiness.test.ts tests/central-managed-bucket.test.ts tests/organization-storage.test.ts tests/managed-group-plan.test.ts tests/managed-preflight.test.ts tests/managed-bucket-probe.test.ts
 node scripts/check-managed-pilot.mjs
 node scripts/check-private-file-recovery.mjs
 ```
 
 Both scripts resolve `@electric-sql/pglite` from the checkout or from the absolute module path in `TALAWORKS_TEST_PGLITE`. The rehearsal used version 0.6.4.
+
+## Check the database before a single-file pilot
+
+Run the [read-only report](../scripts/managed-upload-readiness.sql) from the backend root against the intended administrator service. It returns aggregate counts and switch names for applicant uploads and downloads of submitted attachments. It never selects key material or returns tenant identifiers. Keep the results private.
+
+```bash
+set -eu
+: "${PGSERVICE:?Select the administrator service first}"
+psql -X -qAt -w -v ON_ERROR_STOP=1 -c 'BEGIN READ ONLY' \
+  -c "SET LOCAL statement_timeout='10s'" -f scripts/managed-upload-readiness.sql -c 'COMMIT'
+```
+
+The report has no automatic pass or activation action. A failed query leaves the database state unknown. Confirm the specific organization and group separately. Follow these steps in order.
+
+1. Confirm a current paid file allowance and an active group in the same active organization. Check `activeGroupsWithAllowance`. Paused groups cannot be staged. Opening a group changes intake availability, so select a controlled pilot group.
+2. Keep file services and retained capacity off while staging the central destination, enrolling the organization in file quotas and verifying the empty private folder. Check the bucket policy separately. Record the folder check and repeat it for explicit destination activation. A verified destination can still be suspended. Check `activeBudgetedDestinations` and the exact scope from the inventory below.
+3. After destination activation, pause intake. Only the owner can edit and publish attachment rules while the group is paused. Use a current intake version with no submissions or earlier attachment publication. Check `pausedBudgetedDestinations` and `pausedPublishedPlans`. Publication must match the same destination and slots. A new intake version can invalidate an earlier plan. Leave intake paused during release preparation.
+4. Review either managed cleanup with a working separate cleanup service or budgeted retained capacity. In retained mode, unresolved attempts keep consuming capacity. Confirm recovery procedures before accepting files. Switches alone cannot prove cleanup works.
+5. Verify the database proof key matches the Worker through trusted provisioning. Check the signed call inventory and restricted permissions. `missingSignedCalls` and `unexpectedAccess` should be zero. The latter counts calls executable by anonymous or service roles. Review the exact authenticated grants and the separate session and metadata calls. Never grant a whole schema to clear a count.
+6. Compare `closedOrMissingGates` with the intended release. Keep public access closed until the [Worker checks](../deployment/private-storage/README.md) are complete. Check eligibility, current settings and remaining capacity. At the controlled release, have the owner open file intake and check `activePublishedPlans`. Verify authenticated discovery, upload, submission, byte-for-byte download, denial to an unrelated account and interrupted transfer recovery. Pause intake and reconcile reservations if checks fail.
+
+The report cannot verify provider credentials, the deployed Worker, signatures, account access or available storage bytes. Staff output uploads, released document downloads and multipart operations each require additional checks.
 
 ## Fixed managed storage
 
