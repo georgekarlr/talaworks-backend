@@ -4,12 +4,24 @@ Use the backend checkout with Node 22.18 or later and PGlite. The rehearsal crea
 
 ```bash
 set -eu
-node --test tests/organization-storage.test.ts tests/managed-group-plan.test.ts tests/managed-preflight.test.ts tests/managed-bucket-probe.test.ts
+node --test tests/central-managed-bucket.test.ts tests/organization-storage.test.ts tests/managed-group-plan.test.ts tests/managed-preflight.test.ts tests/managed-bucket-probe.test.ts
 node scripts/check-managed-pilot.mjs
 node scripts/check-private-file-recovery.mjs
 ```
 
 Both scripts resolve `@electric-sql/pglite` from the checkout or from the absolute module path in `TALAWORKS_TEST_PGLITE`. The rehearsal used version 0.6.4.
+
+## Fixed managed storage
+
+All managed organizations use the same private B2 bucket. Production uses `talaworks-production`. The group setup has no bucket selection or provider lookup. TalaWorks derives `org-<organization UUID>/<destination UUID>/` from the database. Two groups in one organization have distinct destination folders. The first write creates the visible path in B2.
+
+Install [the central bucket migration](sql/central-managed-bucket.sql) once before the first managed destination. As the database administrator, insert exactly one row into `tw_attachment_http_private.managed_bucket_v1` with `account_id`, `bucket_id` and `bucket_name`. Supply only the provider identifiers. A change to this setting requires an explicit migration to reconcile existing bindings.
+
+For each eligible group, use `tw_attachment_http_private.stage_central_group_v1` with the organization, group and new destination UUIDs, allocated bytes, destination attempt and byte limits, and global attempt and byte limits. It uses the fixed configuration and preserves the existing subscription, quota and service checks. A binding to a different organization or account fails atomically. External storage remains separate.
+
+Use the existing inventory after enrollment to obtain the exact prefix for each transfer key. Keep credentials in the server secret store. The fixed setting does not grant provider access, verify a destination or activate transfers. Leave existing access and privacy protections in place.
+
+The central bucket test uses two synthetic organizations and three groups. It runs without provider access and covers incorrect folder assignments, missing allowances, paused groups and restricted configuration access.
 
 ## What the checks establish
 
