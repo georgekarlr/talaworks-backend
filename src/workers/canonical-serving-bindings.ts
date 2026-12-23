@@ -1,3 +1,4 @@
+import {managedRow} from '../storage/managed-application-key.ts';
 // Server-side configuration only. No request data, filesystem, provider
 // calls, default credentials, or ability to lift the deployment interlock.
 import {buildDestinationManifest,parseScopedByosKeyConfig,destinationFingerprint,type RuntimeDestination} from '../storage/destination-manifest.ts';
@@ -13,10 +14,10 @@ function json(raw:unknown,max:number):unknown{
  if(typeof raw!=='string'||!raw.length||new TextEncoder().encode(raw).byteLength>max)return fail();
  return JSON.parse(raw);
 }
-function stores(raw:unknown,max:number){
+function stores(raw:unknown,max:number,env?:Env){
  const rows=json(raw,max===32?65536:2097152);
  if(!Array.isArray(rows)||rows.length>max)return fail();
- return Object.freeze(rows.map(row=>Object.freeze(parseScopedByosKeyConfig(row))));
+ return Object.freeze(rows.map(row=>Object.freeze(parseScopedByosKeyConfig(env?managedRow(row,env):row))));
 }
 function manifestKey(entries:readonly RuntimeDestination[]){
  return JSON.stringify(entries.map(x=>[x.destinationId,x.mode,x.fingerprint]).sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:0));
@@ -43,7 +44,7 @@ function readSharedStorageBindings(env:Env,scoped=false):ServingBindings{
   review.staffTransfers&&!review.staffPages||review.releasedDownloads!==review.releasedPages||
   review.staffMultipart&&(!review.staffTransfers||!review.multipart))return fail();
  const max=scoped?1024:32;
- const managed=stores(env.TALAWORKS_CANONICAL_MANAGED_DESTINATIONS,max),byos=stores(env.TALAWORKS_CANONICAL_BYOS_DESTINATIONS,max);
+ const managed=stores(env.TALAWORKS_CANONICAL_MANAGED_DESTINATIONS,max,scoped?env:undefined),byos=stores(env.TALAWORKS_CANONICAL_BYOS_DESTINATIONS,max);
  const actual=scoped?[...managed.map(x=>({destinationId:x.destinationId,mode:'talaworks_managed' as const,fingerprint:destinationFingerprint('talaworks_managed',x)})),...byos.map(x=>({destinationId:x.destinationId,mode:'byos' as const,fingerprint:destinationFingerprint('byos',x)}))]:buildDestinationManifest(managed,byos);
  if(actual.length<1||actual.length>max||new Set(actual.map(x=>x.destinationId)).size!==actual.length)return fail();
  const pinned=json(env.TALAWORKS_CANONICAL_DESTINATION_MANIFEST,scoped?262144:16384);

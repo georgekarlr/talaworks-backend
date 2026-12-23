@@ -1,3 +1,4 @@
+import {managedKeyStatus} from '../../src/workers/managed-key-status.ts';
 import {normalizeIdentityPost} from '../../src/workers/json-request.ts';
 
 // No privileged database key. Postgres resolves and authorizes the session on every request.
@@ -31,11 +32,12 @@ export function subscriptionHandler(original,http=fetch){
    const normalized=await normalizeIdentityPost(request);
    if('status' in normalized)return error(normalized.status,normalized.code);
    const input=await normalized.request.json().catch(()=>null);
-   if(!['access','list','activate','configure'].includes(input?.action))return error(400,'INVALID_REQUEST');
+   const checkKey=input?.action==='storageAccess'&&Object.keys(input).length===1;
+   if(!checkKey&&!['access','list','activate','configure'].includes(input?.action))return error(400,'INVALID_REQUEST');
    const r=await http(env.SUPABASE_URL+'/rest/v1/rpc/tw_c2_subscription_admin',{
     method:'POST',redirect:'manual',cache:'no-store',signal:AbortSignal.timeout(10000),
     headers:{authorization:bearer,apikey:env.SUPABASE_PUBLISHABLE_KEY,'content-type':'application/json'},
-    body:JSON.stringify({p_input:input})
+    body:JSON.stringify({p_input:checkKey?{action:'access'}:input})
    });
    // Match the pinned Worker transport. Never follow a redirect with credentials.
    if(r.status>=300&&r.status<400){
@@ -52,6 +54,10 @@ export function subscriptionHandler(original,http=fetch){
    }
    const result=await r.json();
    if(!result||typeof result!=='object'||Array.isArray(result))return unavailable();
+   if(checkKey){
+    if(result.superadmin!==true)return error(403,'ACCESS_DENIED');
+    return Response.json(await managedKeyStatus(env,http),{headers});
+   }
    return Response.json(result,{headers});
   }catch{return unavailable();}
  };

@@ -1,9 +1,10 @@
+import {validCapabilities} from './managed-application-key.ts';
 import {createHash} from 'node:crypto';
 import {MAX_STAGED_BYTES,type StagedReservation} from './staged-object-verifier.ts';
 import {isAttachmentMime} from './attachment-formats.ts';
 import {StorageUnavailable,type ObjectGeneration,type PrivateObjectStore} from './private-object-store.ts';
 import type {VerifiedRemovalStore,CleanupTarget} from './attachment-cleanup.ts';
-export type B2Config={destinationId:string;bucketId:string;keyId:string;applicationKey:string;prefix:string;expectedAccountId?:string};
+export type B2Config={destinationId:string;bucketId:string;keyId:string;applicationKey:string;prefix:string;expectedAccountId?:string;managedTransfer?:boolean};
 type Fetch=typeof fetch;
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const opaque=/^[A-Za-z0-9._-]{1,512}$/;
@@ -41,6 +42,10 @@ type AccessRole='inventory'|'transfer'|'multipart-transfer'|'inspection'|'cleanu
 function createScopedB2Access(config:B2Config,http:Fetch,role:AccessRole){
  const {destinationId,bucketId,keyId,applicationKey,prefix,expectedAccountId}=config;
  const required=role==='inventory'?['listFiles','listBuckets']:role==='inspection'?['readFiles','listFiles','listBuckets']:role==='multipart-cleanup'?['listFiles','deleteFiles','listBuckets','writeFiles']:role==='cleanup'?['listFiles','deleteFiles','listBuckets']:['readFiles','writeFiles','listBuckets',...(role==='multipart-transfer'?['listFiles']:[])];
+ // Only the managed transfer path can use a bucket-scoped standard key.
+ // Allowed calls still come from the transfer transport, never the provider permission list.
+ const managed=config.managedTransfer===true&&!!expectedAccountId&&(role==='transfer'||role==='multipart-transfer')&&
+  /^org-[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\/$/.test(prefix);
  const permitted=[...required,'listAllBucketNames',...(role==='transfer'?['listFiles']:[])];
  if((expectedAccountId!==undefined&&!opaque.test(expectedAccountId))||!uuid.test(destinationId)||!opaque.test(bucketId)||!opaque.test(keyId)||!token(applicationKey)||!/^[a-z0-9-]{1,40}\/$/.test(prefix))fail();
  const objectName=(id:string)=>{if(!uuid.test(id))return fail();return prefix+destinationId+'/'+id;};
@@ -56,12 +61,14 @@ function createScopedB2Access(config:B2Config,http:Fetch,role:AccessRole){
   const data=await boundedJson(await request('https://api.backblazeb2.com/b2api/v4/b2_authorize_account',{headers:{Authorization:'Basic '+Buffer.from(keyId+':'+applicationKey).toString('base64')}},signal));
   const a=data?.apiInfo?.storageApi,allowed=a?.allowed;
   if(!token(data?.authorizationToken)||!opaqueString(data?.accountId)||(expectedAccountId!==undefined&&data.accountId!==expectedAccountId)||!Array.isArray(allowed?.buckets)||allowed.buckets.length!==1||allowed.buckets[0]?.id!==bucketId||
-   allowed.namePrefix!==prefix+destinationId+'/'||!Array.isArray(allowed.capabilities)||
-   !required.every(x=>allowed.capabilities.includes(x))||allowed.capabilities.some((x:unknown)=>typeof x!=='string'||!permitted.includes(x))||new Set(allowed.capabilities).size!==allowed.capabilities.length)return fail();
+   (allowed.namePrefix!==prefix+destinationId+'/'&&!(managed&&allowed.namePrefix===null))||
+   !validCapabilities(allowed.capabilities)||
+   !required.every(x=>allowed.capabilities.includes(x))||(!managed&&allowed.capabilities.some((x:string)=>!permitted.includes(x))))return fail();
   const api=origin(a.apiUrl,'api'),download=origin(a.downloadUrl,'download'),auth=data.authorizationToken;
   // Read actual bucket privacy, do not infer it from app-key scope.
   const buckets=await boundedJson(await request(api+'/b2api/v4/b2_list_buckets',{method:'POST',headers:{Authorization:auth,'Content-Type':'application/json'},body:JSON.stringify({accountId:data.accountId,bucketId})},signal));
-  if(!Array.isArray(buckets?.buckets)||buckets.buckets.length!==1||buckets.buckets[0]?.bucketId!==bucketId||buckets.buckets[0]?.bucketType!=='allPrivate')return fail();
+  if(!Array.isArray(buckets?.buckets)||buckets.buckets.length!==1||buckets.buckets[0]?.bucketId!==bucketId||buckets.buckets[0]?.bucketType!=='allPrivate'||
+   (managed&&allowed.namePrefix===null&&(buckets.buckets[0].bucketName!=='talaworks-production'||buckets.buckets[0].accountId!==expectedAccountId)))return fail();
   return {api,download,auth,accountId:data.accountId as string};
  }
  return {destinationId,bucketId,objectName,request,authorize};

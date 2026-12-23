@@ -1,17 +1,16 @@
 // Server-side provisioning precondition, not a provider usage meter or
 // a browser endpoint. Do not run against an existing destination.
 import {createB2Access,boundedJson} from './b2-private-store.ts';
-import {parseScopedByosKeyConfig,byosTransferAdapterConfig,destinationFingerprint,type DestinationMode,type RuntimeDestination} from './destination-manifest.ts';
+import {parseScopedByosKeyConfig,managedTransferConfig,byosTransferAdapterConfig,destinationFingerprint,type DestinationMode,type RuntimeDestination} from './destination-manifest.ts';
 const fail=():never=>{throw Error('NEW_STORAGE_DESTINATION_NOT_READY');};
 export async function prepareNewStorageDestination(mode:DestinationMode,raw:unknown,expected:RuntimeDestination,signal:AbortSignal,http:typeof fetch){
  if(!['talaworks_managed','byos'].includes(mode)||!expected||signal.aborted||typeof http!=='function')return fail();
  const config=Object.freeze(parseScopedByosKeyConfig(raw));
  const fingerprint=destinationFingerprint(mode,config);
  if(expected.destinationId!==config.destinationId||expected.mode!==mode||expected.fingerprint!==fingerprint)return fail();
- // Require listFiles, readFiles, writeFiles, listBuckets and no delete/admin
- // permissions. Existing access adapter checks exact account, private bucket
- // and per-destination prefix. Never print raw credentials or provider rows.
- const access=createB2Access(byosTransferAdapterConfig(config),http,false,true);
+ // Check the managed folder with a fixed read-only sequence. Extra capabilities
+ // cannot select provider operations. External storage keeps its strict key policy.
+ const access=createB2Access(mode==='talaworks_managed'?managedTransferConfig(config):byosTransferAdapterConfig(config),http,false,true);
  try{
   const a=await access.authorize(signal),prefix=config.prefix+config.destinationId+'/';
   async function list(method:'b2_list_file_versions'|'b2_list_unfinished_large_files',body:Record<string,unknown>){

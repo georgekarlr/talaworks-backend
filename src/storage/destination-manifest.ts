@@ -27,6 +27,10 @@ export function byosTransferAdapterConfig(c:ByosTransferConfig):B2Config{
  return {destinationId:c.destinationId,bucketId:c.bucketId,prefix:c.prefix,keyId:c.keyId,applicationKey:c.applicationKey,expectedAccountId:c.accountId};
 }
 
+export function managedTransferConfig(c:ByosTransferConfig):B2Config{
+ return {...byosTransferAdapterConfig(c),managedTransfer:true};
+}
+
 // Role-specific catalogs are injected by distinct worker secret sources.
 // Role labels are configuration guards, not a substitute for verifying
 // the provider's actual key capabilities during account authorization.

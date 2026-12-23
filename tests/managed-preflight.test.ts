@@ -77,8 +77,13 @@ test('stale or unrelated scopes never reach the provider',async()=>{
   assert.deepEqual(f.calls,[]);
  }
 });
-test('public, overprivileged, nonempty or inconclusive destinations never reach recording',async()=>{
- for(const mode of ['wrong-prefix','excess','public','existing','more','unfinished','partial','aborted']){
+test('extra capabilities do not change the fixed managed check',async()=>{
+ const f=fixture('excess');
+ await f.run();
+ assert.deepEqual(f.calls,['b2_authorize_account','b2_list_buckets','b2_list_file_versions','b2_list_unfinished_large_files']);
+});
+test('public, nonempty or inconclusive destinations never reach recording',async()=>{
+ for(const mode of ['wrong-prefix','public','existing','more','unfinished','partial','aborted']){
   const f=fixture(mode);
   await assert.rejects(f.run(),denied);
   assert.deepEqual(f.dbCalls,[false]);

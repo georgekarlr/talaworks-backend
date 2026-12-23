@@ -5,7 +5,7 @@
 import {createHmac,createHash,randomUUID} from 'node:crypto';
 import {createB2PrivateStore} from './b2-private-store.ts';
 import {createB2MultipartStore,type MultipartTarget} from './b2-multipart-store.ts';
-import {parseScopedByosKeyConfig,destinationFingerprint,byosTransferAdapterConfig,type ByosTransferConfig,type DestinationMode} from './destination-manifest.ts';
+import {parseScopedByosKeyConfig,destinationFingerprint,managedTransferConfig,byosTransferAdapterConfig,type ByosTransferConfig,type DestinationMode} from './destination-manifest.ts';
 import {parsePartIntent,planMultipart,type PartIntent} from './multipart-contract.ts';
 import {isAttachmentMime} from './attachment-formats.ts';
 import {MAX_STAGED_BYTES,verifyStagedObject} from './staged-object-verifier.ts';
@@ -67,7 +67,7 @@ export function createCanonicalProviderAttempt(input:Input){
  typeof port?.spend!=='function'||typeof port.observe!=='function'||typeof port.unknown!=='function')return fail();
  const key=new Uint8Array(input.intentKey),clock=input.clock??Date.now,http=input.http;
  const spend=port.spend.bind(port),observe=port.observe.bind(port),unknown=port.unknown.bind(port);
- const cfg=byosTransferAdapterConfig(d),name=d.prefix+d.destinationId+'/'+c.objectId;
+ const cfg=scope.mode==='talaworks_managed'?managedTransferConfig(d):byosTransferAdapterConfig(d),name=d.prefix+d.destinationId+'/'+c.objectId;
  const mac=(value:unknown)=>createHmac('sha256',key).update(JSON.stringify(value)).digest('hex');
  const scopeDigest=mac(['tw-canonical-attempt-scope-v2',scope.actor.principalId,scope.actor.sessionId,scope.submissionId,scope.draftId,
   scope.caseRevision,scope.slotId,c.reservationId,c.attemptId,c.objectId,c.destinationId,scope.mode,scope.fingerprint,c.draftRevision,

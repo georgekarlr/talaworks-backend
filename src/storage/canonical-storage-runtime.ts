@@ -1,6 +1,6 @@
 // Canonical v2 serving candidate. No SQL pool or filesystem
 // configuration; no cleanup credential or client may enter this factory.
-import {buildDestinationManifest,parseScopedByosKeyConfig,byosTransferAdapterConfig,type ByosTransferConfig} from './destination-manifest.ts';
+import {buildDestinationManifest,parseScopedByosKeyConfig,managedTransferConfig,byosTransferAdapterConfig,type ByosTransferConfig} from './destination-manifest.ts';
 import {createHostedMachineTokenProvider, type HostedMachineConfig} from './hosted-machine-token-provider.ts';
 import {createAttachmentMachineClient} from './attachment-http-identity.ts';
 import {createCanonicalMachineRpc} from './canonical-machine-rpc.ts';
@@ -77,7 +77,7 @@ function createCanonicalStorageRuntimeWithPorts(config:SharedRuntimeConfig,makeP
  if(!Array.isArray(config.managed??[])||!Array.isArray(config.byos??[])||(config.managed?.length??0)+(config.byos?.length??0)>32)return fail();
  const managed=(config.managed??[]).map(parseScopedByosKeyConfig),byos=(config.byos??[]).map(parseScopedByosKeyConfig);
  const manifest=Object.freeze(buildDestinationManifest(managed,byos).map(b=>Object.freeze(b)));
- const configs=[...managed,...byos].map(byosTransferAdapterConfig);
+ const configs=[...managed.map(managedTransferConfig),...byos.map(byosTransferAdapterConfig)];
  // Read-side provider transport has no mutation or upload-URL path.
  const readHttp:typeof fetch=async(input,init)=>{
   if(typeof input!=='string'||init?.redirect!=='manual'||init.cache!=='no-store'||init.signal?.aborted)return fail();
