@@ -1,3 +1,4 @@
+import {nativeSession} from './fixtures/native-session.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
@@ -22,7 +23,7 @@ const attachment:AttachmentService={async reserve(){throw Error('unexpected rese
 const auth:typeof fetch=async(input)=>{
  const path=new URL(String(input)).pathname;
  if(path==='/auth/v1/user')return Response.json({id:principal,email:'fixture@example.invalid',email_confirmed_at:'2026-01-01'});
- if(path==='/rest/v1/rpc/tw_c2_session')return Response.json({principal:{principalId:principal},session:{principalId:principal,sessionId:actorSession,authMethod:'native_tala'},identities:[{principalId:principal}]});
+ if(path==='/rest/v1/rpc/tw_c2_session')return Response.json(nativeSession(principal,actorSession));
  throw Error('unexpected auth call');
 };
 function fixture(mode:DestinationMode,loseCommit=false){
@@ -86,7 +87,7 @@ function fixture(mode:DestinationMode,loseCommit=false){
  const file=(action:'start'|'upload')=>({accountId:selected.accountId,bucketId:selected.bucketId,fileName:name,fileId:providerId,action,contentType:'application/octet-stream',contentLength:action==='start'?0:g.bytes,contentSha1:'none',fileInfo:{tw_session_id:sessionId,tw_sha256:sha256}});
  let current=selected;
  const provider:typeof fetch=async(input,init)=>{
-  assert.equal(openTx,0,'provider operation must be outside SQL transaction');assert.equal(init?.redirect,'error');assert.equal(init?.cache,'no-store');
+  assert.equal(openTx,0,'provider operation must be outside SQL transaction');assert.equal(init?.redirect,'manual');assert.equal(init?.cache,'no-store');
   const u=new URL(String(input)),method=u.pathname.split('/')[3],headers=new Headers(init?.headers);
   if(method==='b2_authorize_account'){
    current=[managed,byos].find(c=>headers.get('Authorization')==='Basic '+Buffer.from(c.keyId+':'+c.applicationKey).toString('base64'))!;

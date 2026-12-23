@@ -1,3 +1,4 @@
+import {nativeSession} from './fixtures/native-session.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {once} from 'node:events';
@@ -20,7 +21,7 @@ function fixture(){
   assert.equal(new Headers(init?.headers).get('authorization'),'Bearer '+token);
   calls.push(u.pathname);
   if(u.pathname==='/auth/v1/user')return Response.json({id:principal,email:'test@example.invalid',email_confirmed_at:'2026-01-01'});
-  if(u.pathname==='/rest/v1/rpc/tw_c2_session')return Response.json({principal:{principalId:principal},session:{principalId:principal,sessionId:session,authMethod:'native_tala'},identities:[{principalId:principal}]});
+  if(u.pathname==='/rest/v1/rpc/tw_c2_session')return Response.json(nativeSession(principal,session));
   throw Error('Unexpected fixture call');
  };
  const full:AttachmentService={...service,async outputManagement(verify,id,command){assert.deepEqual(await verify(),{principalId:principal,sessionId:session});assert.equal(id,submission);calls.push('management');return {submissionId:id,command:command??null};},async outputList(verify,id){assert.deepEqual(await verify(),{principalId:principal,sessionId:session});calls.push('list');return {submissionId:id,items:[]};},async outputDownload(verify,id,a,res){assert.deepEqual(await verify(),{principalId:principal,sessionId:session});assert.equal(id,submission);assert.equal(a,attachment);calls.push('download');res.writeHead(200,{'content-type':'application/octet-stream','content-disposition':'attachment','cache-control':'private, no-store'});res.end('fixture');}};

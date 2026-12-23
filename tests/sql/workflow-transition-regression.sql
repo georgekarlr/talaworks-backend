@@ -136,7 +136,7 @@ begin
  if tw_identity.workflow_transition(org,g,journey,visit,second_instance,group_route,vr,sr,group_key,true,'custom','Continue in the assessment group.') is distinct from p then raise exception 'Transfer replay changed';end if;
  select id into strict dest_visit from tw_identity.workflow_visits where application_id=journey and group_id=other and state='active' and visit_number=2;
  if exists(select 1 from tw_identity.workflow_chat_entries where visit_id=dest_visit and outcome_directions is not null) then raise exception 'Source directions copied into destination';end if;
- select id into strict dest_instance from tw_identity.workflow_step_instances where visit_id=dest_visit and step_id=target_step;
+ select id into strict dest_instance from tw_identity.workflow_step_instances dest where dest.visit_id=dest_visit and dest.step_id=target_step;
  select id into strict dest_unit from tw_identity.workflow_submission_units where visit_id=dest_visit and step_instance_id=dest_instance and kind='primary';
  begin perform tw_identity.workflow_unit_detail(org,other,journey,dest_visit,dest_instance,dest_unit,'staff');raise exception 'Source staff saw destination';exception when insufficient_privilege then null;end;
  perform set_config('request.jwt.claims',jsonb_build_object('sub',applicant,'session_id','10000000-0000-4000-8000-000000000002')::text,true);

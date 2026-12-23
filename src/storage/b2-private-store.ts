@@ -37,16 +37,20 @@ export async function boundedJson(r:Response){
  }finally{await reader.cancel().catch(()=>{});reader.releaseLock();}
 }
 // Internal server-only access shared by the multipart candidate; never pass to a browser.
-type AccessRole='transfer'|'multipart-transfer'|'inspection'|'cleanup'|'multipart-cleanup';
+type AccessRole='inventory'|'transfer'|'multipart-transfer'|'inspection'|'cleanup'|'multipart-cleanup';
 function createScopedB2Access(config:B2Config,http:Fetch,role:AccessRole){
  const {destinationId,bucketId,keyId,applicationKey,prefix,expectedAccountId}=config;
- const required=role==='inspection'?['readFiles','listFiles','listBuckets']:role==='multipart-cleanup'?['listFiles','deleteFiles','listBuckets','writeFiles']:role==='cleanup'?['listFiles','deleteFiles','listBuckets']:['readFiles','writeFiles','listBuckets',...(role==='multipart-transfer'?['listFiles']:[])];
+ const required=role==='inventory'?['listFiles','listBuckets']:role==='inspection'?['readFiles','listFiles','listBuckets']:role==='multipart-cleanup'?['listFiles','deleteFiles','listBuckets','writeFiles']:role==='cleanup'?['listFiles','deleteFiles','listBuckets']:['readFiles','writeFiles','listBuckets',...(role==='multipart-transfer'?['listFiles']:[])];
  const permitted=[...required,'listAllBucketNames',...(role==='transfer'?['listFiles']:[])];
  if((expectedAccountId!==undefined&&!opaque.test(expectedAccountId))||!uuid.test(destinationId)||!opaque.test(bucketId)||!opaque.test(keyId)||!token(applicationKey)||!/^[a-z0-9-]{1,40}\/$/.test(prefix))fail();
  const objectName=(id:string)=>{if(!uuid.test(id))return fail();return prefix+destinationId+'/'+id;};
  async function request(url:string,init:RequestInit,signal:AbortSignal){
   if(signal.aborted)return fail();
-  return http(url,{...init,redirect:'error',cache:'no-store',signal:AbortSignal.any([signal,AbortSignal.timeout(15000)])});
+  // workerd's reviewed compatibility date supports manual redirects. Reject
+  // every redirect response before parsing or using any provider credentials.
+  const response=await http(url,{...init,redirect:'manual',cache:'no-store',signal:AbortSignal.any([signal,AbortSignal.timeout(15000)])});
+  if(response.status>=300&&response.status<400){await response.body?.cancel().catch(()=>{});return fail();}
+  return response;
  }
  async function authorize(signal:AbortSignal){
   const data=await boundedJson(await request('https://api.backblazeb2.com/b2api/v4/b2_authorize_account',{headers:{Authorization:'Basic '+Buffer.from(keyId+':'+applicationKey).toString('base64')}},signal));
@@ -63,8 +67,9 @@ function createScopedB2Access(config:B2Config,http:Fetch,role:AccessRole){
  return {destinationId,bucketId,objectName,request,authorize};
 }
 // Existing callers retain their exact capability inventory.
-export function createB2Access(config:B2Config,http:Fetch,cleanup:boolean,requireList=false,multipartCleanup=false){
- if(multipartCleanup&&!cleanup)return fail();
+export function createB2Access(config:B2Config,http:Fetch,cleanup:boolean,requireList=false,multipartCleanup=false,inspection=false){
+ if(multipartCleanup&&!cleanup||inspection&&(cleanup||requireList||multipartCleanup))return fail();
+ if(inspection)return createScopedB2Access(config,http,'inventory');
  return createScopedB2Access(config,http,multipartCleanup?'multipart-cleanup':cleanup?'cleanup':requireList?'multipart-transfer':'transfer');
 }
 // Strict inspection credentials: no writeFiles, deleteFiles, key management,

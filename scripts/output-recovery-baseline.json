@@ -1,0 +1,54 @@
+{
+  "locks": {
+    "gate_shape": true,
+    "lock_targets": true,
+    "queued_locks": 0,
+    "workflow_drift": [],
+    "conflicting_locks": 0
+  },
+  "format": 1,
+  "policy": {
+    "open_gates": [
+      "attachment_planning_enabled",
+      "enabled",
+      "processing_enabled"
+    ],
+    "prior_install": false,
+    "roles_present": true,
+    "function_drift": [],
+    "gate_inventory": true,
+    "managed_guards": true,
+    "meter_inventory": true,
+    "recovery_history": false,
+    "restricted_owner": true,
+    "unfinished_removal": false,
+    "constraints_present": true,
+    "inspection_key_present": false,
+    "populated_review_required": false
+  },
+  "catalog": {
+    "latest": "20261220153903",
+    "tables": 58,
+    "filtered": false,
+    "migrations": 98,
+    "without_rls": 0,
+    "catalog_digest": "06ecb63d0efbea9031c5fa34c37b10558ff580272b6b24f6aa5417181a44e90f",
+    "server_version": 170012,
+    "migration_digest": "3dcf804c3a50f298b9216dd29aee949d"
+  },
+  "accounts": {
+    "routines": 41,
+    "signature": "87b5f47bcce1c0edce95ba332de78f0f"
+  },
+  "installation": {
+    "settled": true,
+    "routines": 8,
+    "meter_digest": "9c7d7923890fec17368e6793a5f3b25e",
+    "history_tables": 0,
+    "observed_state": "original",
+    "private_history": true,
+    "private_routines": true,
+    "definition_digest": "a1fe76aef0b343e339c8ca0001c9cf65",
+    "original_switches": true
+  }
+}

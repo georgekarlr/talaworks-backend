@@ -1,5 +1,5 @@
 import {ApiError} from './gateway.ts';
-import {attachmentPageRequest,type AttachmentPageRequest} from './attachment-page.ts';
+import {pageCountsFitSlot,attachmentPageRequest,type AttachmentPageRequest} from './attachment-page.ts';
 import {attachmentPlanInput} from './attachment-plan.ts';
 import {parseOutputCommand,type OutputCommand} from '../storage/output-management-repository.ts';
 import {isAttachmentMime} from '../storage/attachment-formats.ts';
@@ -62,7 +62,7 @@ export function staffPageProjection(raw:unknown,r:StaffPageRequest){
   last=x.reservationId;
   const c=pageCounts.get(x.slotId)??{active:0,committed:0};c.active++;if(x.status==='committed')c.committed++;pageCounts.set(x.slotId,c);
  }
- for(const [slot,c] of pageCounts){const full=counts.get(slot)!;if(c.active>full.active||c.committed>full.committed)return fail();}
+ for(const [slot,c] of pageCounts){const full=counts.get(slot)!;if(!pageCountsFitSlot(c,full))return fail();}
  if(p.nextCursor!==null&&(p.items.length!==r.limit||p.nextCursor!==last))return fail();
  return p;
 }

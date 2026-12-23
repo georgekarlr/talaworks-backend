@@ -8,7 +8,7 @@ const read=(path:string)=>JSON.stringify(path.endsWith('transfer')?[{...config,d
 function fixture(cleanup:boolean,fault?:string){
  const calls:string[]=[];
  const http:typeof fetch=async(input,init)=>{
-  const u=new URL(String(input)),method=u.pathname.split('/')[3];calls.push(method);assert.equal(init?.redirect,'error');assert.equal(init?.cache,'no-store');
+  const u=new URL(String(input)),method=u.pathname.split('/')[3];calls.push(method);assert.equal(init?.redirect,'manual');assert.equal(init?.cache,'no-store');
   const caps=cleanup?['listFiles','deleteFiles','listBuckets','writeFiles']:['readFiles','writeFiles','listBuckets','listFiles'];
   if(method==='b2_authorize_account'){
    assert.equal(new Headers(init?.headers).get('authorization'),'Basic '+Buffer.from(config.keyId+':'+config.applicationKey).toString('base64'));

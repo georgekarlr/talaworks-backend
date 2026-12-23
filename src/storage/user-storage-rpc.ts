@@ -4,6 +4,7 @@ import {createUserStorageProofSigner,type UserStorageOperation} from './user-sto
 import {USER_STORAGE_OPERATION_CONTRACT as CONTRACT} from './user-storage-operation-contract.ts';
 import {CANONICAL_TRANSFER_RPC_NAMES,type CanonicalTransferRpc} from './canonical-transfer-rpc-contract.ts';
 import {storageJsonRequest} from './storage-json-response.ts';
+import type {createAttachmentMachineClient} from './attachment-http-identity.ts';
 import type {VerifiedActor} from './transfer-repository.ts';
 const fail=():never=>{throw Error('USER_STORAGE_RPC_UNAVAILABLE');};
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -15,12 +16,7 @@ export function userStorageRpcAllowed(name:string,readOnly=false){
 export type UserStorageRequestConfig=Readonly<{
  url:string;publishableKey:string;authorization:string;actor:VerifiedActor;proofKey:Uint8Array;signal:AbortSignal;
 }>;
-// Structural port keeps user transport independent of legacy machine client.
-type OperationPort=(op:string,args:Record<string,unknown>)=>Promise<unknown>;
-export type CanonicalDomainClient=Readonly<{
- transfer:OperationPort;outputTransfer:OperationPort;lifecycle:OperationPort;
- staffOutput:OperationPort;releasedOutput:OperationPort;
-}>;
+export type CanonicalDomainClient=Pick<ReturnType<typeof createAttachmentMachineClient>,'transfer'|'outputTransfer'|'lifecycle'|'staffOutput'|'releasedOutput'>;
 export type CanonicalStoragePorts=Readonly<{client:CanonicalDomainClient;rpc:CanonicalTransferRpc}>;
 export type StorageScopePayload=Readonly<{
  p_kind:'submission'|'applicant_group'|'staff_group';

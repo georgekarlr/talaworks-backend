@@ -27,7 +27,7 @@ function fixture(mode:DestinationMode,fault?:'binding'|'account'|'public'|'lost-
   if(sql==='ROLLBACK')pending=undefined;
   return {rows:[]};},release(){}};}};
  const http:typeof fetch=async(input,init)=>{
-  const method=new URL(String(input)).pathname.split('/')[3];calls.push(method);assert.equal(init?.redirect,'error');
+  const method=new URL(String(input)).pathname.split('/')[3];calls.push(method);assert.equal(init?.redirect,'manual');
   if(method==='b2_authorize_account')return Response.json({accountId:fault==='account'?'foreign':config.accountId,authorizationToken:'fixture-token',apiInfo:{storageApi:{apiUrl:'https://api001.backblazeb2.com',downloadUrl:'https://f001.backblazeb2.com',allowed:{buckets:[{id:config.bucketId}],namePrefix:config.prefix+config.destinationId+'/',capabilities:['listFiles','deleteFiles','listBuckets','writeFiles']}}}});
   const body=JSON.parse(String(init?.body));
   if(method==='b2_list_buckets'){assert.equal(body.bucketId,config.bucketId);return Response.json({buckets:[{bucketId:config.bucketId,bucketType:fault==='public'?'allPublic':'allPrivate'}]});}

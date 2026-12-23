@@ -1,0 +1,29 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {generateKeyPairSync} from 'node:crypto';
+import {prepareWriterCompletionTrust,type WriterCompletionCollectorKey,type WriterCompletionTrust} from '../src/storage/workflow-writer-completion-trust.ts';
+import {reviewWriterCollectorTransition} from '../src/storage/workflow-writer-completion-trust-transition.ts';
+import type {WriterInventoryScope} from '../src/storage/workflow-writer-drain-inventory.ts';
+const id=(n:number)=>'12345678-1234-4234-8234-'+String(n).padStart(12,'0');
+const hash=(n:number)=>n.toString(16).padStart(64,'0');
+const scope:WriterInventoryScope={jobId:id(1),attemptId:id(2),organizationId:id(3),reservationId:id(4),objectId:id(5),destinationId:id(6),bindingMode:'talaworks_managed',bindingFingerprint:hash(1),transferKind:'single',lastOperationId:id(7),lastIntentDigest:hash(7)};
+const then=1_800_000_000_000,now=then+10000;
+const denied=/WORKFLOW_WRITER_(TRUST_HISTORY|COMPLETION)_UNVERIFIED/;
+function key(n:number,notBefore=then-10000):WriterCompletionCollectorKey{
+ return {collectorId:id(n),publicKeyDer:generateKeyPairSync('ed25519').publicKey.export({type:'spki',format:'der'}),notBefore,notAfter:now+60000,state:'active'};
+}
+function registry(keys:readonly WriterCompletionCollectorKey[],revision=1):WriterCompletionTrust{
+ return {requiredRevision:revision,registry:{revision,organizationId:scope.organizationId,destinationId:scope.destinationId,bindingMode:scope.bindingMode,bindingFingerprint:scope.bindingFingerprint,keys}};
+}
+function checkpoint(t:WriterCompletionTrust,acceptedAt=then){const p=prepareWriterCompletionTrust(t,scope,acceptedAt);return {revision:p.revision,digest:p.digest,acceptedAt};}
+function fixture(){const a=key(20),b=key(21,then),old=registry([a]),cp=checkpoint(old);return {a,b,old,cp,review:(next:WriterCompletionTrust)=>reviewWriterCollectorTransition(scope,old,next,cp,now)};}
+test('canonical snapshot digest ignores key order but binds revision, key state and scope',()=>{const a=key(20),b=key(21),t=registry([a,b]),p=prepareWriterCompletionTrust(t,scope,now);assert.equal(p.digest,prepareWriterCompletionTrust(registry([b,a]),scope,now).digest);for(const v of [registry([a,b],2),registry([{...a,state:'revoked'},b])])assert.notEqual(prepareWriterCompletionTrust(v,scope,now).digest,p.digest);assert.ok(Object.isFrozen(p.snapshot)&&Object.isFrozen(p.snapshot.keys)&&Object.isFrozen(p.snapshot.keys[0]));});
+test('exact same-revision reread is idempotent and retains checkpoint time',()=>{const f=fixture(),r=f.review(f.old);assert.equal(r.change,'unchanged');assert.deepEqual(r.proposedCheckpoint,f.cp);assert.equal(r.physicalDrain,'unverified');});
+test('same-revision replacement, rollback and skipped revisions reject',()=>{const f=fixture();for(const t of [registry([f.a,f.b]),registry([f.a],3),registry([f.a],0)])assert.throws(()=>f.review(t),denied);const prior=registry([f.a],2);assert.throws(()=>reviewWriterCollectorTransition(scope,prior,registry([f.a]),checkpoint(prior),now),denied);});
+test('rotation retires original key without dropping it and adds a distinct key',()=>{const f=fixture(),next=registry([{...f.a,state:'retired',notAfter:now},f.b],2),r=f.review(next);assert.equal(r.change,'next-revision');assert.deepEqual(r.proposedCheckpoint,checkpoint(next,now));assert.equal(r.externalWriters,'unverified');});
+test('history cannot be removed, relabeled or replaced with another key',()=>{const f=fixture();for(const keys of [[f.b],[{...f.a,collectorId:id(99)},f.b],[{...f.a,publicKeyDer:f.b.publicKeyDer}],[f.a,{...f.a,collectorId:id(99)}]])assert.throws(()=>f.review(registry(keys,2)),denied);});
+test('retired and revoked keys remain terminal across revisions',()=>{const f=fixture();for(const state of ['retired','revoked'] as const){const original={...f.a,state,notAfter:then},prior=registry([original]),cp=checkpoint(prior);assert.throws(()=>reviewWriterCollectorTransition(scope,prior,registry([{...original,state:'active'}],2),cp,now),denied);if(state==='revoked')assert.throws(()=>reviewWriterCollectorTransition(scope,prior,registry([{...original,state:'retired'}],2),cp,now),denied);else assert.equal(reviewWriterCollectorTransition(scope,prior,registry([{...original,state:'revoked'}],2),cp,now).change,'next-revision');}});
+test('active key can revoke without changing historical validity; expiry cannot extend',()=>{const f=fixture();assert.equal(f.review(registry([{...f.a,state:'revoked'}],2)).change,'next-revision');for(const patch of [{notBefore:f.a.notBefore-1},{notAfter:f.a.notAfter+1},{notAfter:now},{state:'retired' as const,notAfter:then-1}])assert.throws(()=>f.review(registry([{...f.a,...patch}],2)),denied);});
+test('new keys must not backdate prior checkpoint or enter as expired or nonactive',()=>{const f=fixture();for(const b of [{...f.b,notBefore:then-1},{...f.b,notAfter:now},{...f.b,state:'revoked' as const},{...f.b,state:'retired' as const,notAfter:now}])assert.throws(()=>f.review(registry([f.a,b],2)),denied);});
+test('checkpoint digest, revision, time and scope must match independent history',()=>{const f=fixture(),next=registry([f.a,f.b],2);for(const patch of [{digest:hash(99)},{revision:2},{acceptedAt:now+1},{acceptedAt:0},{extra:true}])assert.throws(()=>reviewWriterCollectorTransition(scope,f.old,next,{...f.cp,...patch},now),denied);assert.throws(()=>reviewWriterCollectorTransition(scope,f.old,next,f.cp,then),denied);assert.throws(()=>reviewWriterCollectorTransition(scope,f.old,{...next,registry:{...next.registry,destinationId:id(99)}},f.cp,now),denied);});
+test('bounded retained history cannot silently evict a key to make room',()=>{const keys=Array.from({length:16},(_,i)=>key(100+i)),prior=registry(keys),cp=checkpoint(prior),fresh=key(200,then);for(const next of [registry([...keys,fresh],2),registry([...keys.slice(1),fresh],2)])assert.throws(()=>reviewWriterCollectorTransition(scope,prior,next,cp,now),denied);});

@@ -5,7 +5,7 @@ import {readFileSync} from 'node:fs';
 import {WORKFLOW_SIGNED_FIELDS} from '../src/storage/workflow-attachment-signed-contract.ts';
 import {workflowRecoveryRoute} from '../src/workers/workflow-recovery-route.ts';
 import {describeWorkflowCandidate,WORKFLOW_CANDIDATE_CAPABILITIES} from '../src/workers/workflow-candidate-inventory.ts';
-const finalSql=readFileSync(new URL('../docs/sql/hosted-d3-workflow-conversation-assignment-serving-candidate.sql',import.meta.url),'utf8');
+const finalSql=readFileSync(new URL('../docs/sql/hosted-d3-workflow-recovery-assigned-inspection-candidate.sql',import.meta.url),'utf8');
 test('final SQL signer allowlist, payload cases and dispatch cases match the TypeScript inventory',()=>{
  const signed=Object.keys(WORKFLOW_SIGNED_FIELDS).sort();
  const allow=finalSql.match(/p_expected_operation=ANY\(ARRAY\[([^\]]+)\]\)/)?.[1];

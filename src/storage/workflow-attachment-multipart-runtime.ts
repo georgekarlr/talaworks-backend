@@ -42,7 +42,7 @@ export function createWorkflowMultipartRuntime(config:Config){
  const mac=(data:unknown)=>createHmac('sha256',key).update(JSON.stringify(data)).digest('hex');
  async function context(){
   const {destination:d}=await resolveWorkflowAttachmentDestination({actor,verify,signal,sign,transport,request,catalog});
-  const cfg=index.get(d.destinationId);if(!cfg)return fail();
+  const cfg=index.get(d.destinationId)??fail();
   const common={p_request:request,p_destination:d.destinationId,p_mode:d.mode,p_fingerprint:d.fingerprint};
   async function call(op:WorkflowSignedOperation,extra:Record<string,unknown>={}){
    await live();const proof=await sign(op,actor,{...common,...extra});

@@ -37,7 +37,7 @@ export function parseWorkflowMultipartWork(raw:unknown,q:WorkflowTransferRequest
   if(!opaque(w.providerId)||progress.confirmedParts!==2||!(pending===4&&w.generation===null||pending===null&&w.generation===w.providerId))return fail();
  }
  if(progress.pendingPart!==(pending===2||pending===3?pending-1:null)||w.dispatchable!==(pending===null&&w.generation===null))return fail();
- return Object.freeze({claim:Object.freeze({...c,request,attemptId:c.attemptId,objectId:c.objectId,destinationId:c.destinationId,bytes:c.bytes,mime:c.mime,sha256:c.sha256,expiresAt:c.expiresAt}),
+ return Object.freeze({claim:Object.freeze({...c,request,mode:c.mode,fingerprint:c.fingerprint,attemptId:c.attemptId,objectId:c.objectId,destinationId:c.destinationId,bytes:c.bytes,mime:c.mime,sha256:c.sha256,expiresAt:c.expiresAt}),
  progress,intents,providerId:w.providerId,generation:w.generation,unresolvedSequence:pending,dispatchable:w.dispatchable});
 }
 export function createWorkflowMultipartPublication(input:Readonly<{

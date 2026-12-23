@@ -16,7 +16,8 @@ export function attachmentPlanInput(b:Record<string,unknown>){
   !Array.isArray(f.allowedMimeTypes)||f.allowedMimeTypes.length<1||f.allowedMimeTypes.length>ATTACHMENT_MIMES.length||new Set(f.allowedMimeTypes).size!==f.allowedMimeTypes.length||
   f.allowedMimeTypes.some(x=>!isAttachmentMime(x)))return invalid();
   seen.add(f.slotId.toLowerCase());
-  return {...f,slotId:f.slotId.toLowerCase(),label:f.label.trim()};
+  return {slotId:f.slotId.toLowerCase(),label:f.label.trim(),minFiles:f.minFiles,maxFiles:f.maxFiles,
+   maxBytes:f.maxBytes,allowedMimeTypes:f.allowedMimeTypes};
  });
  return {p_revision:b.expectedRevision,p_payload:{confirm:true,mode:b.mode,destinationId:b.destinationId,slots}};
 }

@@ -36,7 +36,7 @@ export function createWorkflowRecoveryInspection(config:Config){
   }),
   inspect:(jobId:string,recheck=false)=>once(async()=>{
    if(!storageId(jobId))return fail();
-   let assertionId=crypto.randomUUID(),raw:unknown;
+   let assertionId:string=crypto.randomUUID(),raw:unknown;
    if(recheck){
     const response=await call('recoveryRecheckOpen',{jobId});
     if(!response||typeof response!=='object'||Array.isArray(response)||Object.keys(response).sort().join(',')!=='assertionId,work')return fail();

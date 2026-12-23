@@ -2,14 +2,11 @@ import {createHash,timingSafeEqual} from 'node:crypto';
 import {mkdtemp,open,unlink,rmdir,rm,type FileHandle} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import type {DownloadTarget} from './attachment-download.ts';
+import {snapshotDownloadTarget,sameDownloadTarget,type DownloadTarget} from './attachment-download.ts';
 import type {PrivateObjectStore} from './private-object-store.ts';
-import {isAttachmentMime} from './attachment-formats.ts';
-import {MAX_STAGED_BYTES} from './staged-object-verifier.ts';
 
 const BLOCK_BYTES=64*1024;
 const fail=():never=>{throw Error('ATTACHMENT_READ_UNAVAILABLE');};
-const equalTarget=(a:DownloadTarget,b:DownloadTarget)=>a.submissionId===b.submissionId&&a.attachmentId===b.attachmentId&&a.destinationId===b.destinationId&&a.objectId===b.objectId&&a.generation===b.generation&&a.bytes===b.bytes&&a.sha256===b.sha256&&a.mime===b.mime;
 function live(signal:AbortSignal){if(signal.aborted)return fail();}
 async function writeExact(file:FileHandle,data:Buffer,position:number,signal:AbortSignal){
  let written=0;
@@ -43,8 +40,8 @@ export async function withVerifiedDownload<T>(target:()=>Promise<DownloadTarget>
  let directory:string|undefined,file:FileHandle|undefined;
  try{
   live(signal);
-  const first=Object.freeze({...await target()});
-  if(!Number.isSafeInteger(first.bytes)||first.bytes<1||first.bytes>MAX_STAGED_BYTES||typeof first.sha256!=='string'||!/^[a-f0-9]{64}$/.test(first.sha256)||!isAttachmentMime(first.mime))return fail();
+  const first=snapshotDownloadTarget(await target());
+  live(signal);
   const store=resolve(first.destinationId);
   if(!store||store.destinationId!==first.destinationId)return fail();
   live(signal);
@@ -67,7 +64,7 @@ export async function withVerifiedDownload<T>(target:()=>Promise<DownloadTarget>
   live(signal);
   if(offset!==first.bytes||!timingSafeEqual(hash.digest(),Buffer.from(first.sha256,'hex'))||(await file.stat()).size!==first.bytes)return fail();
   const current=await target();
-  if(!equalTarget(first,current))return fail();
+  if(!sameDownloadTarget(first,current))return fail();
   live(signal);
   return await consume({length:first.bytes,mime:first.mime,chunks:readExact(file,first.bytes,signal)});
  }catch{return fail();}

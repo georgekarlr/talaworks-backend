@@ -40,17 +40,18 @@ export function createWorkflowQuiescenceVerifier(authority:WorkflowQuiescenceAut
  const pinned=createPublicKey({key:Buffer.from(authority.publicKeyDer),format:'der',type:'spki'});
  if(pinned.asymmetricKeyType!=='ed25519')return fail();
  const issuerId=authority.issuerId,request=authority.requestAttestation,principalId=actor.principalId,sessionId=actor.sessionId;
- let targetDigest:string|undefined,fenceId:string|undefined,busy=false,checks=0;
+ let targetDigest:string|undefined,fenceId:string|undefined,busy=false,failed=false,checks=0;
  async function live(signal:AbortSignal){
   const a=await withinDeadline(signal,verifyActor);
   if(signal.aborted||a.principalId!==principalId||a.sessionId!==sessionId)return fail();
  }
- return async(target:Target,signal:AbortSignal):Promise<string>=>{
+ return async(rawTarget:Target,signal:AbortSignal):Promise<string>=>{
+  if(busy||failed||++checks>5||signal.aborted)return fail();
+  const target=Object.freeze({...rawTarget});
   const started=Date.now(),remaining=target.expiresAt-started;
-  if(busy||++checks>5||signal.aborted||!Number.isSafeInteger(remaining)||remaining<=0)return fail();busy=true;
+  if(!Number.isSafeInteger(target.expiresAt)||remaining<=0)return fail();
   const deadline=AbortSignal.any([signal,AbortSignal.timeout(Math.min(5000,remaining))]);
-  // Pin the exact target before any await, including actor verification.
-  target=Object.freeze({...target});
+  busy=true;
   try{
    await live(deadline);
    const digest=sha(JSON.stringify(['tw-workflow-removal-target-v1',target.jobId,target.attemptId,target.reservationId,target.destinationId,target.mode,target.fingerprint,target.objectId,target.generation,target.kind,target.sha256,target.expiresAt]));
@@ -76,6 +77,6 @@ export function createWorkflowQuiescenceVerifier(authority:WorkflowQuiescenceAut
    // Bind the authenticated positive proof to removal evidence without
    // exposing its payload or provider identity in the HTTP response.
    return sha(domain+raw.payload+'\n'+raw.signature);
-  }finally{busy=false;}
+  }catch(e){failed=true;throw e;}finally{busy=false;}
  };
 }

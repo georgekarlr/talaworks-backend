@@ -1,3 +1,4 @@
+import {createSupabaseHttp} from './supabase-http.ts';
 export class ApiError extends Error {
   status: number;
   code: string;
@@ -5,34 +6,18 @@ export class ApiError extends Error {
     super(code); this.status = status; this.code = code;
   }
 }
-export interface OnlineConfig { url: string; publishableKey: string; allowedOrigin?: string; credentialConfig?: import('./credentials.ts').CredentialConfig; registrationEnabled?: boolean; renewalEnabled?: boolean; recoveryEnabled?: boolean; groupDirectoryEnabled?: boolean; groupIntakeSettingsEnabled?: boolean; dataIntakeEnabled?: boolean; dataProcessingEnabled?: boolean; attachmentPlanningEnabled?: boolean; attachmentPagesEnabled?: boolean; draftAttachmentPagesEnabled?: boolean; multipartHttpEnabled?: boolean }
+export interface OnlineConfig { approvalRulePublicationEnabled?: boolean; deviceSessionsEnabled?:boolean; organizationRoutesReviewed?: boolean; url: string; publishableKey: string; allowedOrigin?: string; credentialConfig?: import('./credentials.ts').CredentialConfig; registrationEnabled?: boolean; renewalEnabled?: boolean; recoveryEnabled?: boolean; groupDirectoryEnabled?: boolean; groupIntakeSettingsEnabled?: boolean; dataIntakeEnabled?: boolean; dataProcessingEnabled?: boolean; receivedPagesEnabled?: boolean; receivedClosureEnabled?: boolean; applicantPagesEnabled?: boolean; repeatStatusEnabled?: boolean; receiptLookupEnabled?: boolean; attachmentPlanningEnabled?: boolean; attachmentPagesEnabled?: boolean; draftAttachmentPagesEnabled?: boolean; multipartHttpEnabled?: boolean; staffMultipartHttpEnabled?: boolean }
 export interface SessionUser { id: string; email: string }
 type Fetch = typeof fetch;
 const validRefreshToken = (token: unknown): token is string =>
   typeof token === 'string' && /^[!-~]{1,2048}$/.test(token);
 type CanonicalBinding = { principalId: string; sessionId: string; identityId: string; issuer: string };
 export function createGateway(config: OnlineConfig, fetcher: Fetch = fetch) {
-  const url = new URL(config.url);
-  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && ['127.0.0.1','localhost'].includes(url.hostname))) throw new Error('Invalid auth service URL');
-  if (url.username || url.password || url.search || url.hash) throw new Error('Invalid auth service URL');
-  const base = url.href.replace(/\/$/, '');
-  if (!config.publishableKey || config.publishableKey.startsWith('sb_secret_')) throw new Error('Use a publishable or legacy anonymous key, not a privileged key');
-  // Legacy JWT keys must be anonymous, never service_role.
-  if (config.publishableKey.split('.').length === 3) {
-    try {
-      const claims = JSON.parse(Buffer.from(config.publishableKey.split('.')[1], 'base64url').toString());
-      if (claims.role !== 'anon') throw new Error();
-    } catch { throw new Error('Use an anonymous legacy key'); }
-  }
+  const transport = createSupabaseHttp(config, fetcher);
   async function request(path: string, token: string | undefined, body?: unknown, method: 'GET' | 'POST' | 'PUT' = body === undefined ? 'GET' : 'POST') {
     let response: Response;
     try {
-      response = await fetcher(base + path, {
-        method,
-        headers: { apikey: config.publishableKey, ...(token ? { authorization: 'Bearer ' + token } : {}), 'content-type': 'application/json' },
-        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-        signal: AbortSignal.timeout(10000), redirect: 'error',
-      });
+      response = await transport(path, token, body, method);
     } catch { throw new ApiError(503, 'SERVICE_UNAVAILABLE'); }
     const value = await response.json().catch(() => null);
     if (!response.ok) {
@@ -65,7 +50,7 @@ export function createGateway(config: OnlineConfig, fetcher: Fetch = fetch) {
     }
     return {user, principal:details.principal, session:details.session, identities:details.identities};
   }
-  function binding(details: Awaited<ReturnType<typeof canonical>>): CanonicalBinding {
+  function binding(details: Awaited<ReturnType<typeof canonical>>) {
     if (typeof details.session?.sessionId !== 'string' || !details.session.sessionId ||
         details.session.authMethod !== 'native_tala') throw new ApiError(503,'SERVICE_UNAVAILABLE');
     const {activeIdentityId, providerIssuer} = details.session;
@@ -82,6 +67,21 @@ export function createGateway(config: OnlineConfig, fetcher: Fetch = fetch) {
     return {principalId:details.user.id, sessionId:details.session.sessionId,
       identityId:activeIdentityId, issuer:providerIssuer};
   }
+  function renewalBinding(details: Awaited<ReturnType<typeof canonical>>): CanonicalBinding {
+    const actor = binding(details);
+    const {activeIdentityId, providerIssuer} = details.session;
+    const matches = details.identities.filter((i: unknown) =>
+      i && typeof i === 'object' && 'identityId' in i && i.identityId === activeIdentityId);
+    const identity = matches[0];
+    if (typeof activeIdentityId !== 'string' || !activeIdentityId ||
+        typeof providerIssuer !== 'string' || !providerIssuer ||
+        matches.length !== 1 || identity.principalId !== details.user.id ||
+        identity.issuer !== providerIssuer || identity.providerKind !== 'native_tala' ||
+        identity.status !== 'active' || details.principal.accountState !== 'active') {
+      throw new ApiError(503,'SERVICE_UNAVAILABLE');
+    }
+    return {...actor,identityId:activeIdentityId,issuer:providerIssuer};
+  }
   async function finishSession(value: any, renewal: boolean, expected?: CanonicalBinding, oldRefresh?: string) {
     const accessToken = value?.access_token;
     if (typeof accessToken !== 'string' || !accessToken) throw new ApiError(503,'SERVICE_UNAVAILABLE');
@@ -89,7 +89,7 @@ export function createGateway(config: OnlineConfig, fetcher: Fetch = fetch) {
       const details = await canonical(accessToken);
       if (!Number.isFinite(value.expires_in) || value.expires_in <= 0) throw new ApiError(503,'SERVICE_UNAVAILABLE');
       if (renewal) {
-        const next = binding(details);
+        const next = renewalBinding(details);
         if (expected && (next.principalId !== expected.principalId || next.sessionId !== expected.sessionId ||
             next.identityId !== expected.identityId || next.issuer !== expected.issuer)) {
           throw new ApiError(401,'SIGN_IN_REQUIRED');
@@ -108,7 +108,25 @@ export function createGateway(config: OnlineConfig, fetcher: Fetch = fetch) {
   // Local concurrency protection only; provider rotation and future distributed controls
   // remain necessary. Never store refresh tokens in this set.
   const renewing = new Set<string>();
+  // Only canonical access-token bindings or authenticated device cookies reach this function.
+  async function rotateBoundSession(expected:CanonicalBinding,refreshToken:string){
+      if(config.renewalEnabled!==true||!validRefreshToken(refreshToken)) throw new ApiError(401,'SIGN_IN_REQUIRED');
+      if (renewing.has(expected.sessionId)) throw new ApiError(409,'CONFLICT_REFRESH_AND_RETRY');
+      if (renewing.size >= 1024) throw new ApiError(429,'TRY_AGAIN_LATER');
+      renewing.add(expected.sessionId);
+      try {
+        let value: any;
+        try {
+          value = await request('/auth/v1/token?grant_type=refresh_token', undefined, {refresh_token:refreshToken});
+        } catch (e) {
+          if (e instanceof ApiError && e.status < 500 && e.status !== 429) throw new ApiError(401,'SIGN_IN_REQUIRED');
+          throw e;
+        }
+        return await finishSession(value,true,expected,refreshToken);
+      } finally { renewing.delete(expected.sessionId); }
+  }
   return {
+    rotateBoundSession,
     verify,
     async verifiedTransferActor(token:string){
       const {principalId,sessionId}=binding(await canonical(token));
@@ -126,20 +144,8 @@ export function createGateway(config: OnlineConfig, fetcher: Fetch = fetch) {
       if (!validRefreshToken(refreshToken)) throw new ApiError(400,'INVALID_REQUEST');
       // Derive binding from the still-valid old access token and authoritative database
       // session, not from client-supplied principal/session IDs or unverified JWT claims.
-      const expected = binding(await canonical(accessToken));
-      if (renewing.has(expected.sessionId)) throw new ApiError(409,'CONFLICT_REFRESH_AND_RETRY');
-      if (renewing.size >= 1024) throw new ApiError(429,'TRY_AGAIN_LATER');
-      renewing.add(expected.sessionId);
-      try {
-        let value: any;
-        try {
-          value = await request('/auth/v1/token?grant_type=refresh_token', undefined, {refresh_token:refreshToken});
-        } catch (e) {
-          if (e instanceof ApiError && e.status < 500 && e.status !== 429) throw new ApiError(401,'SIGN_IN_REQUIRED');
-          throw e;
-        }
-        return await finishSession(value,true,expected,refreshToken);
-      } finally { renewing.delete(expected.sessionId); }
+      const expected = renewalBinding(await canonical(accessToken));
+      return rotateBoundSession(expected,refreshToken);
     },
     async requestRecovery(email: string) {
       if (config.recoveryEnabled !== true) throw new ApiError(503,'SERVICE_UNAVAILABLE');
@@ -150,7 +156,7 @@ export function createGateway(config: OnlineConfig, fetcher: Fetch = fetch) {
     async resetPassword(email: string, code: string, password: string) {
       if (config.recoveryEnabled !== true) throw new ApiError(503,'SERVICE_UNAVAILABLE');
       if (password.length < 12 || Buffer.byteLength(password,'utf8') > 72) throw new ApiError(400,'PASSWORD_POLICY');
-      if (!/^\d{6}$/.test(code)) throw new ApiError(400,'RECOVERY_FAILED');
+      if (!/^\d{6,10}$/.test(code)) throw new ApiError(400,'RECOVERY_FAILED');
       let result: any;
       try { result = await request('/auth/v1/verify', undefined, {type:'recovery',email,token:code}); }
       catch(e) {
@@ -223,7 +229,7 @@ export function createGateway(config: OnlineConfig, fetcher: Fetch = fetch) {
     },
     async signOut(token: string) { await request('/auth/v1/logout?scope=local', token, {}); },
     async ready() { return await request('/rest/v1/rpc/tw_c2_version', undefined, {}) === 'c2.1'; },
-    async publicRpc(name: 'tw_c2_issue_challenge' | 'tw_c2_consume_challenge', input: Record<string, unknown>) {
+    async publicRpc(name: 'tw_c2_annual_prices' | 'tw_c2_issue_challenge' | 'tw_c2_consume_challenge', input: Record<string, unknown>) {
       return request('/rest/v1/rpc/' + name, undefined, input);
     },
     async rpc(name: string, token: string, input: Record<string, unknown> = {}) {

@@ -9,7 +9,7 @@ import {createWorkflowPrivateTransport} from '../storage/workflow-attachment-pri
 import {createWorkflowMultipartRuntime} from '../storage/workflow-attachment-multipart-runtime.ts';
 import {createWorkflowSingleTransfer} from '../storage/workflow-attachment-provider-runtime.ts';
 import {createWorkflowAttachmentEndpoints} from '../storage/workflow-attachment-endpoint-runtime.ts';
-import {createLedgerRequestAdmission,withinStorageDeadline,type LedgerRequestContext} from './ledger-request-admission.ts';
+import {createLedgerRequestAdmission,withinStorageDeadline,type LedgerRequestContext} from './workflow-ledger-request-admission.ts';
 import {normalizeStorageRequest} from './storage-request.ts';
 import {workflowAttachmentRoute,workflowMultipartRoute,planWorkflowMultipartEndpoint,planWorkflowEndpoint,planWorkflowTransfer,WORKFLOW_ENDPOINT_HEADERS} from './workflow-storage-route.ts';
 import {createUserStorageServingComposition,type UserStorageServingConfig} from './user-storage-serving-composition.ts';

@@ -49,6 +49,6 @@ export function parseWorkflowRecoveryWork(raw:unknown,jobId:string,manifest:read
    part=parsePartIntent({partNumber:o.partNumber,offset:(o.partNumber-1)*g.partBytes,bytes:o.partLength,sha1:o.partSha1,sha256:o.partSha256},g);
   }else return fail();
  }else return fail();
- return Object.freeze({...v,attemptId:v.attemptId,reservationId:v.reservationId,objectId:v.objectId,destinationId:v.destinationId,bytes:v.bytes,sha256:v.sha256,
- expiresAt:v.expiresAt,jobExpiresAt:v.jobExpiresAt,operation:Object.freeze({...o,operationId:o.operationId,intentDigest:o.intentDigest}),part:part&&Object.freeze(part)});
+ return Object.freeze({...v,kind:v.kind,partBytes:v.partBytes,partCount:v.partCount,attemptId:v.attemptId,reservationId:v.reservationId,objectId:v.objectId,destinationId:v.destinationId,bytes:v.bytes,sha256:v.sha256,
+ expiresAt:v.expiresAt,jobExpiresAt:v.jobExpiresAt,operation:Object.freeze({...o,action:o.action,providerId:o.providerId,operationId:o.operationId,intentDigest:o.intentDigest}),part:part&&Object.freeze(part)});
 }

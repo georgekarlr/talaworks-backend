@@ -81,6 +81,15 @@ begin
  if q->'answers'->>field_id::text is distinct from 'Submitted answer' then raise exception 'Closed submission not readable';end if;
  q:=tw_identity.workflow_group_visits(org,g,null,10);
  if jsonb_array_length(q->'items')<>1 or q#>>'{items,0,visitId}' is distinct from visit::text then raise exception 'Staff group discovery wrong';end if;
+ -- The receiving owner can open only the new visit. A transfer does not
+ -- carry the previous group's chat or submitted answers into that visit.
+ perform set_config('request.jwt.claims',jsonb_build_object('sub',other_owner,'session_id','10000000-0000-4000-8000-000000000004')::text,true);
+ q:=tw_identity.workflow_chat_page(org,dest,journey,dest_visit,'staff',null,10);
+ if jsonb_array_length(q->'items') is distinct from 1 or q#>>'{items,0,stepInstanceId}' is distinct from dest_inst::text
+ then raise exception 'Unexpected receiving conversation';end if;
+ begin perform tw_identity.workflow_chat_page(org,g,journey,visit,'staff',null,10);raise exception 'Receiving staff read source chat';exception when insufficient_privilege then null;end;
+ begin perform tw_identity.workflow_chat_page(org,dest,journey,visit,'staff',null,10);raise exception 'Receiving staff mixed visit scopes';exception when insufficient_privilege then null;end;
+ begin perform tw_identity.workflow_history_unit_detail(org,g,journey,visit,inst,unit_id,'staff');raise exception 'Receiving staff read source answers';exception when insufficient_privilege then null;end;
  perform set_config('request.jwt.claims',jsonb_build_object('sub',applicant,'session_id','10000000-0000-4000-8000-000000000002')::text,true);
  q:=tw_identity.workflow_my_visits(org,journey,null,1);
  if q->>'nextAfter' is distinct from '1' or q#>>'{items,0,visitId}' is distinct from visit::text then raise exception 'Journey first visit page wrong';end if;

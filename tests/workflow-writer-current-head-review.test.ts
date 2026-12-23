@@ -1,0 +1,48 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {generateKeyPairSync,sign} from 'node:crypto';
+import {reviewCurrentWriterCompletionIngestion,type WriterCurrentHeadChallenge,type WriterCurrentHeadReviewConfig} from '../src/storage/workflow-writer-current-head-review.ts';
+import {prepareWriterCompletionTrust,type WriterCompletionTrust} from '../src/storage/workflow-writer-completion-trust.ts';
+import type {WriterInventoryScope} from '../src/storage/workflow-writer-drain-inventory.ts';
+const id=(n:number)=>'12345678-1234-4234-8234-'+String(n).padStart(12,'0');
+const hash=(n:number)=>n.toString(16).padStart(64,'0');
+const canonical=(p:Record<string,unknown>)=>JSON.stringify(Object.fromEntries(Object.entries(p).sort(([a],[b])=>a<b?-1:a>b?1:0)));
+const denied=/WORKFLOW_WRITER_CURRENT_HEAD_UNVERIFIED/;
+function fixture(){
+ const scope:WriterInventoryScope={jobId:id(1),attemptId:id(2),organizationId:id(3),reservationId:id(4),objectId:id(5),destinationId:id(6),bindingMode:'talaworks_managed',bindingFingerprint:hash(1),transferKind:'single',lastOperationId:id(7),lastIntentDigest:hash(7)};
+ const now=Date.now(),collector=generateKeyPairSync('ed25519'),rootKey=generateKeyPairSync('ed25519'),headKey=generateKeyPairSync('ed25519');
+ const root={rootId:id(30),publicKeyDer:rootKey.publicKey.export({type:'spki',format:'der'})};
+ const trust:WriterCompletionTrust={requiredRevision:1,registry:{revision:1,organizationId:scope.organizationId,destinationId:scope.destinationId,bindingMode:scope.bindingMode,bindingFingerprint:scope.bindingFingerprint,keys:[{collectorId:id(20),publicKeyDer:collector.publicKey.export({type:'spki',format:'der'}),notBefore:now-10000,notAfter:now+60000,state:'active'}]}};
+ const expectedHead={revision:1,digest:prepareWriterCompletionTrust(trust,scope,now-1000).digest,acceptedAt:now-1000,previousDigest:null};
+ function signed(payload:string,domain='talaworks-writer-current-head-v1\n',key=headKey.privateKey){return {payload,signature:sign(null,Buffer.from(domain+payload,'utf8'),key).toString('base64url')};}
+ const checkpointEnvelope=signed(canonical({...expectedHead,version:1,rootId:root.rootId,organizationId:scope.organizationId,destinationId:scope.destinationId,bindingMode:scope.bindingMode,bindingFingerprint:scope.bindingFingerprint}),'talaworks-writer-collector-checkpoint-v1\n',rootKey.privateKey);
+ const {lastOperationId,lastIntentDigest,...identity}=scope;
+ const operation={operationId:lastOperationId,intentDigest:lastIntentDigest,sequence:1,action:'put'};
+ const rawInventory={...identity,operations:[{...operation,ledgerAcknowledged:false}],physicalDrain:'unverified',externalWriters:'unverified'};
+ const admission={writerPrincipalId:id(21),writerSessionId:id(22),operations:[{operationId:lastOperationId,admittedAt:now-5000}]};
+ const receipt=signed(canonical({...identity,...operation,collectorId:id(20),writerPrincipalId:admission.writerPrincipalId,writerSessionId:admission.writerSessionId,admittedAt:now-5000,completedAt:now-2000,recordedAt:now-1500,version:1,terminalOutcome:'provider-terminal-confirmed',providerEvidenceDigest:hash(40)}),'talaworks-workflow-writer-completion-v1\n',collector.privateKey);
+ const input={rawInventory,admission,rawStored:[],rawIncoming:[receipt]},challenges:WriterCurrentHeadChallenge[]=[];
+ const proof=(c:WriterCurrentHeadChallenge,patch:Record<string,unknown>={})=>signed(canonical({...c,...expectedHead,observedAt:Date.now(),expiresAt:c.deadlineAt,...patch}));
+ const controller=new AbortController();
+ const authority={authorityId:id(31),publicKeyDer:headKey.publicKey.export({type:'spki',format:'der'}),requestHead:async(c:WriterCurrentHeadChallenge)=>{challenges.push(c);return proof(c);}};
+ const config:WriterCurrentHeadReviewConfig={scope,trust,checkpointEnvelope,expectedHead,root,authority,signal:controller.signal};
+ const run=(requestHead=authority.requestHead,patch:Partial<WriterCurrentHeadReviewConfig>={})=>reviewCurrentWriterCompletionIngestion({...config,authority:{...authority,requestHead},...patch},input);
+ return {config,input,challenges,proof,signed,run,controller,authority};
+}
+test('two fresh signed observations surround anchored receipt review, without exposing expected head in challenges',async()=>{
+ const f=fixture(),out=await f.run();assert.equal(f.challenges.length,2);assert.notEqual(f.challenges[0].challengeId,f.challenges[1].challengeId);assert.equal(f.challenges[0].deadlineAt,f.challenges[1].deadlineAt);
+ for(const c of f.challenges){assert.ok(Object.isFrozen(c));assert.equal('revision' in c,false);assert.equal('digest' in c,false);assert.equal('expectedHead' in c,false);assert.equal(c.purpose,'writer-completion-review');}
+ assert.equal(out.plan.candidates.length,1);assert.equal(out.plan.trustDigest,out.anchor.head.digest);assert.equal(out.physicalDrain,'unverified');assert.equal(out.externalWriters,'unverified');assert.equal(out.status,'review-only');assert.ok(Object.isFrozen(out.observations)&&Object.isFrozen(out.observations[0]));assert.notEqual(out.observations[0].proofDigest,out.observations[1].proofDigest);
+});
+test('independently signed newer or changed head fails before planning',async()=>{const f=fixture();let calls=0;await assert.rejects(f.run(async c=>{calls++;return f.proof(c,{revision:2,digest:hash(99),previousDigest:f.config.expectedHead.digest});}),denied);assert.equal(calls,1);});
+test('head change during review fails without automatic retry',async()=>{const f=fixture();let calls=0;await assert.rejects(f.run(async c=>++calls===1?f.proof(c):f.proof(c,{digest:hash(98)})),denied);assert.equal(calls,2);});
+test('replay of first proof on second challenge fails',async()=>{const f=fixture();let old:ReturnType<typeof f.proof>|undefined;await assert.rejects(f.run(async c=>old??(old=f.proof(c))),denied);});
+test('signature, authority, domain, root and exact scope are bound',async()=>{const f=fixture();for(const patch of [{authorityId:id(99)},{rootId:id(99)},{organizationId:id(99)},{destinationId:id(99)},{bindingFingerprint:hash(99)},{bindingMode:'byos'},{purpose:'other'},{challengeId:id(99)},{deadlineAt:0},{requestedAt:0},{version:2},{acceptedAt:0}])await assert.rejects(f.run(async c=>f.proof(c,patch)),denied);await assert.rejects(f.run(async c=>({...f.proof(c),signature:f.proof(c).signature+'='})),denied);const g=fixture();await assert.rejects(f.run(async c=>g.proof(c)),denied);await assert.rejects(f.run(async c=>f.signed(f.proof(c).payload,'wrong-domain\n')),denied);});
+test('freshly signed but stale, future or expired observations are rejected',async()=>{const f=fixture();for(const patch of [(c:WriterCurrentHeadChallenge)=>({observedAt:c.requestedAt-1}),(c:WriterCurrentHeadChallenge)=>({observedAt:c.deadlineAt+1}),(c:WriterCurrentHeadChallenge)=>({expiresAt:c.requestedAt}),(c:WriterCurrentHeadChallenge)=>({expiresAt:c.deadlineAt+1})])await assert.rejects(f.run(async c=>f.proof(c,patch(c))),denied);});
+test('strict canonical payload, envelope shape and byte bound',async()=>{const f=fixture();for(const build of [(c:WriterCurrentHeadChallenge)=>f.proof(c,{extra:true}),(c:WriterCurrentHeadChallenge)=>({...f.proof(c),extra:true}),(c:WriterCurrentHeadChallenge)=>f.signed(f.proof(c).payload+' '),(c:WriterCurrentHeadChallenge)=>f.signed(f.proof(c).payload.replace('{','{"version":1,')),()=>f.signed('x'.repeat(2049))])await assert.rejects(f.run(async c=>build(c)),denied);});
+test('authority must not share root or collector ID or public key',async()=>{const f=fixture(),c=f.config.trust.registry.keys[0];for(const patch of [{authorityId:f.config.root.rootId},{publicKeyDer:f.config.root.publicKeyDer},{authorityId:c.collectorId},{publicKeyDer:c.publicKeyDer}])await assert.rejects(f.run(f.authority.requestHead,{authority:{...f.authority,...patch}}),denied);assert.equal(f.challenges.length,0);});
+test('untrusted checkpoint cannot cause a head read',async()=>{const f=fixture();await assert.rejects(f.run(f.authority.requestHead,{expectedHead:{...f.config.expectedHead,digest:hash(99)}}),denied);assert.equal(f.challenges.length,0);});
+test('already aborted and unavailable authority fail without retry',async()=>{const f=fixture();f.controller.abort();await assert.rejects(f.run(),denied);assert.equal(f.challenges.length,0);const g=fixture();let calls=0;await assert.rejects(g.run(async()=>{calls++;throw Error('unavailable');}),denied);assert.equal(calls,1);});
+test('abort ends review even when authority ignores signal and responds later',async()=>{const f=fixture();let release:()=>void=()=>{};let entered:()=>void=()=>{};const ready=new Promise<void>(r=>{entered=r;});const work=f.run(async c=>{entered();return new Promise(r=>{release=()=>r(f.proof(c));});});await ready;f.controller.abort();await assert.rejects(work,denied);release();});
+test('entire review has a bounded deadline even for a noncooperative second read',async()=>{const f=fixture();let calls=0;const keepAlive=setTimeout(()=>{},5500);try{await assert.rejects(f.run(async c=>++calls===1?f.proof(c):new Promise(()=>{})),denied);assert.equal(calls,2);}finally{clearTimeout(keepAlive);}});
+test('key material and scope are snapshotted before external callback',async()=>{const f=fixture();let calls=0;const out=await f.run(async c=>{if(++calls===1){(f.config.root.publicKeyDer as Buffer).fill(0);(f.config.trust.registry.keys[0].publicKeyDer as Buffer).fill(0);(f.config.scope as {destinationId:string}).destinationId=id(99);(f.config.authority.publicKeyDer as Buffer).fill(0);}return f.proof(c);});assert.equal(calls,2);assert.equal(out.plan.candidates.length,1);assert.equal(out.plan.candidates[0].destination_id,id(6));});

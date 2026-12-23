@@ -1,5 +1,5 @@
 import {ApiError} from './gateway.ts';
-import {attachmentPageRequest,type AttachmentPageRequest} from './attachment-page.ts';
+import {pageCountsFitSlot,attachmentPageRequest,type AttachmentPageRequest} from './attachment-page.ts';
 import {attachmentPlanInput} from './attachment-plan.ts';
 import {isAttachmentMime} from '../storage/attachment-formats.ts';
 import {MAX_STAGED_BYTES} from '../storage/staged-object-verifier.ts';
@@ -37,11 +37,11 @@ export function draftPageProjection(raw:unknown,request:DraftPageRequest){
  const pageCounts=new Map<string,{active:number;committed:number}>();
  for(const rawItem of p.items){
   const x=record(rawItem,'attachmentId,bytes,canRemove,expiresAt,mime,reservationId,slotId,status');
-  if(!id(x.reservationId)||last!==null&&x.reservationId<=last||!id(x.slotId)||!bySlot.has(x.slotId)||!int(x.bytes,1,MAX_STAGED_BYTES)||!int(x.expiresAt,1)||!isAttachmentMime(x.mime)||!['reserved','expired','unconfirmed','committed','removal_pending'].includes(String(x.status))||!(x.attachmentId===null||id(x.attachmentId))||(x.status==='committed')!==(x.attachmentId!==null)||typeof x.canRemove!=='boolean'||x.canRemove&&(!p.cleanupAvailable||x.status==='removal_pending'))return fail();
+  if(!id(x.reservationId)||last!==null&&x.reservationId<=last||!id(x.slotId)||!bySlot.has(x.slotId)||!int(x.bytes,1,MAX_STAGED_BYTES)||!int(x.expiresAt,1)||!isAttachmentMime(x.mime)||typeof x.status!=='string'||!['reserved','expired','unconfirmed','committed','removal_pending'].includes(x.status)||!(x.attachmentId===null||id(x.attachmentId))||(x.status==='committed')!==(x.attachmentId!==null)||typeof x.canRemove!=='boolean'||x.canRemove&&(!p.cleanupAvailable||x.status==='removal_pending'))return fail();
   last=x.reservationId;
   const count=pageCounts.get(x.slotId)??{active:0,committed:0};count.active++;if(x.status==='committed')count.committed++;pageCounts.set(x.slotId,count);
  }
- for(const [slot,count] of pageCounts){const full=bySlot.get(slot)!;if(count.active>full.active||count.committed>full.committed)return fail();}
+ for(const [slot,count] of pageCounts){const full=bySlot.get(slot)!;if(!pageCountsFitSlot(count,full))return fail();}
  if(p.nextCursor!==null&&(p.items.length!==request.limit||p.nextCursor!==last))return fail();
  return p;
 }

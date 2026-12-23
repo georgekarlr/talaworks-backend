@@ -5,6 +5,9 @@ on:
   push:
     branches:
       - stage-1
+      - review/phase-49-integrated-verification
+      - review/pilot-database-restore
+      - review/pilot-persistence-readiness
   workflow_dispatch:
     inputs:
       d3_persistence:
@@ -61,7 +64,7 @@ jobs:
 
   d3-persistence:
     name: D3 disposable PostgreSQL 16 rehearsals
-    if: ${{ github.event_name == 'push' || inputs.d3_persistence }}
+    if: ${{ (github.event_name == 'push' && (github.ref == 'refs/heads/stage-1' || github.ref == 'refs/heads/review/pilot-persistence-readiness')) || inputs.d3_persistence }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -92,4 +95,66 @@ jobs:
           sudo --non-interactive unshare --net -- bash -euc '
             ip link set lo up
             exec runuser -u "$1" -- env -i PATH="$2" HOME="$3" LANG=C CI=true bash scripts/test-disposable-d3-persistence.sh
+          ' _ "$(id -un)" "$PATH" "$HOME"
+
+  billing-provider-admission:
+    name: Disposable billing provider admission SQL
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify disposable race shell hook ordering
+        run: bash scripts/test-disposable-race-hooks.sh
+      - name: Exercise closed SQL candidate in a fresh Unix-socket-only database
+        run: bash scripts/test-billing-provider-admission.sh
+
+  core-pilot-authorization:
+    name: Disposable pilot HTTP authorization and restore
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22.18.0'
+          package-manager-cache: false
+      - name: Install locked HTTP and database dependencies
+        run: npm ci --ignore-scripts --omit=dev --no-audit --no-fund
+      - name: Check PostgreSQL tool selection
+        run: bash scripts/test-disposable-postgres-prerequisites.sh
+      - name: Exercise account boundaries, contention and restore in private PostgreSQL 16
+        run: |
+          export PATH="/usr/lib/postgresql/16/bin:$PATH"
+          sudo --non-interactive unshare --net -- bash -euc '
+            ip link set lo up
+            exec runuser -u "$1" -- env -i PATH="$2" HOME="$3" LANG=C CI=true bash scripts/test-disposable-postgres.sh --pilot-http
+          ' _ "$(id -un)" "$PATH" "$HOME"
+
+  restricted-tls:
+    name: Native PostgreSQL 16 and restricted Node connections
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22.18.0'
+          package-manager-cache: false
+      - name: Install locked database client
+        run: npm ci --ignore-scripts --omit=dev --no-audit --no-fund
+      - name: Bootstrap over a private socket then verify restricted TLS clients
+        shell: bash
+        run: |
+          export PATH="/usr/lib/postgresql/16/bin:$PATH"
+          sudo --non-interactive unshare --net -- bash -euc '
+            ip link set lo up
+            exec runuser -u "$1" -- env -i PATH="$2" HOME="$3" LANG=C CI=true bash scripts/test-disposable-postgres.sh --tls-node
           ' _ "$(id -un)" "$PATH" "$HOME"
