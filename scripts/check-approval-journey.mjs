@@ -80,6 +80,9 @@ export async function approvalFixture(required=true,documentCount=1){
  await db.exec(source('d2-approval-rule-publication'));
  await db.exec(readFileSync(new URL('../docs/sql/d1-received-pages.sql',import.meta.url),'utf8'));
  await db.exec(source('d2-received-closure'));
+ for(const file of ['d1-applicant-pages','d1-repeat-status']){
+  await db.exec(readFileSync(new URL('../docs/sql/'+file+'.sql',import.meta.url),'utf8'));
+ }
  await query("insert into roles values($1,$2,$3,'Owner'),($4,$2,$3,'Manager')",[owner,org,group,manager]);
  await query('insert into roles values($1,$2,$3,\'Approver\'),($4,$2,$3,\'Processor\')',[approver,org,group,processor]);
  await query("insert into tw_identity.principals values($1,'active')",[applicant]);
@@ -122,6 +125,7 @@ export async function approvalFixture(required=true,documentCount=1){
   await transition(owner,2,'open',true);
   await submit();
  }
+ const repeat=(who=applicant)=>run(who,'select public.tw_d1_my_repeat_status($1,$2) v',[org,group],true);
  const queue=(who=approver,paged=true,after=null,scope=org)=>run(who,
   'select public.tw_d2_received_closure($1,$2,$3) v',[scope,after,paged],true);
  const detail=()=>run(approver,'select tw_identity.data_staff_detail($1,$2,$3) v',[org,group,id]);
@@ -138,7 +142,7 @@ export async function approvalFixture(required=true,documentCount=1){
   return {kind:'approve_release',caseRevision,revision:2,draftId,reason:'Approved request',confirm:true};
  }
 
- async function listen(enabled=true,closure=false){
+ async function listen(enabled=true,closure=false,repeatEnabled=false){
   const ownerToken="fixture-owner-editor-only";
   const staffToken='fixture-approver-token-only',applicantToken='fixture-applicant-token-only';
   const actor=token=>{
@@ -162,6 +166,11 @@ export async function approvalFixture(required=true,documentCount=1){
      return name==='tw_d2_approval_rules'?ruleSettings(who):publish(who,p);
     }
     if(who===applicant){
+     if(name==='tw_d1_my_repeat_status'||name==='tw_d1_my_activity'){
+      assert.equal(p.p_org,org);assert.equal(p.p_group,group);
+      return name==='tw_d1_my_repeat_status'?repeat(who):
+       run(who,'select public.tw_d1_my_activity($1,$2) v',[org,group],true);
+     }
      if(name==='tw_d1_my_list')return run(who,'select tw_identity.data_my_list() v',[],true);
      if(name==='tw_d1_data_form'||name==='tw_d1_create_draft'){
       assert.equal(p.p_org,org);assert.equal(p.p_group,group);
@@ -200,7 +209,7 @@ export async function approvalFixture(required=true,documentCount=1){
    async outputList(verify,submission){assert.equal(submission,id);return released((await verify()).principalId);},
    async outputDownload(){throw Error('No private file in this fixture');}
   };
-  const config={receivedClosureEnabled:closure,receivedPagesEnabled:closure,approvalRulePublicationEnabled:enabled,groupDirectoryEnabled:true,groupIntakeSettingsEnabled:true,dataIntakeEnabled:true,dataProcessingEnabled:true,attachmentPlanningEnabled:true};
+  const config={applicantPagesEnabled:repeatEnabled,repeatStatusEnabled:repeatEnabled,receivedClosureEnabled:closure,receivedPagesEnabled:closure,approvalRulePublicationEnabled:enabled,groupDirectoryEnabled:true,groupIntakeSettingsEnabled:true,dataIntakeEnabled:true,dataProcessingEnabled:true,attachmentPlanningEnabled:true};
   const server=createApp(config,
    async()=>{throw Error('External request');},files,undefined,{gateway});
   await new Promise((ok,fail)=>server.once('error',fail).listen(0,'127.0.0.1',ok));
@@ -208,7 +217,7 @@ export async function approvalFixture(required=true,documentCount=1){
   config.allowedOrigin=origin;
   return {origin,ownerToken,staffToken,applicantToken,stop:()=>new Promise(resolve=>{server.close(resolve);server.closeAllConnections();})};
  }
- return {org,group,field,get id(){return id;},get receipt(){return receipt;},form,mine,createDraft,draftCommand,owner,manager,destination,slots,ruleSettings,publish,control,transition,submit,applicant,approver,processor,other,query,scalar,queue,detail,staff,outputs,released,history,acknowledge,stage,listen,close:()=>db.close()};
+ return {org,group,field,get id(){return id;},get receipt(){return receipt;},form,mine,createDraft,draftCommand,owner,manager,destination,slots,ruleSettings,publish,control,transition,submit,applicant,approver,processor,other,query,scalar,queue,repeat,detail,staff,outputs,released,history,acknowledge,stage,listen,close:()=>db.close()};
 }
 
 if(import.meta.main){
@@ -284,6 +293,12 @@ if(import.meta.main){
     assert.equal(workflow.outputReceipt,undefined);
     await assert.rejects(f.acknowledge(f.applicant,randomUUID()),/Release unavailable/);
    }
+   const beforeClose=await f.repeat();
+   assert.equal(beforeClose.openCount,1);
+   assert.equal(beforeClose.openApplication.submissionId,f.id);
+   assert.equal(beforeClose.openApplication.state,'approved');
+   assert.deepEqual(await f.repeat(f.other),{items:[],openApplication:null,openCount:0});
+   await assert.rejects(f.createDraft(1),/Repeat not currently permitted/);
    await f.staff('close',5);
    assert.deepEqual((await f.queue()).items,[{...initial.items[0],state:'closed'}]);
    await f.query('delete from roles where actor=$1',[f.processor]);
@@ -293,6 +308,21 @@ if(import.meta.main){
    assert.equal(closed.state,'closed');assert.equal(closed.decision,'approved');
    assert.deepEqual(closed.history.map(x=>x.state),['in_review','approved','closed']);
    console.log('PASS review, rollback, private release, '+(required?'owner-only acknowledgment and duplicate protection':'unconfigured receipt omitted')+', closure');
+   const afterClose=await f.repeat();
+   assert.equal(afterClose.openCount,0);
+   assert.equal(afterClose.openApplication,null);
+   assert.equal(afterClose.items[0].receiptId,f.receipt);
+   const key=randomUUID(),draft=await f.createDraft(1,key);
+   assert.equal(draft.status,'draft');
+   assert.deepEqual(draft.values,{});
+   assert.notEqual(draft.submissionId,afterClose.items[0].submissionId);
+   assert.deepEqual(await f.createDraft(1,key),draft);
+   await assert.rejects(f.createDraft(1),/Existing draft/);
+   const resumed=await f.repeat();
+   assert.equal(resumed.items.find(item=>item.status==='draft').submissionId,draft.submissionId);
+   assert.equal(resumed.items.find(item=>item.status==='submitted').receiptId,afterClose.items[0].receiptId);
+   assert.ok(resumed.items.every(item=>!('values' in item)&&!('creationKey' in item)));
+   console.log('PASS repeat eligibility through closure and single empty draft',required);
   }finally{await f.close();}
  }
 }
