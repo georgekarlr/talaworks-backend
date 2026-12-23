@@ -9,6 +9,16 @@ The database change in [D1 received pages](sql/d1-received-pages.sql) follows D1
 
 Update clients before advertising the optional `receivedPages` capability. After database review, Worker routing requires `TALAWORKS_WORKER_RECEIVED_PAGES_REVIEWED=true` alongside the existing processing reviews. The standalone server uses `TALAWORKS_RECEIVED_PAGES_ENABLED=true` with processing enabled. Both default to off. No production migration, deployment or activation was performed. Direct-provider verification, concurrent checks and production review remain open.
 
+### Applicant confirmation on open decisions
+
+Clients can request confirmation details on either staff list with `Accept: application/json;profile=talaworks-closure-v1, application/json`. Both clients and servers still support the original list. The standalone server setting `TALAWORKS_RECEIVED_CLOSURE_ENABLED` and Worker review setting `TALAWORKS_WORKER_RECEIVED_CLOSURE_REVIEWED` default to off. The existing processing and paging requirements still apply.
+
+The [closure projection](sql/d2-received-closure-candidate.sql) follows D1 received pages and D2 output acknowledgment. Its authenticated database function first reads the caller’s authorized list, then joins only those rows to receipts in the same snapshot. Direct database execution becomes available to authenticated callers on installation, independently of HTTP settings. Access checks run inside the database. No deployment or activation was performed.
+
+Only approved and rejected submissions carry `closureStatus`. An approved submission may be `awaiting_confirmation`, `confirmed` or `not_required`. A rejected submission always uses `not_required`. This field confers no permissions. The case detail still determines available actions and the database checks closure at write time.
+
+Run the [disposable approval checks](../scripts/check-approval-journey.mjs) for both receipt policies, role revocation, a confirmation on a second page and a boundary outside the caller’s groups.
+
 ## Applicant submissions and group activity
 
 The optional `applicantPages` capability depends on data intake and works independently of staff processing. The authenticated actor determines the applicant for both reads. Neither route accepts query parameters. Summaries exclude answers, creation keys, discarded drafts and applicant identifiers.

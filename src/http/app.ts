@@ -1,3 +1,4 @@
+import {closureProfile} from './received-closure.ts';
 import {standardPricing} from '../domain/standard-pricing.ts';
 import {projectOrganizationDetail} from './organization-detail.ts';
 import {staffPageRequest,staffPageProjection,staffCommandInput,staffCommandReceipt} from './staff-output-page.ts';
@@ -371,12 +372,14 @@ export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch, 
         }
         return json(res,200,await gateway.rpc('tw_d1_my_page',token,{p_after:applicantPage?.[1]?id(applicantPage[1]):null}));
       }
+      const includeClosure=config?.receivedClosureEnabled===true&&req.headers.accept===closureProfile;
       const receivedPage=path.match(/^\/api\/v1\/organizations\/([^/]+)\/data-received-pages(?:\/([^/]+))?$/);
       if(receivedPage){
         if(!receivedPagesEnabled)throw new ApiError(503,'SERVICE_UNAVAILABLE');
         if(method!=='GET')throw new ApiError(405,'METHOD_NOT_ALLOWED');
         if(parsed.search)throw new ApiError(400,'INVALID_REQUEST');
         const scope={p_org:id(receivedPage[1]),p_after:receivedPage[2]?id(receivedPage[2]):null};
+        if(includeClosure)return json(res,200,await gateway.rpc('tw_d2_received_closure',token,{...scope,p_paged:true}));
         return json(res,200,await gateway.rpc('tw_d1_received_page',token,scope));
       }
       const received=path.match(/^\/api\/v1\/organizations\/([^/]+)\/data-received(?:\/([^/]+)\/([^/]+)(?:\/(commands))?)?$/);
@@ -390,7 +393,10 @@ export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch, 
         }
         if(received){
           const org={p_org:id(received[1])};
-          if(!received[2]&&method==='GET')return json(res,200,await gateway.rpc('tw_d1_received',token,org));
+          if(!received[2]&&method==='GET'){
+            if(includeClosure)return json(res,200,await gateway.rpc('tw_d2_received_closure',token,{...org,p_after:null,p_paged:false}));
+            return json(res,200,await gateway.rpc('tw_d1_received',token,org));
+          }
           if(received[2]){
             const scope={...org,p_group:id(received[2]),p_id:id(received[3])};
             if(!received[4]&&method==='GET')return json(res,200,await gateway.rpc('tw_d1_staff_detail',token,scope));

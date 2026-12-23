@@ -1,4 +1,5 @@
 // Direct production API policy; no generic proxy, no secret in a URL.
+import {closureProfile} from '../http/received-closure.ts';
 import {deviceAction,serveDevice} from './device-session.mjs';
 import type {createIdentityRuntime} from '../http/identity-runtime.ts';
 import {emailAccountRoute} from './email-account-routes.ts';
@@ -150,6 +151,9 @@ export async function dispatchDirectApi(request:Request,env:Bindings,frontend:st
    if(request.body||request.headers.has('transfer-encoding')||request.headers.get('content-length')&&request.headers.get('content-length')!=='0')return error(request,frontend,400,'INVALID_REQUEST');
    const clean=new Headers();
    for(const name of ['authorization','x-talaworks-contract','origin']){const value=request.headers.get(name);if(value!==null)clean.set(name,value);}
+   const list=data?.feature==='receivedPages'||(data?.feature==='processing'&&path.endsWith('/data-received'));
+   if(list&&method==='GET'&&env.TALAWORKS_WORKER_RECEIVED_CLOSURE_REVIEWED==='true'&&
+      request.headers.get('accept')===closureProfile)clean.set('accept',closureProfile);
    return await dispatch(new Request(request.url,{method,headers:clean,redirect:'manual'}));
   }
   return await dispatch(request);

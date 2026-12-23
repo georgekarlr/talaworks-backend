@@ -9,6 +9,7 @@ const org='20000000-0000-4000-8000-000000000001',after='30000000-0000-4000-8000-
 const path='/organizations/'+org+'/data-received-pages';
 const authorization='Bearer test-only-session-token';
 type Features={
+ receivedClosureEnabled?:boolean;
  receivedPagesEnabled?:boolean;
  dataProcessingEnabled?:boolean;
  applicantPagesEnabled?:boolean;
@@ -186,4 +187,55 @@ test('receipt lookup defaults off and staff lookup additionally requires process
  assert.equal((await lookup(base+staffLookup)).status,503);
  assert.equal((await lookup(base+personalLookup)).status,200);
  assert.deepEqual(calls,[['/rest/v1/rpc/tw_d1_receipt_lookup',{p_receipt:receiptId,p_org:null}]]);
+});
+
+const closureAccept='application/json;profile=talaworks-closure-v1, application/json';
+test('only opted-in staff lists use the closure projection and authorized cursor',async t=>{
+ const {base,calls}=await fixture(t,{receivedPagesEnabled:true,receivedClosureEnabled:true});
+ const headers={authorization,accept:closureAccept};
+ const list='/organizations/'+org+'/data-received';
+ for(const [url,p_paged,p_after] of [[list,false,null],[path,true,null],[path+'/'+after,true,after]] as const){
+  const response=await fetch(base+url,{headers});
+  assert.equal(response.status,200);
+  assert.equal(response.headers.get('cache-control'),'no-store');
+  assert.deepEqual(calls.at(-1),['/rest/v1/rpc/tw_d2_received_closure',{p_org:org,p_paged,p_after}]);
+ }
+ assert.equal((await fetch(base+path,{headers:{accept:closureAccept}})).status,401);
+ assert.equal((await fetch(base+path+'?org='+org,{headers})).status,400);
+ assert.equal((await fetch(base+path+'/bad',{headers})).status,400);
+ assert.equal(calls.length,3);
+});
+test('disabled profile and old clients retain the existing read contract',async t=>{
+ for(const enabled of [false,true]){
+  const {base,calls}=await fixture(t,{receivedClosureEnabled:enabled,receivedPagesEnabled:true});
+  for(const accept of enabled?['application/json','*/*']: [closureAccept]){
+   assert.equal((await fetch(base+path,{headers:{authorization,accept}})).status,200);
+   assert.deepEqual(calls.at(-1),['/rest/v1/rpc/tw_d1_received_page',{p_org:org,p_after:null}]);
+  }
+ }
+});
+test('closure preference cannot override processing or paging gates',async t=>{
+ for(const disabled of ['dataProcessingEnabled','receivedPagesEnabled']){
+  const {base,calls}=await fixture(t,{receivedClosureEnabled:true,receivedPagesEnabled:true,[disabled]:false});
+  assert.equal((await fetch(base+path,{headers:{authorization,accept:closureAccept}})).status,503);
+  assert.equal(calls.length,0);
+ }
+});
+test('direct Worker forwards only the exact reviewed preference for staff lists',async()=>{
+ const origin='https://talaworks.ceintelly.com';
+ const gates=['API','PUBLIC_API','ORGANIZATION','GROUP_DIRECTORY','GROUP_INTAKE','DATA_INTAKE','DATA_PROCESSING','RECEIVED_PAGES'];
+ const base=Object.fromEntries(gates.map(g=>['TALAWORKS_WORKER_'+g+'_REVIEWED','true']));
+ const list='/organizations/'+org+'/data-received';
+ for(const [url,accept,enabled,expected] of [[path,closureAccept,true,closureAccept],
+  [list,closureAccept,true,closureAccept],[path+'/'+after,closureAccept,true,closureAccept],
+  [list,closureAccept,false,null],[path,'text/html',true,null],[list+'/'+org+'/'+after,closureAccept,true,null]] as const){
+  const request=new Request(API_ORIGIN+'/api/v1'+url,{headers:{origin,accept,authorization,'cf-connecting-ip':'192.0.2.1'}});
+  const env={...base,TALAWORKS_WORKER_RECEIVED_CLOSURE_REVIEWED:String(enabled),
+   TALAWORKS_AUTH_RATE_LIMITER:{limit:async()=>({success:true})}};
+  const result=await dispatchDirectApi(request,env,origin,async req=>{
+   assert.equal(req.headers.get('accept'),expected);
+   return Response.json({});
+  });
+  assert.equal(result.status,200);
+ }
 });

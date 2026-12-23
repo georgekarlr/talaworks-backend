@@ -82,3 +82,10 @@ test('email flows require separate explicit review',()=>{
   assert.equal(result?.recoveryEnabled,recovery==='true');
  }
 });
+
+test('received confirmation labels require their own review and the full processing chain',()=>{
+ const gates=['ORGANIZATION','GROUP_DIRECTORY','GROUP_INTAKE','DATA_INTAKE','DATA_PROCESSING','RECEIVED_CLOSURE'];
+ const review=Object.fromEntries(gates.map(g=>['TALAWORKS_WORKER_'+g+'_REVIEWED','true']));
+ assert.equal(readWorkerApiConfig({...fixture,...review})?.receivedClosureEnabled,true);
+ for(const key of Object.keys(review))assert.equal(readWorkerApiConfig({...fixture,...review,[key]:'false'})?.receivedClosureEnabled,false);
+});

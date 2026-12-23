@@ -28,7 +28,7 @@ export async function approvalFixture(required=true,documentCount=1){
  create role anon; create role authenticated; create role tw_attachment_service; create role tw_attachment_cleanup;
  create schema tw_identity; grant usage on schema tw_identity to authenticated;
  create table tw_identity.organizations(id uuid,status text default 'active');
- create table tw_identity.groups(org_id uuid,id uuid,status text,name text,revision integer default 1);
+ create table tw_identity.groups(org_id uuid,id uuid,status text,name text,revision integer default 1,owner_id uuid);
  create table tw_identity.intake_rule_versions(org_id uuid,group_id uuid,version int,metadata_fields jsonb,instructions text,repeat_policy text,published_by uuid,primary key(group_id,version),unique(org_id,group_id,version));
  create table tw_identity.group_intake_settings(org_id uuid,group_id uuid,instructions text,metadata_fields jsonb,eligibility_mode text default 'open_authenticated');
  create schema auth;
@@ -49,6 +49,9 @@ export async function approvalFixture(required=true,documentCount=1){
  create table tw_identity.approval_output_releases(draft_id uuid primary key,submission_id uuid unique,case_revision int,draft_revision int,released_by uuid);
  create table tw_identity.attachment_reservations(destination_id uuid,expected_bytes bigint,released_at timestamptz);
  create table roles(actor uuid,org_id uuid,group_id uuid,role_name text);
+ create view tw_identity.group_grants as select actor as principal_id,org_id,group_id,role_name as preset from public.roles;
+ create function tw_identity.member_of(uuid,uuid) returns boolean language sql stable as $$
+  select exists(select 1 from public.roles where org_id=$1 and actor=$2) $$;
  create function tw_identity.actor() returns uuid language sql stable as $$select current_setting('fixture.actor')::uuid$$;
  create function tw_identity.data_staff_role(uuid,uuid,uuid) returns text language sql stable as $$ select role_name from public.roles where org_id=$1 and group_id=$2 and actor=$3 $$;
  create function tw_identity.require_data_intake() returns void language plpgsql as $$begin return; end$$;
@@ -61,7 +64,7 @@ export async function approvalFixture(required=true,documentCount=1){
  `+functions('c3-group-intake','native_applicant_eligible')
  +functions('d1-data-intake','publish_data_rules','data_rule_for_applicant','data_form','validate_data_values',
     'data_submission_projection','data_create_draft','data_my_submission','data_my_list','data_draft_command')
- +functions('d1-data-processing','data_repeat_check','data_intake_control','data_set_intake','data_case_public_history','data_case_state','data_my_history','data_staff_command')
+ +functions('d1-data-processing','data_repeat_check','data_intake_control','data_set_intake','data_case_public_history','data_case_state','data_staff_list','data_my_history','data_staff_command')
  +functions('d2-approval-output-foundation','validate_approval_output_slots','guard_approval_output_rule')
  +functions('d2-output-staging','destination_charged_bytes','output_case_context','create_output_draft')
  +functions('d2-output-release','lock_output_draft','output_ready_for_release','guard_output_release_insert','approve_and_release_output','guard_approval_output_decision')
@@ -75,12 +78,14 @@ export async function approvalFixture(required=true,documentCount=1){
  create trigger approval_output_release_boundary before insert or update on tw_identity.data_case_workflow for each row execute function tw_identity.guard_approval_output_decision();`);
  await db.exec(source('d2-output-acknowledgment'));
  await db.exec(source('d2-approval-rule-publication'));
+ await db.exec(readFileSync(new URL('../docs/sql/d1-received-pages.sql',import.meta.url),'utf8'));
+ await db.exec(source('d2-received-closure'));
  await query("insert into roles values($1,$2,$3,'Owner'),($4,$2,$3,'Manager')",[owner,org,group,manager]);
  await query('insert into roles values($1,$2,$3,\'Approver\'),($4,$2,$3,\'Processor\')',[approver,org,group,processor]);
  await query("insert into tw_identity.principals values($1,'active')",[applicant]);
  await query("insert into tw_identity.identities values($1,'native_tala','talaworks://auth',$1::uuid::text,'active')",[applicant]);
  await query('insert into tw_identity.organizations values($1)',[org]);
- await query("insert into tw_identity.groups values($1,$2,'paused','Document requests')",[org,group]);
+ await query("insert into tw_identity.groups(org_id,id,status,name,owner_id) values($1,$2,'paused','Document requests',$3)",[org,group,owner]);
  await query('insert into tw_identity.group_intake_settings values($1,$2,$4,$3)',[org,group,JSON.stringify([{id:field,label:'Request',type:'short_text',required:false}]),'Fixture instructions']);
  await query('insert into tw_identity.attachment_destinations values($1,$2,$3,$4)',[destination,org,group,Math.max(1000,documentCount*120)]);
  const slots=[{slotId:slot,label:'Decision letter',minFiles:1,maxFiles:documentCount,maxBytes:1000,allowedMimeTypes:['application/pdf']}];
@@ -117,6 +122,8 @@ export async function approvalFixture(required=true,documentCount=1){
   await transition(owner,2,'open',true);
   await submit();
  }
+ const queue=(who=approver,paged=true,after=null,scope=org)=>run(who,
+  'select public.tw_d2_received_closure($1,$2,$3) v',[scope,after,paged],true);
  const detail=()=>run(approver,'select tw_identity.data_staff_detail($1,$2,$3) v',[org,group,id]);
  const staff=(command,revision,reason='Reviewed')=>run(approver,'select tw_identity.data_staff_command($1,$2,$3,$4,$5,$6) v',[org,group,id,revision,command,reason]);
  const outputs=(actor=approver,command)=>command?run(actor,'select tw_identity.service_output_command($1,$2) v',[id,JSON.stringify(command)]):run(actor,'select tw_identity.staff_output_status($1) v',[id]);
@@ -131,7 +138,7 @@ export async function approvalFixture(required=true,documentCount=1){
   return {kind:'approve_release',caseRevision,revision:2,draftId,reason:'Approved request',confirm:true};
  }
 
- async function listen(enabled=true){
+ async function listen(enabled=true,closure=false){
   const ownerToken="fixture-owner-editor-only";
   const staffToken='fixture-approver-token-only',applicantToken='fixture-applicant-token-only';
   const actor=token=>{
@@ -143,6 +150,9 @@ export async function approvalFixture(required=true,documentCount=1){
   const gateway={verify:actor,verifiedTransferActor:token=>({principalId:actor(token)}),
    rpc:async(name,token,p)=>{
     const who=actor(token);
+    if(name==='tw_d2_received_closure')return queue(who,p.p_paged,p.p_after,p.p_org);
+    if(name==='tw_d1_received_page')return run(who,'select public.tw_d1_received_page($1,$2) v',[p.p_org,p.p_after],true);
+    if(name==='tw_d1_received')return run(who,'select tw_identity.data_staff_list($1) v',[p.p_org]);
     if(name==='tw_d1_intake_control'||name==='tw_d1_set_intake'){
      assert.equal(p.p_org,org);assert.equal(p.p_group,group);
      return name==='tw_d1_intake_control'?control(who):transition(who,p.p_revision,p.p_command,p.p_confirm);
@@ -190,7 +200,7 @@ export async function approvalFixture(required=true,documentCount=1){
    async outputList(verify,submission){assert.equal(submission,id);return released((await verify()).principalId);},
    async outputDownload(){throw Error('No private file in this fixture');}
   };
-  const config={approvalRulePublicationEnabled:enabled,groupDirectoryEnabled:true,groupIntakeSettingsEnabled:true,dataIntakeEnabled:true,dataProcessingEnabled:true,attachmentPlanningEnabled:true};
+  const config={receivedClosureEnabled:closure,receivedPagesEnabled:closure,approvalRulePublicationEnabled:enabled,groupDirectoryEnabled:true,groupIntakeSettingsEnabled:true,dataIntakeEnabled:true,dataProcessingEnabled:true,attachmentPlanningEnabled:true};
   const server=createApp(config,
    async()=>{throw Error('External request');},files,undefined,{gateway});
   await new Promise((ok,fail)=>server.once('error',fail).listen(0,'127.0.0.1',ok));
@@ -198,7 +208,7 @@ export async function approvalFixture(required=true,documentCount=1){
   config.allowedOrigin=origin;
   return {origin,ownerToken,staffToken,applicantToken,stop:()=>new Promise(resolve=>{server.close(resolve);server.closeAllConnections();})};
  }
- return {org,group,field,get id(){return id;},get receipt(){return receipt;},form,mine,createDraft,draftCommand,owner,manager,destination,slots,ruleSettings,publish,control,transition,submit,applicant,approver,processor,other,query,scalar,detail,staff,outputs,released,history,acknowledge,stage,listen,close:()=>db.close()};
+ return {org,group,field,get id(){return id;},get receipt(){return receipt;},form,mine,createDraft,draftCommand,owner,manager,destination,slots,ruleSettings,publish,control,transition,submit,applicant,approver,processor,other,query,scalar,queue,detail,staff,outputs,released,history,acknowledge,stage,listen,close:()=>db.close()};
 }
 
 if(import.meta.main){
@@ -208,6 +218,14 @@ if(import.meta.main){
   try{
    assert.equal(await f.scalar("select has_function_privilege('anon','public.tw_d2_acknowledge_output(uuid,uuid,uuid,boolean)','execute') v"),false);
    assert.equal(await f.scalar("select has_table_privilege('authenticated','tw_identity.output_receipts','select,insert,update,delete') v"),false);
+   assert.equal(await f.scalar("select has_function_privilege('anon','public.tw_d2_received_closure(uuid,uuid,boolean)','execute') v"),false);
+   for(const who of [f.applicant,f.other])await assert.rejects(f.queue(who),/Access denied/);
+   await assert.rejects(f.queue(f.approver,true,null,randomUUID()),/Access denied/);
+   await assert.rejects(f.queue(f.approver,true,randomUUID()),/Refresh received list/);
+   await assert.rejects(f.queue(f.approver,false,f.id),/Invalid received boundary/);
+   const initial=await f.queue();
+   assert.equal(initial.items[0].state,'received');
+   assert.equal('closureStatus' in initial.items[0],false);
    assert.equal((await f.history()).workflow.state,'received');
    await f.staff('start_review',3);
    const command=await f.stage();
@@ -226,6 +244,11 @@ if(import.meta.main){
    assert.equal((await f.released()).items.length,count);
    const {workflow}=await f.history();
    assert.equal(workflow.decision,'approved');
+   const row={...initial.items[0],state:'approved',closureStatus:required?'awaiting_confirmation':'not_required'};
+   for(const who of [f.owner,f.approver,f.processor]){
+    assert.deepEqual(await f.queue(who),{items:[row],nextAfter:null});
+    assert.deepEqual(await f.queue(who,false),{items:[row]});
+   }
    if(required){
     const {releaseId,acknowledgedAt}=workflow.outputReceipt;
     assert.equal(acknowledgedAt,null);
@@ -253,6 +276,7 @@ if(import.meta.main){
     await availability('true');
     const ack=await f.acknowledge(f.applicant,releaseId);
     assert.ok(ack.workflow.outputReceipt.acknowledgedAt);
+    assert.deepEqual((await f.queue()).items,[{...row,closureStatus:'confirmed'}]);
     await availability('false');
     assert.deepEqual(await f.acknowledge(f.applicant,releaseId),ack);
     assert.equal(await f.scalar("select count(*)::int v from tw_identity.audit where event='output_acknowledged'"),1);
@@ -261,10 +285,49 @@ if(import.meta.main){
     await assert.rejects(f.acknowledge(f.applicant,randomUUID()),/Release unavailable/);
    }
    await f.staff('close',5);
+   assert.deepEqual((await f.queue()).items,[{...initial.items[0],state:'closed'}]);
+   await f.query('delete from roles where actor=$1',[f.processor]);
+   await assert.rejects(f.queue(f.processor),/Access denied/);
+   console.log('PASS private closure status, authorized groups and revocation',required);
    const closed=(await f.history()).workflow;
    assert.equal(closed.state,'closed');assert.equal(closed.decision,'approved');
    assert.deepEqual(closed.history.map(x=>x.state),['in_review','approved','closed']);
    console.log('PASS review, rollback, private release, '+(required?'owner-only acknowledgment and duplicate protection':'unconfigured receipt omitted')+', closure');
   }finally{await f.close();}
  }
+}
+
+// Exercise the page boundary with the same timestamps, then change only
+// receipt state. No submission details should be added to the queue.
+if(import.meta.main){
+ const f=await approvalFixture(true,1);
+ try{
+  await f.staff('start_review',3);
+  await f.outputs(f.approver,await f.stage());
+  await f.query(`insert into tw_identity.data_submissions
+   (org_id,group_id,applicant_id,rule_version,creation_key,status,submitted_at,receipt_id,metadata_values)
+   select $1,$2,$3,1,gen_random_uuid(),'submitted',now()+interval '1 day',gen_random_uuid(),'{"private":true}'
+   from generate_series(1,100)`,[f.org,f.group,f.applicant]);
+  const first=await f.queue();
+  assert.equal(first.items.length,100);
+  assert.equal(first.nextAfter,first.items.at(-1).submissionId);
+  assert.deepEqual(first.items,(await f.queue(f.approver,false)).items);
+  assert.ok(first.items.every(row=>!('closureStatus' in row)&&!('metadata_values' in row)&&!('values' in row)));
+  const older=()=>f.queue(f.approver,true,first.nextAfter);
+  const pending=await older();
+  assert.equal(pending.nextAfter,null);
+  assert.equal(pending.items.length,1);
+  assert.equal(pending.items[0].submissionId,f.id);
+  assert.equal(pending.items[0].closureStatus,'awaiting_confirmation');
+  await f.acknowledge(f.applicant,(await f.history()).workflow.outputReceipt.releaseId);
+  assert.deepEqual((await older()).items,[{...pending.items[0],closureStatus:'confirmed'}]);
+  assert.deepEqual(await f.queue(),first);
+  await f.query("insert into tw_identity.data_case_workflow(submission_id,state,decision) values ($1,'rejected','rejected')",[first.items[0].submissionId]);
+  assert.equal((await f.queue()).items[0].closureStatus,'not_required');
+  // Membership in the same organization without access to this group.
+  await f.query("insert into public.roles values($1,$2,$3,'Viewer')",[f.other,f.org,randomUUID()]);
+  assert.deepEqual(await f.queue(f.other),{items:[],nextAfter:null});
+  await assert.rejects(f.queue(f.other,true,first.nextAfter),/Refresh received list/);
+  console.log('PASS confirmation on an older page, tied dates, rejection and group isolation');
+ }finally{await f.close();}
 }
