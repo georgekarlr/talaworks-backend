@@ -4,7 +4,7 @@ export {compatibilityBaseDispatch} from './subscriptions-entry.mjs';
 
 export default {
  fetch(request,env,ctx){
-  if(['/api/v1/intake-policy','/api/v1/form-design','/api/v1/form-runtime','/api/v1/connected-outcomes','/api/v1/case-activity'].includes(new URL(request.url).pathname))return intakePolicy(request,env);
+  if(['/api/v1/group-dashboard','/api/v1/intake-policy','/api/v1/form-design','/api/v1/form-runtime','/api/v1/connected-outcomes','/api/v1/case-activity'].includes(new URL(request.url).pathname))return intakePolicy(request,env);
   return api.fetch(request,env,ctx);
  }
 };

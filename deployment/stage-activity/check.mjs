@@ -26,6 +26,7 @@ const mf=new Miniflare({
     if(new URL(req.url).origin!==database)return new Response(null,{status:403});
     if(redirect)return Response.redirect('https://other.example.test/',307);
     const {p_input:{organizationId,groupId,groupRevision,submissionId}}=await req.json();
+    if(req.url.endsWith('/tw_group_dashboard_v1'))return Response.json({organizationId,groupId,action:'read',revision:groupRevision,cases:[],privateMarker:'hidden'});
     if(req.url.endsWith('/tw_case_activity_v1'))return Response.json({organizationId,groupId,submissionId,revision:1,messages:[],visits:[],privateMarker:'hidden'});
     if(req.url.endsWith('/tw_connected_outcomes_v1'))return Response.json({organizationId,groupId,revision:1,version:1,links:[],privateMarker:'hidden'});
     if(submissionId)return Response.json({organizationId,groupId,submissionId,revision:1,ruleVersion:1,
@@ -45,8 +46,8 @@ try{
     assert.equal(requests.length,0);
   }
   console.log('PASS output route preflight and anonymous denial');
-  for(const [path,rpc] of [['case-activity','tw_case_activity_v1'],['connected-outcomes','tw_connected_outcomes_v1'],['intake-policy','tw_intake_policy_v1'],['form-design','tw_form_design_v1'],['form-runtime','tw_form_runtime_v1']]){
-    const input={action:path==='connected-outcomes'?'links':'read',organizationId:randomUUID(),groupId:randomUUID(),...(['case-activity','form-runtime'].includes(path)?{submissionId:randomUUID(),expectedRevision:1}:{}),...(path==='form-design'?{groupRevision:2}:{})};
+  for(const [path,rpc] of [['group-dashboard','tw_group_dashboard_v1'],['case-activity','tw_case_activity_v1'],['connected-outcomes','tw_connected_outcomes_v1'],['intake-policy','tw_intake_policy_v1'],['form-design','tw_form_design_v1'],['form-runtime','tw_form_runtime_v1']]){
+    const input={action:path==='connected-outcomes'?'links':'read',organizationId:randomUUID(),groupId:randomUUID(),...(['case-activity','form-runtime'].includes(path)?{submissionId:randomUUID(),expectedRevision:1}:{}),...(['form-design','group-dashboard'].includes(path)?{groupRevision:2}:{})};
     for(redirect of [false,true]){
       requests.length=0;
       const response=await mf.dispatchFetch(api+path,{method:'POST',

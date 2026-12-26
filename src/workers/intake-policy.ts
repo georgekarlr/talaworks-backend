@@ -10,6 +10,7 @@ type Env={
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 export async function intakePolicy(request:Request,env:Env,http=fetch){
  const url=new URL(request.url),origin=request.headers.get('origin');
+ const dashboard=url.pathname==='/api/v1/group-dashboard';
  const activity=url.pathname==='/api/v1/case-activity';
  const outcome=url.pathname==='/api/v1/connected-outcomes';
  const runtime=url.pathname==='/api/v1/form-runtime';
@@ -18,11 +19,11 @@ export async function intakePolicy(request:Request,env:Env,http=fetch){
  const error=(status:number,code:string)=>Response.json({error:code},{status,headers});
  const unavailable=()=>error(503,'SERVICE_UNAVAILABLE');
  if(!origin||origin!==env.FRONTEND_ORIGIN||url.search||url.origin!=='https://talaworks-api.ceintelly.com'
-    ||(!activity&&!outcome&&!runtime&&!design&&url.pathname!=='/api/v1/intake-policy'))return error(403,'ACCESS_DENIED');
+    ||(!dashboard&&!activity&&!outcome&&!runtime&&!design&&url.pathname!=='/api/v1/intake-policy'))return error(403,'ACCESS_DENIED');
  headers.set('access-control-allow-origin',origin);
  if([env.TALAWORKS_WORKER_API_REVIEWED,env.TALAWORKS_WORKER_PUBLIC_API_REVIEWED,
     env.TALAWORKS_WORKER_GROUP_DIRECTORY_REVIEWED,env.TALAWORKS_WORKER_GROUP_INTAKE_REVIEWED].some(v=>v!=='true'))return unavailable();
- if((activity||runtime||outcome)&&(env.TALAWORKS_WORKER_DATA_INTAKE_REVIEWED!=='true'||env.TALAWORKS_WORKER_DATA_PROCESSING_REVIEWED!=='true'))return unavailable();
+ if((dashboard||activity||runtime||outcome)&&(env.TALAWORKS_WORKER_DATA_INTAKE_REVIEWED!=='true'||env.TALAWORKS_WORKER_DATA_PROCESSING_REVIEWED!=='true'))return unavailable();
  if(request.method==='OPTIONS'&&request.headers.get('access-control-request-method')==='POST'){
   headers.set('access-control-allow-methods','POST');
   headers.set('access-control-allow-headers','authorization,content-type,x-talaworks-contract');
@@ -41,7 +42,10 @@ export async function intakePolicy(request:Request,env:Env,http=fetch){
   if('status' in normalized)return error(normalized.status,normalized.code);
   const input=await normalized.request.json().catch(()=>null);
   if(!input||!uuid.test(input.organizationId)||!uuid.test(input.groupId))return error(400,'INVALID_REQUEST');
-  if(activity){
+  if(dashboard){
+   if(!['read','publish','storage','assign','takeover'].includes(input.action)||!Number.isSafeInteger(input.groupRevision)||
+      (input.action!=='read'&&input.confirm!==true))return error(400,'INVALID_REQUEST');
+  }else if(activity){
    if(!uuid.test(input.submissionId)||!['read','send','continue'].includes(input.action)||
     (input.action!=='read'&&(!Number.isSafeInteger(input.expectedRevision)||!uuid.test(input.requestId)))||
     (input.action==='continue'&&input.confirm!==true))return error(400,'INVALID_REQUEST');
@@ -56,7 +60,7 @@ export async function intakePolicy(request:Request,env:Env,http=fetch){
   }else if(!['read','save'].includes(input.action)
     ||(input.action==='save'&&(!Number.isSafeInteger(input.expectedRevision)||!(design?input.definition:input.policy))))return error(400,'INVALID_REQUEST');
   if(design&&!Number.isSafeInteger(input.groupRevision))return error(400,'INVALID_REQUEST');
-  const rpc=activity?'tw_case_activity_v1':outcome?'tw_connected_outcomes_v1':runtime?'tw_form_runtime_v1':design?'tw_form_design_v1':'tw_intake_policy_v1';
+  const rpc=dashboard?'tw_group_dashboard_v1':activity?'tw_case_activity_v1':outcome?'tw_connected_outcomes_v1':runtime?'tw_form_runtime_v1':design?'tw_form_design_v1':'tw_intake_policy_v1';
   const r=await http(env.SUPABASE_URL+'/rest/v1/rpc/'+rpc,{
    method:'POST',redirect:'manual',cache:'no-store',signal:AbortSignal.timeout(10000),
    headers:{authorization:bearer,apikey:env.SUPABASE_PUBLISHABLE_KEY,'content-type':'application/json'},
@@ -75,9 +79,15 @@ export async function intakePolicy(request:Request,env:Env,http=fetch){
    if(/^22/.test(result?.code))return error(400,'INVALID_REQUEST');
    return unavailable();
   }
-  if(result?.organizationId!==input.organizationId||result?.groupId!==input.groupId||(!activity&&!outcome&&!runtime&&!design&&!result.policy)||
+  if(result?.organizationId!==input.organizationId||result?.groupId!==input.groupId||(!dashboard&&!activity&&!outcome&&!runtime&&!design&&!result.policy)||
      !Number.isSafeInteger(result.revision))return unavailable();
   const {organizationId,groupId,revision,policy,received,serverTime,definition,groupRevision}=result;
+  if(dashboard){
+   if(result.action!==input.action||(input.action==='read'&&(revision!==input.groupRevision||
+      !Array.isArray(result.cases)||result.cases.length>20)))return unavailable();
+   const {action,version,page,minutes,counts,cases,storage,draft,published,events,pending,audience}=result;
+   return Response.json({organizationId,groupId,revision,action,version,page,minutes,counts,cases,storage,draft,published,events,pending,audience},{headers});
+  }
   if(activity){
    const {submissionId,canSend,activeId,group,messages,visits,before,success,message,next,childId,childStatus,ready}=result;
    if(submissionId!==input.submissionId||!Array.isArray(messages)||messages.length>25||!Array.isArray(visits)||visits.length>24)return unavailable();
