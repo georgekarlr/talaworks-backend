@@ -86,5 +86,67 @@ test('workspace access, revisions, assignment races and elastic capacity',async(
  await assert.rejects(call({groupRevision:5,action:'storage',mode:'fixed',amount:'1',confirm:true}));
  await db.exec('update tw_identity.attachment_reservations set released_at=now()');
  assert.equal((await call({groupRevision:5})).storage.assigned,'1');
+ // A second live revision changes the repeat rule and the entire document slot.
+ const oldSlot=id(),newSlot=id(),newDraft=id();
+ const slots=slotId=>JSON.stringify([{slotId,label:'Proof',allowedMimeTypes:['application/pdf'],minFiles:0,maxFiles:1,maxBytes:1000}]);
+ const scalar=async sql=>(await db.query(sql)).rows[0].value;
+ await db.exec(`
+ create table tw_identity.intake_policy_v1(org_id uuid,group_id uuid,starts_at timestamptz,ends_at timestamptz,maximum int,used int);
+ alter table tw_identity.stage_visits_v1 add child_id uuid;
+ insert into tw_identity.intake_policy_v1 values('${o}','${g}',null,null,2,0);
+ insert into tw_identity.group_attachment_plans values('${o}','${g}','talaworks_managed','${slots(oldSlot)}','${d}');
+ insert into tw_identity.attachment_rule_versions values('${o}','${g}',1,'${slots(oldSlot)}','talaworks_managed','${d}'),
+  ('${o}','${g}',2,'${slots(oldSlot)}','talaworks_managed','${d}');
+ update tw_identity.form_design_v1 set definition='{"forms":[{"title":"Revised","items":[{"slot":${slots(newSlot).slice(1,-1)}}]}]}', revision=3;
+ create or replace function tw_identity.publish_data_rules(uuid,uuid,int,text) returns void language sql as $$
+  insert into tw_identity.intake_rule_versions(org_id,group_id,version,interactive_definition,repeat_policy)
+  select $1,$2,3,definition,$4 from tw_identity.form_design_v1;
+  update tw_identity.groups set revision=revision+1 where id=$2$$;
+ create function tw_identity.attachment_plan_save(uuid,uuid,int,jsonb) returns void language sql as $$
+  update tw_identity.group_attachment_plans set slots=$4->'slots' where group_id=$2;
+  update tw_identity.groups set revision=revision+1 where id=$2$$;
+ create function tw_identity.publish_attachment_rules(uuid,uuid,int,boolean) returns void language sql as $$
+  insert into tw_identity.attachment_rule_versions select org_id,group_id,3,slots,mode,destination_id from tw_identity.group_attachment_plans;
+  update tw_identity.groups set revision=revision+1 where id=$2$$;
+ `);
+ // Exercise the actual migration against small projections of the pre-existing gates.
+ const predicate=(p,v)=>`select exists(select 1 from tw_identity.attachment_rule_versions ${v}
+  join tw_identity.group_attachment_plans ${p} on ${p}.org_id=${v}.org_id and ${p}.group_id=${v}.group_id
+   and ${p}.mode=${v}.mode and ${p}.destination_id=${v}.destination_id and ${p}.slots=${v}.slots
+  where ${v}.rule_version=$1)`;
+ const gates=['my_attachment_readiness','my_attachment_status','reserve_attachment','attachment_transfer_context','require_committed_file_slots','case_activity_v1'];
+ await db.exec(gates.map(n=>`create function tw_identity.${n}(int) returns boolean language sql as $$
+  ${n==='case_activity_v1'?predicate('gp','ar'):predicate('p','v')}$$;`).join('\n')+`
+ create function tw_identity.intake_admit_v1() returns trigger language plpgsql as $$
+ declare policy tw_identity.intake_policy_v1%rowtype;
+ begin
+  select * into policy from tw_identity.intake_policy_v1;
+  if new.status='submitted' and policy.maximum is not null and not exists(select from tw_identity.stage_visits_v1 where child_id=new.id) then
+   update tw_identity.intake_policy_v1 set used=used+1;
+  end if;
+  return new;
+ end $$;`);
+ await db.exec(read('docs/sql/pending-flow-revisions.sql'));
+ const changePlan="update tw_identity.group_attachment_plans set slots='[]'";
+ await assert.rejects(db.exec(changePlan),/Finish current/);
+ const next={...publish,groupRevision:5,version:2,design:3,repeat:'no_repeat'};
+ await assert.rejects(call({...next,design:2}));
+ await call(next);
+ await assert.rejects(call(next));
+ await assert.rejects(db.exec(changePlan),/Finish current/);
+ assert.equal(await scalar('select first_version as value from tw_identity.live_revisions_v1 where version=3'),1);
+ assert.equal(await scalar('select repeat_policy as value from tw_identity.intake_rule_versions where version=3'),'no_repeat');
+ assert.equal(await scalar("select slots->0->>'slotId' as value from tw_identity.attachment_rule_versions where rule_version=1"),oldSlot);
+ assert.equal(await scalar("select slots->0->>'slotId' as value from tw_identity.attachment_rule_versions where rule_version=3"),newSlot);
+ await db.exec(`create trigger admit before update of status on tw_identity.data_submissions for each row execute function tw_identity.intake_admit_v1();
+ update tw_identity.data_submissions set status='submitted' where id='${draft}'`);
+ assert.equal(await scalar('select used as value from tw_identity.intake_policy_v1'),0);
+ await db.exec(`insert into tw_identity.data_submissions(id,org_id,group_id,applicant_id,rule_version,status)
+  values('${newDraft}','${o}','${g}','${worker}',3,'draft');
+  update tw_identity.data_submissions set status='submitted' where id='${newDraft}'`);
+ assert.equal(await scalar('select used as value from tw_identity.intake_policy_v1'),1);
+ for(const gate of gates)assert.equal(await scalar('select tw_identity.'+gate+'(1) as value'),true);
+ await db.exec('update tw_identity.live_revisions_v1 set first_version=2 where version=3');
+ for(const gate of gates)assert.equal(await scalar('select tw_identity.'+gate+'(1) as value'),false);
  }finally{await db.close();}
 });
