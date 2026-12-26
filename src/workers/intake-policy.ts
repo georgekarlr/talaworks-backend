@@ -43,7 +43,7 @@ export async function intakePolicy(request:Request,env:Env,http=fetch){
   const input=await normalized.request.json().catch(()=>null);
   if(!input||!uuid.test(input.organizationId)||!uuid.test(input.groupId))return error(400,'INVALID_REQUEST');
   if(dashboard){
-   if(!['read','publish','storage','assign','takeover'].includes(input.action)||!Number.isSafeInteger(input.groupRevision)||
+   if(!['read','publish','storage','assign','takeover','stage_access'].includes(input.action)||!Number.isSafeInteger(input.groupRevision)||
       (input.action!=='read'&&input.confirm!==true))return error(400,'INVALID_REQUEST');
   }else if(activity){
    if(!uuid.test(input.submissionId)||!['read','send','continue'].includes(input.action)||
