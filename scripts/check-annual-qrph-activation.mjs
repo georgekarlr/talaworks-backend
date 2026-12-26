@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {createHmac,randomBytes,randomUUID} from 'node:crypto';
 import {annualTestStore} from './annual-checkout-fixture.mjs';
 import {verifySandbox} from './check-annual-qrph-sandbox.mjs';
-import {receivePaymongo,paymongoPath} from '../src/workers/paymongo-webhook.mjs';
+import {receivePaymongo,paymongoPath} from '../tests/fixtures/paymongo-webhook.mjs';
 import {paidEvent,AwaitingNotification} from '../src/billing/annual-checkout-service.ts';
 import {stepSql,settleSql} from '../src/billing/annual-payment-flow.ts';
 

@@ -1,7 +1,7 @@
 // Existing API-only serving boundary. Hosted storage remains deliberately
 // unregistered until independently enforceable activation prerequisites exist.
 import {httpServerHandler} from 'cloudflare:node';
-import {createApp,type AnnualCommand} from '../http/app.ts';
+import {createApp} from '../http/app.ts';
 import {readWorkerApiConfig} from './api-config.ts';
 import {deviceAction} from './device-session.mjs';
 import {emailAccountRoute} from './email-account-routes.ts';
@@ -15,14 +15,14 @@ import {CredentialInitializationError} from '../http/credentials.ts';
 import {nativeIdentityProbe,type InitializationStage} from './native-identity-probe.ts';
 import {denyUnactivatedStorage,guardStorageFreeCapabilityResponse} from './production-storage-boundary.ts';
 const unavailableFetch:typeof fetch=async()=>{throw Error('WORKER_RUNTIME_NOT_CONFIGURED');};
-export function createCompatibilityWorker(env:Record<string,unknown>,checkout?:AnnualCommand){
+export function createCompatibilityWorker(env:Record<string,unknown>){
   const config=readWorkerApiConfig(env);
   function createRuntime(){
     let initialization:InitializationStage=config?'credentialInitialization':'configuration';
     if(config){try{
      const identity=createIdentityRuntime(config);
      initialization='httpAdapter';
-     const server=createApp(config,fetch,undefined,undefined,identity,undefined,checkout);
+     const server=createApp(config,fetch,undefined,undefined,identity);
      return {server,identity,active:true,initialization:'initialized' as const};
     }catch(error){if(error instanceof CredentialInitializationError)initialization=error.stage;/* Never log key or provider configuration. */}}
     const identity=createIdentityRuntime(undefined,unavailableFetch);

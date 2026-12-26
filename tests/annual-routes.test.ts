@@ -26,9 +26,9 @@ test('payment history is a scoped authenticated read only',()=>{
   assert.equal(allowedRpcPath('/rest/v1/rpc/'+fn,'session'),false);
 });
 
-test('owner checkout accepts POST only on the exact organization route',()=>{
+test('the former owner checkout route is unavailable even for a valid organization',()=>{
  const path='/api/v1/organizations/12345678-1234-4012-8111-123456789012/annual-checkout';
- assert.deepEqual(organizationMethods(path),['POST']);
+ assert.equal(organizationMethods(path),undefined);
  for(const p of [path+'/',path+'/settle',path+'?owner=other',path.replace('12345678-','../'),path.replace('annual-','%61nnual-')])
   assert.equal(organizationMethods(p),undefined);
  for(const fn of ['owner_command_v1','process_v1'])

@@ -1,7 +1,8 @@
-import {annualMethods} from '../billing/qrph.ts';
-import {createAnnualCheckoutService} from '../billing/annual-checkout-service.ts';
-import {privateAnnualQuery,type AnnualStore} from '../billing/annual-store.ts';
-import {reconcileAnnualBatch} from '../billing/annual-reconciliation.ts';
+// Offline fixture only. Never deploy this module.
+import {annualMethods} from '../../src/billing/qrph.ts';
+import {createAnnualCheckoutService} from '../../src/billing/annual-checkout-service.ts';
+import {privateAnnualQuery,type AnnualStore} from '../../src/billing/annual-store.ts';
+import {reconcileAnnualBatch} from '../../src/billing/annual-reconciliation.ts';
 
 type Create=Parameters<typeof createAnnualCheckoutService>;
 type Checkout=ReturnType<typeof createAnnualCheckoutService>['annualCheckout'];
@@ -27,13 +28,13 @@ function billing(env:Bindings,http:typeof fetch){
   return {service,db,merchantReference};
 }
 
-export async function privateCheckout(env:Bindings,owner:Parameters<Checkout>[0],command:Parameters<Checkout>[1],http=fetch){
+export async function privateCheckout(env:Bindings,owner:Parameters<Checkout>[0],command:Parameters<Checkout>[1],http:typeof fetch){
   if(env.TALAWORKS_ANNUAL_CHECKOUT_REVIEWED!=='true')return unavailable();
   try{return await billing(env,http).service.annualCheckout(owner,command);}
   catch{return unavailable();}
 }
 
-export async function scheduledReconciliation(env:Bindings,http=fetch){
+export async function scheduledReconciliation(env:Bindings,http:typeof fetch){
   if(env.TALAWORKS_RECONCILIATION_REVIEWED!=='true')return {state:'disabled'} as const;
   try{
     const {service,db,merchantReference}=billing(env,http);

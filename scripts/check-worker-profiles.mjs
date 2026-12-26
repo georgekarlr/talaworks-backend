@@ -13,7 +13,8 @@ function profile(name,entry){
  assert.equal(output.entryPoint,entry);
  return {meta,output};
 }
-for(const [name,entry,annual,storage] of [
+const baseline=new Map();
+for(const [name,entry,alias,storage] of [
  ['compatibility','compatibility-entry',false,false],
  ['canonical-review','canonical-production-entry',false,true],
  ['annual','annual-compatibility-entry',true,false],
@@ -26,15 +27,14 @@ for(const [name,entry,annual,storage] of [
   if(storage)assert.ok(output.inputs[source]?.bytesInOutput>0,name+' missing '+source);
   else assert.ok(!Object.hasOwn(meta.inputs,source),name+' includes '+source);
  }
- if(!annual){
+ assert.ok(!output.exports.includes('AnnualCheckoutReader'));
+ if(!alias){
   assertInactiveBillingBundle(meta,path);
-  assert.ok(!output.exports.includes('AnnualCheckoutReader'));
+  baseline.set(storage,Object.keys(meta.inputs).sort());
   continue;
  }
- assert.deepEqual([...output.exports].sort(),['AnnualCheckoutReader','default']);
- for(const path of ['src/workers/annual-checkout-reader.mjs','src/workers/paymongo-webhook.mjs',
-  'src/workers/annual-owner-edge.ts','src/http/annual-checkout.ts','src/billing/qrph.ts']){
-  assert.ok(output.inputs[path]?.bytesInOutput>0,'Missing annual implementation '+path);
- }
+ // Review aliases may add their entry module and nothing else.
+ assert.deepEqual(output.exports,['default']);
+ assert.deepEqual(Object.keys(meta.inputs).filter(input=>input!==path).sort(),baseline.get(storage));
 }
-console.log('PASS four Worker profiles preserve annual and storage boundaries.');
+console.log('PASS all Worker profiles exclude payment implementations and preserve storage boundaries.');

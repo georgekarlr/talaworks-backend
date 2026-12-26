@@ -33,15 +33,15 @@ export async function checkAnnualProfiles(Miniflare,bindings){
  const sessionId='30000000-0000-4000-8000-000000000004';
  const submissionId='30000000-0000-4000-8000-000000000005';
  const unknownId='30000000-0000-4000-8000-000000000006';
- for(const [file,annual,storage,patch,staff=false] of [
-  ['worker.mjs',false,false,{}],['annual-review.mjs',true,false,{}],
-  [combined,true,false,{TALAWORKS_USER_STORAGE_RELEASE:'off'}],
-  [combined,true,false,{TALAWORKS_USER_STORAGE_INTEGRATION_REVIEWED:'false'}],
-  [combined,true,false,{TALAWORKS_CANONICAL_DESTINATION_MANIFEST:'[]'}],
-  [combined,true,false,{TALAWORKS_MACHINE_PASSWORD:'synthetic'}],
-  [combined,true,true,{}],
-  [combined,true,true,{},true],
-  [combined,true,true,{TALAWORKS_ANNUAL_CHECKOUT_REVIEWED:'false'}]
+ for(const [file,storage,patch,staff=false] of [
+  ['worker.mjs',false,{}],['annual-review.mjs',false,{}],
+  [combined,false,{TALAWORKS_USER_STORAGE_RELEASE:'off'}],
+  [combined,false,{TALAWORKS_USER_STORAGE_INTEGRATION_REVIEWED:'false'}],
+  [combined,false,{TALAWORKS_CANONICAL_DESTINATION_MANIFEST:'[]'}],
+  [combined,false,{TALAWORKS_MACHINE_PASSWORD:'synthetic'}],
+  [combined,true,{}],
+  [combined,true,{},true],
+  [combined,true,{TALAWORKS_ANNUAL_CHECKOUT_REVIEWED:'false'}]
  ]){
   const calls=[];
   const config={...bindings,...storageBindings(destinationId,staff),...patch};
@@ -117,17 +117,17 @@ export async function checkAnnualProfiles(Miniflare,bindings){
     assert.ok(calls.splice(0).every(path=>['/auth/v1/user','/rest/v1/rpc/tw_c2_session'].includes(path)));
    }
    const webhook=base+'/webhooks/paymongo';
-   assert.equal((await mf.dispatchFetch(webhook)).status,annual?405:503);
+   assert.equal((await mf.dispatchFetch(webhook)).status,503);
    assert.equal((await mf.dispatchFetch(webhook,{method:'POST'})).status,503);
    assert.deepEqual(calls,[]);
    const path=base+'/organizations/'+org;
    const status=await mf.dispatchFetch(path+'/annual-payment',{headers});
    assert.equal(status.status,200);
    assert.deepEqual(await status.json(),{organizationId:org,currency:'PHP'});
-   const checkout=await mf.dispatchFetch(path+'/annual-checkout',{method:'POST',headers:{...headers,'content-type':'application/json'},body:'{}'});
+   const checkout=await mf.dispatchFetch(path+'/annual-checkout',{method:'POST',headers:{...headers,'content-type':'application/json','content-length':'2'},body:'{}'});
    assert.equal(checkout.status,503);
-   assert.deepEqual(calls,['/auth/v1/user','/rest/v1/rpc/tw_c2_annual_payment_status',...(patch.TALAWORKS_ANNUAL_CHECKOUT_REVIEWED==='false'?[]:['/auth/v1/user'])]);
+   assert.deepEqual(calls,['/auth/v1/user','/rest/v1/rpc/tw_c2_annual_payment_status']);
   }finally{await mf.dispose();}
  }
- console.log('PASS annual webhook isolation, read-only billing, storage gates, interrupted upload recovery, applicant and staff uploads, release, verified download and applicant confirmation');
+ console.log('PASS removed webhook and checkout, read-only billing, storage gates, interrupted upload recovery, applicant and staff uploads, release, verified download and applicant confirmation');
 }

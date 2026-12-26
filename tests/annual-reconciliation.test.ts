@@ -5,7 +5,7 @@ import {readFileSync} from 'node:fs';
 import {randomUUID} from 'node:crypto';
 import {reconcileAnnualBatch} from '../src/billing/annual-reconciliation.ts';
 import {annualStore,privateAnnualQuery} from '../src/billing/annual-store.ts';
-import {scheduledReconciliation,privateCheckout} from '../src/workers/private-annual-runtime.ts';
+import {scheduledReconciliation,privateCheckout} from './fixtures/private-annual-runtime.ts';
 
 function journal(){
   const db=new DatabaseSync(':memory:');

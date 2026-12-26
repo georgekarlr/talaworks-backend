@@ -1,3 +1,5 @@
+> **Historical release.** Use the [manual-only production instructions](../manual-only/) for deployment and recovery. Older modules and bindings are incompatible with the retired payment infrastructure.
+
 # Private file handling in the production API
 
 On 23 December 2026, Worker version 40 added the user-session storage adapter to version 39. The five original modules, including the payment notification handler and annual reader, are unchanged. The new entry point preserves both named exports. The existing bindings are retained with one additional binding, TALAWORKS_STORAGE_RATE_LIMITER, set to 20 requests per 60 seconds in namespace 2026122302.

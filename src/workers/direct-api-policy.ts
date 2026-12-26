@@ -108,8 +108,6 @@ export async function dispatchDirectApi(request:Request,env:Bindings,frontend:st
   const organization=organizationMethods(path);
   const orgOn=env.TALAWORKS_WORKER_ORGANIZATION_REVIEWED==='true';
   if(organization&&!orgOn)return unavailable();
-  if(organization&&path.endsWith('/annual-checkout')&&
-    (!publicOn||origin!==frontend||env.TALAWORKS_ANNUAL_CHECKOUT_REVIEWED!=='true'))return unavailable();
   const group=groupRoute(path),groups=groupReview(env);
   if(group&&!groups[group.feature])return unavailable();
   const data=dataRoute(path),features=dataReview(env);

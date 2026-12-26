@@ -1,3 +1,5 @@
+> **Historical release.** Use the [manual-only production instructions](../manual-only/) for deployment and recovery. Older modules and bindings are incompatible with the retired payment infrastructure.
+
 # Manual organization subscriptions
 
 Superadmins can activate one 12-month term for an active organization and change the included staff and storage quantities during that term. Changes keep the original expiry. The role covers subscription administration only and does not give access to submissions, files or role management. External payment handling remains outside TalaWorks. No PayMongo checkout, charge, invoice or receipt is produced.
@@ -23,4 +25,4 @@ esbuild deployment/subscriptions/subscription-handler.mjs --bundle --format=esm 
 
 Version 42 uses esbuild 0.25.12 for the handler. Keep all seven [version 40 modules](../private-storage/SHA256SUMS) unchanged. Add the bundled handler and the subscriptions entry module as the main module. Preserve the existing named exports, compatibility settings and bindings. The only added binding is TALAWORKS_SUBSCRIPTION_ADMIN_REVIEWED set to true. Verify the deployed modules against both checksum lists. Version 43 replaces the embedded session handler as described in the [session release](../session/README.md). Use the frontend subscription admin browser test to check the settings flow with intercepted requests.
 
-To suspend administrative changes, disable the affected admin registry entries or revoke authenticated execution on both the public and identity subscription admin functions. Disabling the Worker alone does not revoke database permissions. If needed, restore the previous Worker version. Keep the subscription records and capacity projections intact to preserve active access and support reconciliation.
+To suspend administrative changes, disable the affected admin registry entries or revoke authenticated execution on both the public and identity subscription admin functions. Disabling the Worker alone does not revoke database permissions. If needed, use the verified manual-only release. Keep the subscription records and capacity projections intact to preserve active access and support reconciliation.

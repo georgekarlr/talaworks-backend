@@ -9,10 +9,10 @@ import {DatabaseSync} from 'node:sqlite';
 import {reviewedAnnualCheckout} from '../src/workers/annual-billing-boundary.ts';
 import {bindCheckout} from '../src/http/annual-checkout.ts';
 import {createApp} from '../src/http/app.ts';
-import {privateCheckout,scheduledReconciliation} from '../src/workers/private-annual-runtime.ts';
+import {privateCheckout,scheduledReconciliation} from '../tests/fixtures/private-annual-runtime.ts';
 import {annualStore} from '../src/billing/annual-store.ts';
 import {createAnnualCheckoutService} from '../src/billing/annual-checkout-service.ts';
-import {receivePaymongo,paymongoPath} from '../src/workers/paymongo-webhook.mjs';
+import {receivePaymongo,paymongoPath} from '../tests/fixtures/paymongo-webhook.mjs';
 
 const require=createRequire(import.meta.url);
 const {PGlite}=require(process.env.TALAWORKS_TEST_PGLITE||'@electric-sql/pglite');

@@ -1,7 +1,7 @@
 // A hosted paid event can identify a lost checkout. Never infer an order
 // from a direct payment, email, metadata, time or amount.
 import {createHmac,timingSafeEqual} from 'node:crypto';
-import {annualLinkTag} from '../workers/paymongo-webhook.mjs';
+import {annualLinkTag} from './annual-link-tag.mjs';
 import {annualMerchant,checkedTarget,type Target} from './annual-monitor.ts';
 import {readCheckoutEvidence,readArchivedConflict} from './payment-reconciliation.ts';
 import {signAnnualProof} from './annual-evidence.ts';

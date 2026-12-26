@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {createHmac,randomUUID} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {DatabaseSync} from 'node:sqlite';
-import {paymongoPath,receivePaymongo} from '../src/workers/paymongo-webhook.mjs';
+import {paymongoPath,receivePaymongo} from './fixtures/paymongo-webhook.mjs';
 
 const origin='https://talaworks-api.ceintelly.com';
 function fixture(legacy=false){

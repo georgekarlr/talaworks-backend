@@ -4,7 +4,7 @@ const uuid='[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA
 const detail=new RegExp('^/api/v1/organizations/'+uuid+'$');
 const payment=new RegExp('^/api/v1/organizations/'+uuid+'/annual-payment$');
 const review=new RegExp('^/api/v1/organizations/'+uuid+'/annual-review$');
-const organizationWrite=new RegExp('^/api/v1/organizations/'+uuid+'/(?:invitations|seat-priority|annual-checkout)$');
+const organizationWrite=new RegExp('^/api/v1/organizations/'+uuid+'/(?:invitations|seat-priority)$');
 const accept=new RegExp('^/api/v1/invitations/'+uuid+'/accept$');
 const revoke=new RegExp('^/api/v1/organizations/'+uuid+'/members/'+uuid+'$');
 const read=['GET'] as const,write=['POST'] as const,remove=['DELETE'] as const,readWrite=['GET','POST'] as const;

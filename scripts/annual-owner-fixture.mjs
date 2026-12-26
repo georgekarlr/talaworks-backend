@@ -2,13 +2,13 @@
 import assert from 'node:assert/strict';
 import {randomBytes,createHmac} from 'node:crypto';
 import {fixture} from './annual-checkout-fixture.mjs';
-import {annualOwnerEdge} from '../src/workers/annual-owner-edge.ts';
+import {annualOwnerEdge} from '../tests/fixtures/annual-owner-edge.ts';
 import {monitorAnnualClaims} from '../src/billing/annual-monitor.ts';
 import {reviewExpiredAnnualCheckout} from '../src/billing/annual-expiry-review.ts';
 import {recoverAnnualNotifications,reviewAnnualNotification} from '../src/billing/annual-notification-recovery.ts';
 import {reviewAnnualCheckout} from '../src/billing/annual-evidence.ts';
 import {reviewLateRefund} from '../src/billing/annual-late-review.ts';
-import {ownerOperation} from '../src/workers/annual-owner-db.mjs';
+import {ownerOperation} from '../tests/fixtures/annual-owner-db.mjs';
 
 export async function ownerFixture({loseFirstResponse,storage=false}={}){
 const f=await fixture(true,true);

@@ -1,8 +1,8 @@
-import {Client} from 'pg';
+// Offline fixture only. Never deploy this module.
 const step='select tw_annual_monitoring.owner_command_v1($1,$2) as value';
 const storage='select tw_annual_monitoring.storage_claim_v1($1,$2) as value';
 const submit='insert into tw_annual_monitoring.evidence_v1(envelope,mac) values ($1,$2) on conflict do nothing';
-export async function ownerOperation(env,operation,input,connect=config=>new Client(config)){
+export async function ownerOperation(env,operation,input,connect){
   const pool=env.TALAWORKS_BILLING_DB;
   if(env.TALAWORKS_ANNUAL_CHECKOUT_REVIEWED!=='true'||env.TALAWORKS_MONITOR_REVIEWED!=='true'||
      !pool||!['step','submit'].includes(operation)||typeof input?.envelope!=='string'||

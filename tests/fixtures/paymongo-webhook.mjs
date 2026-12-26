@@ -1,3 +1,4 @@
+// Offline fixture only. Never deploy this module.
 // Notification intake only. A signed merchant-wide payment is insufficient
 // evidence of a TalaWorks invoice. Never settle a claim from this endpoint.
 export const paymongoPath='/api/v1/webhooks/paymongo';
@@ -82,13 +83,7 @@ function hostedPayment(session,live){
 
 // The inbox stores only identifiers and a keyed comparison value. Never
 // retain a payment amount, payment instrument, contact or raw event here.
-export async function annualLinkTag(secret,invoice,checkout,payment,amount,paidAt){
-  if(typeof secret!=='string'||!secret.trim())throw Error('MISSING_NOTIFICATION_KEY');
-  const key=await crypto.subtle.importKey('raw',encoder.encode(secret),{name:'HMAC',hash:'SHA-256'},false,['sign']);
-  const message=JSON.stringify(['tw-hosted-qrph-v1',invoice,checkout,payment,amount,paidAt]);
-  const tag=await crypto.subtle.sign('HMAC',key,encoder.encode(message));
-  return Array.from(new Uint8Array(tag),b=>b.toString(16).padStart(2,'0')).join('');
-}
+import {annualLinkTag} from '../../src/billing/annual-link-tag.mjs';
 
 function eligible(a,p){
   const methods=a.payment_method_types;

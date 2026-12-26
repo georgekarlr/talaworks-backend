@@ -1,6 +1,2 @@
-// Separate annual profile. Service configuration and existing gates still apply.
-import {env} from 'cloudflare:workers';
-import {createAnnualApi} from './annual-api.ts';
-
-export {AnnualCheckoutReader} from './annual-checkout-reader.mjs';
-export default createAnnualApi(env).worker;
+// Keep the existing review target on the same manual-only implementation.
+export {default} from './compatibility-entry.ts';
