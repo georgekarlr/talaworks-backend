@@ -1,0 +1,111 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {PGlite} from '@electric-sql/pglite';
+import {randomUUID as id} from 'node:crypto';
+
+test('interactive version, path, document, receipt and correction boundaries',async()=>{
+ const db=new PGlite(),o=id(),g=id(),owner=id(),staff=id(),sid=id();
+ const migration=readFileSync(new URL('../docs/sql/interactive-runtime.sql',import.meta.url),'utf8');
+ const marker='68a36f58-301a-4aed-a709-1b85ab82dd30';
+ const question=(kind:string)=>({kind,id:id(),label:kind,help:'',required:true,choices:[]});
+ const page=()=>({id:id(),stage:id(),title:'Form',instructions:'',rules:[],fallback:'review'});
+ const choice=question('yesno'),name=question('short_text'),other=question('date'),number=question('number');
+ const when={join:'all',groups:[{join:'all',tests:[{source:choice.id,op:'is',value:'yes'}]}]};
+ const slot={slotId:id(),minFiles:1,maxFiles:2,label:'Proof',allowedMimeTypes:['application/pdf'],maxBytes:10000};
+ const start=page(),yes=page(),no=page();
+ const definition={format:'ordered-v1',forms:[
+  {...start,items:[choice,{...name,show:when}],rules:[{id:id(),when,to:yes.id}],fallback:no.id},
+  {...yes,items:[number,{...question('document'),label:slot.label,slot}]},{...no,items:[other]}]};
+ const meta=[{id:marker,label:'Interactive application · v1',type:'long_text',required:true}];
+ try{
+ await db.exec(`
+ create schema tw_identity;create schema tw_billing_private;create role authenticated;create role anon;create role service_role;
+ create table tw_identity.organizations(id uuid,status text);
+ create table tw_identity.groups(org_id uuid,id uuid,status text);
+ create table tw_identity.intake_rule_versions(org_id uuid,group_id uuid,version int,metadata_fields jsonb,repeat_policy text default 'no_repeat');
+ create table tw_identity.form_design_v1(org_id uuid,group_id uuid,revision int,definition jsonb);
+ create table tw_identity.attachment_rule_versions(org_id uuid,group_id uuid,rule_version int,slots jsonb);
+ create table tw_identity.group_attachment_plans(org_id uuid,group_id uuid,mode text,slots jsonb);
+ create table tw_identity.attachment_reservations(id uuid,submission_id uuid,slot_id uuid,released_at timestamptz,cleanup_requested_at timestamptz);
+ create table tw_identity.committed_attachments(reservation_id uuid);
+ create table tw_identity.data_case_workflow(submission_id uuid,state text);
+ create table tw_identity.audit(actor_id uuid,org_id uuid,event text,target_id uuid);
+ create table tw_identity.data_submissions(id uuid,org_id uuid,group_id uuid,applicant_id uuid,rule_version int,status text default 'draft',
+ revision int default 1,metadata_values jsonb default '{}',updated_at timestamptz);
+ create function tw_identity.actor() returns uuid language sql as $$select current_setting('test.actor')::uuid$$;
+ create function tw_identity.require_data_intake() returns void language sql as $$select$$;
+ create function tw_identity.group_directory_lock(uuid,uuid) returns void language sql as $$select$$;
+ create function tw_identity.native_applicant_eligible(uuid,uuid) returns boolean language sql as $$select status='active' from tw_identity.groups$$;
+ create function tw_billing_private.annual_term_v1(uuid) returns int language sql as $$select 1$$;
+ create function tw_identity.data_repeat_check(uuid,uuid,uuid,text) returns void language sql as $$select$$;
+ create function tw_identity.data_staff_role(uuid,uuid,uuid) returns text language sql as $$select 'Processor'::text$$;
+ create function tw_identity.data_staff_detail(uuid,uuid,uuid) returns void language plpgsql as $$begin if tw_identity.actor()<>'${staff}' then raise exception 'denied';end if;end$$;
+ begin;
+ ${migration}
+ commit;
+ set test.actor='${owner}';
+ insert into tw_identity.organizations values('${o}','active');
+ insert into tw_identity.groups values('${o}','${g}','paused');
+ insert into tw_identity.group_attachment_plans values('${o}','${g}','talaworks_managed','${JSON.stringify([{...slot,minFiles:0}])}');
+ insert into tw_identity.form_design_v1 values('${o}','${g}',1,'${JSON.stringify(definition)}');`);
+ const publish="insert into tw_identity.intake_rule_versions(org_id,group_id,version,metadata_fields) values('"+o+"','"+g+"',1,'"+JSON.stringify(meta)+"')";
+ await db.exec("update tw_identity.form_design_v1 set revision=2");
+ await assert.rejects(db.exec(publish),/Design revision/);
+ await db.exec("update tw_identity.form_design_v1 set revision=1,definition=jsonb_set(definition,'{forms,0,fallback}',to_jsonb('"+start.id+"'::text))");
+ await assert.rejects(db.exec(publish),/Invalid destination/);
+ await db.query('update tw_identity.form_design_v1 set definition=$1',[JSON.stringify(definition)]);
+ await db.exec(publish);
+ await assert.rejects(db.exec(`insert into tw_identity.attachment_rule_versions values('${o}','${g}',1,'[]')`),/Publish current/);
+ await db.exec(`insert into tw_identity.attachment_rule_versions select org_id,group_id,1,slots from tw_identity.group_attachment_plans`);
+ await db.exec(`update tw_identity.form_design_v1 set definition='{}';
+ insert into tw_identity.data_submissions(id,org_id,group_id,applicant_id,rule_version) values('${sid}','${o}','${g}','${owner}',1);`);
+ const run=async(action:string,expectedRevision:number,extra={})=>(await db.query<{v:any}>(
+ 'select public.tw_form_runtime_v1($1) v',[JSON.stringify({organizationId:o,groupId:g,submissionId:sid,expectedRevision,action,...extra})])).rows[0].v;
+ const submit="update tw_identity.data_submissions set status='submitted',revision=revision+1";
+ assert.equal((await run('read',1)).definition.forms.length,3);
+ const answers={[choice.id]:'yes',[name.id]:'Business'};
+ const step={screen:start.id,answers};
+ await assert.rejects(run('advance',1,step),/Intake unavailable/);
+ await db.exec("update tw_identity.groups set status='active'");
+ await assert.rejects(db.exec(submit),/Review required/);
+ await assert.rejects(run('advance',1,{screen:yes.id,answers}),/Form not reached/);
+ await assert.rejects(run('advance',1,{screen:start.id,answers:{[choice.id]:'yes'}}),/Missing required/);
+ assert.equal((await run('save',1,step)).progress.screen,start.id);
+ await assert.rejects(run('save',1,step),/Revision changed/);
+ assert.deepEqual((await run('read',2)).progress.answers,answers);
+ const reserve=`insert into tw_identity.attachment_reservations values(gen_random_uuid(),'${sid}','${slot.slotId}',null,null)`;
+ await assert.rejects(db.exec(reserve),/Inactive document/);
+ const fallback=await run('advance',2,{screen:start.id,answers:{...answers,[choice.id]:'no'}});
+ assert.equal(fallback.progress.screen,no.id);
+ assert.equal(fallback.progress.answers[name.id],undefined);
+ await assert.rejects(run('advance',3,{screen:no.id,answers:{[choice.id]:'no',[other.id]:'2026-02-30'}}));
+ const next=await run('advance',3,step);
+ assert.equal(next.progress.screen,yes.id);assert.equal(next.progress.slots[0].minFiles,1);
+ const final={screen:yes.id,answers:{...answers,[number.id]:'12'}};
+ await assert.rejects(run('advance',4,final),/Documents incomplete/);
+ await db.exec(reserve);
+ await assert.rejects(run('advance',4,final),/Documents incomplete/);
+ await assert.rejects(run('advance',4,{screen:start.id,answers:{[choice.id]:'no'}}),/Remove hidden/);
+ await db.exec('insert into tw_identity.committed_attachments select id from tw_identity.attachment_reservations');
+ assert.equal((await run('advance',4,final)).progress.screen,'review');
+ await db.exec(submit);
+ await assert.rejects(run('request',6,{message:'Change'}),/Access denied/);
+ await db.exec(`insert into tw_identity.data_case_workflow values('${sid}','in_review');set test.actor='${staff}'`);
+ await run('request',6,{message:'Correct name'});
+ const approve="update tw_identity.data_case_workflow set state='approved'";
+ await assert.rejects(db.exec(approve),/Awaiting correction/);
+ await db.exec(`set test.actor='${owner}'`);
+ const corrected=await run('correct',7,{answers:{...final.answers,[name.id]:'Corrected'}});
+ assert.equal(corrected.corrections,1);assert.equal(corrected.progress.request,undefined);
+ await db.exec(approve);
+ await assert.rejects(run('correct',8,final),/No pending/);
+ const plain=id();
+ await db.exec(`insert into tw_identity.intake_rule_versions(org_id,group_id,version,metadata_fields) values('${o}','${g}',2,'[]');
+  insert into tw_identity.data_submissions(id,org_id,group_id,applicant_id,rule_version) values('${plain}','${o}','${g}','${owner}',2);
+  update tw_identity.data_submissions set status='submitted' where id='${plain}'`);
+ assert.equal((await db.query('select interactive_state from tw_identity.data_submissions where id=$1',[plain])).rows[0].interactive_state,null);
+ await db.exec("set role anon");
+ await assert.rejects(run('read',8),/permission denied/);
+ }finally{await db.close();}
+});
