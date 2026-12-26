@@ -1,0 +1,57 @@
+import {normalizeIdentityPost} from './json-request.ts';
+
+type Env={
+ FRONTEND_ORIGIN:string;SUPABASE_URL:string;SUPABASE_PUBLISHABLE_KEY:string;
+ TALAWORKS_WORKER_API_REVIEWED:string; TALAWORKS_WORKER_PUBLIC_API_REVIEWED:string;
+ TALAWORKS_WORKER_GROUP_DIRECTORY_REVIEWED:string;TALAWORKS_WORKER_GROUP_INTAKE_REVIEWED:string;
+ TALAWORKS_AUTH_RATE_LIMITER:{limit:(arg:{key:string})=>Promise<{success:boolean}>};
+};
+const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+export async function intakePolicy(request:Request,env:Env,http=fetch){
+ const url=new URL(request.url),origin=request.headers.get('origin');
+ const headers=new Headers({'cache-control':'no-store','vary':'Origin','x-content-type-options':'nosniff'});
+ const error=(status:number,code:string)=>Response.json({error:code},{status,headers});
+ const unavailable=()=>error(503,'SERVICE_UNAVAILABLE');
+ if(!origin||origin!==env.FRONTEND_ORIGIN||url.search||url.origin!=='https://talaworks-api.ceintelly.com'
+    ||url.pathname!=='/api/v1/intake-policy')return error(403,'ACCESS_DENIED');
+ headers.set('access-control-allow-origin',origin);
+ if([env.TALAWORKS_WORKER_API_REVIEWED,env.TALAWORKS_WORKER_PUBLIC_API_REVIEWED,
+    env.TALAWORKS_WORKER_GROUP_DIRECTORY_REVIEWED,env.TALAWORKS_WORKER_GROUP_INTAKE_REVIEWED].some(v=>v!=='true'))return unavailable();
+ if(request.method==='OPTIONS'&&request.headers.get('access-control-request-method')==='POST'){
+  headers.set('access-control-allow-methods','POST');
+  headers.set('access-control-allow-headers','authorization,content-type,x-talaworks-contract');
+  return new Response(null,{status:204,headers});
+ }
+ if(request.method!=='POST')return error(405,'METHOD_NOT_ALLOWED');
+ const bearer=request.headers.get('authorization');
+ if(!bearer||!/^Bearer [A-Za-z0-9_.-]{20,8192}$/.test(bearer))return error(401,'SIGN_IN_REQUIRED');
+ if(request.headers.get('x-talaworks-contract')!=='2026-11-30.v1')return error(400,'INVALID_REQUEST');
+ try{
+  const ip=request.headers.get('cf-connecting-ip');
+  if(!ip||!/^https:\/\/[a-z0-9]+\.supabase\.co$/.test(env.SUPABASE_URL)||
+     !env.SUPABASE_PUBLISHABLE_KEY?.startsWith('sb_publishable_'))return unavailable();
+  if(!(await env.TALAWORKS_AUTH_RATE_LIMITER.limit({key:'intake-policy:'+ip})).success)return error(429,'TRY_AGAIN_LATER');
+  const normalized=await normalizeIdentityPost(request);
+  if('status' in normalized)return error(normalized.status,normalized.code);
+  const input=await normalized.request.json().catch(()=>null);
+  if(!input||!['read','save'].includes(input.action)||!uuid.test(input.organizationId)||!uuid.test(input.groupId)
+    ||(input.action==='save'&&(!Number.isSafeInteger(input.expectedRevision)||!input.policy)))return error(400,'INVALID_REQUEST');
+  const r=await http(env.SUPABASE_URL+'/rest/v1/rpc/tw_intake_policy_v1',{
+   method:'POST',redirect:'error',cache:'no-store',signal:AbortSignal.timeout(10000),
+   headers:{authorization:bearer,apikey:env.SUPABASE_PUBLISHABLE_KEY,'content-type':'application/json'},
+   body:JSON.stringify({p_input:input})
+  });
+  const result=await r.json().catch(()=>null);
+  if(!r.ok){
+   if(r.status===401)return error(401,'SIGN_IN_REQUIRED');
+   if(r.status===403||result?.code==='42501')return error(403,'ACCESS_DENIED');
+   if(['40001','23505','23514'].includes(result?.code))return error(409,'CONFLICT_REFRESH_AND_RETRY');
+   if(/^22/.test(result?.code))return error(400,'INVALID_REQUEST');
+   return unavailable();
+  }
+  if(result?.organizationId!==input.organizationId||result?.groupId!==input.groupId||!result.policy||
+     !Number.isSafeInteger(result.revision))return unavailable();
+  const {organizationId,groupId,revision,policy,received,serverTime}=result;
+  return Response.json({organizationId,groupId,revision,policy,received,serverTime},{headers});
+ }catch{return unavailable();}
+}
