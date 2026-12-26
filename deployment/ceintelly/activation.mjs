@@ -2,11 +2,11 @@
 export async function local(env,p){
   if(!env.TW_TOKEN||!env.SUPABASE_PUBLISHABLE_KEY)throw Error('Activation configuration unavailable');
   const res=await fetch('https://aqrhqluszkaljzcfogdo.supabase.co/rest/v1/rpc/tw_ceintelly_v1',{
-    method:'POST',redirect:'error',signal:AbortSignal.timeout(8000),
+    method:'POST',redirect:'manual',signal:AbortSignal.timeout(8000),
     headers:{'Content-Type':'application/json',apikey:env.SUPABASE_PUBLISHABLE_KEY,'x-tw-collection':env.TW_TOKEN},
     body:JSON.stringify({p})
   });
-  if(!res.ok)throw Error('Activation needs reconciliation');
+  if(res.redirected||!res.ok)throw Error('Activation needs reconciliation');
   return res.json();
 }
 

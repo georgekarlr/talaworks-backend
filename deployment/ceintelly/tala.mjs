@@ -26,8 +26,8 @@ export default {
         const res=await env.API.fetch(new Request('https://talaworks-api.ceintelly.com/api/v1'+path,{
           method:body?'POST':'GET',headers:{origin,authorization,'x-talaworks-contract':'2026-11-30.v1',
             ...(body?{'content-type':'application/json'}:{})},
-          body:body?JSON.stringify(body):undefined,redirect:'error',signal:AbortSignal.timeout(9000)}));
-        if(!res.ok)throw Error('owner verification failed');
+          body:body?JSON.stringify(body):undefined,redirect:'manual',signal:AbortSignal.timeout(9000)}));
+        if(res.redirected||!res.ok)throw Error('owner verification failed');
         return res.json();
       };
       const scope=await hash(['tw-annual-v1',org]);
