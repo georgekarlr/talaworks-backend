@@ -40,10 +40,18 @@ test('stage output limits follow the published version and final form',async()=>
   }
   await publish(1,{});
   await db.exec(read('docs/sql/stage-output-limits.sql'));
+  await db.exec(read('docs/sql/stage-expected-documents.sql'));
   for(const invalid of [{maxFiles:0},{maxFiles:1.5},{maxFiles:'3'},{maxFiles:null},{maxBytes:0},{maxBytes:10000001},
-    {maxBytes:0.5},{maxBytes:'100'},{delivery:'status_only',maxFiles:2},{minFiles:2}])await assert.rejects(validate(invalid));
+    {maxBytes:0.5},{maxBytes:'100'},{delivery:'status_only',maxFiles:2},{minFiles:2},
+    {expectedDocuments:7},{expectedDocuments:' '},{expectedDocuments:'x'.repeat(501)},
+    {delivery:'status_only',expectedDocuments:'Permit'}])await assert.rejects(validate(invalid));
   await validate({maxFiles:1});await validate({maxBytes:10000000});
-  await publish(2,{maxFiles:2,maxBytes:500000});
+  await publish(2,{maxFiles:2,maxBytes:500000,expectedDocuments:'Business permit\nPayment receipt'});
+  const expected=version=>one(`select tw_identity.outcome_for_v1(
+   jsonb_populate_record(null::tw_identity.data_submissions,$1))->>'expectedDocuments' as value`,[JSON.stringify({org_id:o,group_id:g,rule_version:version,
+    interactive_state:{screen:'review',path:[first]}})]);
+  assert.equal(await expected(1),null);
+  assert.equal(await expected(2),'Business permit\nPayment receipt');
   const slot=(version,formId)=>one(`select slots->0 as value from tw_identity.stage_outputs_v1(
    jsonb_populate_record(null::tw_identity.data_submissions,$1))`,[JSON.stringify({org_id:o,group_id:g,rule_version:version,
     interactive_state:{screen:'review',path:[formId]}})]);
