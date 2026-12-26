@@ -40,10 +40,15 @@ export async function intakePolicy(request:Request,env:Env,http=fetch){
   if(design&&!Number.isSafeInteger(input.groupRevision))return error(400,'INVALID_REQUEST');
   const rpc=design?'tw_form_design_v1':'tw_intake_policy_v1';
   const r=await http(env.SUPABASE_URL+'/rest/v1/rpc/'+rpc,{
-   method:'POST',redirect:'error',cache:'no-store',signal:AbortSignal.timeout(10000),
+   method:'POST',redirect:'manual',cache:'no-store',signal:AbortSignal.timeout(10000),
    headers:{authorization:bearer,apikey:env.SUPABASE_PUBLISHABLE_KEY,'content-type':'application/json'},
    body:JSON.stringify({p_input:input})
   });
+  // Never forward the caller's credentials to a redirect destination.
+  if(r.status>=300&&r.status<400){
+   await r.body?.cancel().catch(()=>{});
+   return unavailable();
+  }
   const result=await r.json().catch(()=>null);
   if(!r.ok){
    if(r.status===401)return error(401,'SIGN_IN_REQUIRED');

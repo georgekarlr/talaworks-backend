@@ -37,9 +37,10 @@ async function deviceVault(secret,name,frontend){
       const bytes=Uint8Array.from(atob(matches[0].slice(name.length+1)),c=>c.charCodeAt(0));
       const raw=await crypto.subtle.decrypt({name:'AES-GCM',iv:bytes.slice(0,12),additionalData},key,bytes.slice(12));
       const saved=JSON.parse(new TextDecoder().decode(raw));
-      // Old cookies lack the identity and issuer. Require a fresh sign-in
-      // instead of learning the original identity from a later rotation.
-      if(!Number.isSafeInteger(saved.until)||saved.until<=Date.now()||!validDeviceBinding(saved)||!saved.refreshToken)throw Error();
+      // "until" describes the last access token only. After a tab sleeps,
+      // the provider must still rotate the refresh token and match every
+      // saved binding before this device can receive new access.
+      if(!Number.isSafeInteger(saved.until)||saved.until<=0||!validDeviceBinding(saved)||!saved.refreshToken)throw Error();
       return saved;
     }
   };
@@ -100,7 +101,7 @@ export async function serveDevice(request,env,frontend,identity,action,limit,nor
     }
     const {refreshToken,accessToken,user,session,principal,identities,expiresIn}=issued;
     const binding={principalId:user.id,sessionId:session.sessionId,identityId:session.activeIdentityId,issuer:session.providerIssuer};
-    // Each successful provider renewal supplies its own session lifetime.
+    // Limit the returned access token to its remaining lifetime.
     const until=startedAt+expiresIn*1000;
     const remaining=Math.floor((until-Date.now())/1000);
     if(!refreshToken||!Number.isSafeInteger(until)||remaining<1||!activeNativeSession(issued)||!validDeviceBinding(binding)||

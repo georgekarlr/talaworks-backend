@@ -18,7 +18,7 @@ test('policy API binds the caller and group and rejects other origins and stale 
   calls++;
   assert.equal(url,env.SUPABASE_URL+'/rest/v1/rpc/tw_intake_policy_v1');
   assert.equal(new Headers(opts?.headers).get('authorization'),token);
-  assert.equal(opts?.redirect,'error');
+  assert.equal(opts?.redirect,'manual');
   assert.deepEqual(JSON.parse(String(opts?.body)),{p_input:input});
   return Response.json({...input,revision:2,policy:{mode:'always'},received:0,serverTime:Date.now()});
  };
@@ -28,6 +28,15 @@ test('policy API binds the caller and group and rejects other origins and stale 
  assert.equal(calls,0);
  assert.equal((await intakePolicy(req(),env,mock)).status,200);
  assert.equal(calls,1);
+ for(const status of [301,302,307,308]){
+  let hops=0;
+  const redirected=await intakePolicy(req(),env,async(_url,opts)=>{
+   hops++;assert.equal(opts?.redirect,'manual');
+   return Response.redirect('https://other.example.test/',status);
+  });
+  assert.equal(redirected.status,503);assert.equal(hops,1);
+  assert.equal(redirected.headers.get('location'),null);
+ }
  assert.equal((await intakePolicy(req(),env,async()=>Response.json({code:'40001'},{status:400}))).status,409);
  assert.equal((await intakePolicy(req(),env,async()=>Response.json({...input,groupId:randomUUID()}))).status,503);
 });

@@ -6,7 +6,7 @@ import {serveDevice} from '../src/workers/device-session.mjs';
 
 const origin='https://app.example.test';
 const issuer='talaworks://auth';
-function fixture(){
+function fixture(rejectRotation=false){
   const env={TALAWORKS_WORKER_SESSION_REVIEWED:'true',TALAWORKS_DEVICE_KEY:randomBytes(32).toString('hex')};
   const selector=randomUUID(), id=randomUUID(), sessionId=randomUUID(), identityId=randomUUID();
   let rotations=0;
@@ -22,6 +22,7 @@ function fixture(){
     if(url.includes('grant_type=refresh_token')){
       assert.equal(JSON.parse(String(init?.body)).refresh_token,'refresh-'+rotations);
       rotations++;
+      if(rejectRotation)return Response.json({error:'invalid_grant'},{status:400});
     }
     if(url.includes('/auth/v1/token?'))return Response.json({
       access_token:'access-'+rotations,refresh_token:'refresh-'+rotations,expires_in:3600
@@ -69,7 +70,7 @@ async function denied(res:Response){
   assert.deepEqual(await res.json(),{error:'SIGN_IN_REQUIRED'});
 }
 
-test('session rotation renews only within the provider lifetime and omits refresh tokens from JSON responses',async t=>{
+test('device rotation works before and after access expiry without exposing the refresh token',async t=>{
   t.mock.timers.enable({apis:['Date'],now:Date.UTC(2026,11,20)});
   const f=fixture();
   const login=await f.send('sign-in');
@@ -83,8 +84,22 @@ test('session rotation renews only within the provider lifetime and omits refres
   assert.equal(body.expiresIn,3600);
   assert.equal(body.renewalVersion,2);
   assert.equal('refreshToken' in body,false);
-  t.mock.timers.tick(3600000);
-  await denied(await f.send('refresh',second));
+  t.mock.timers.tick(24*3600000);
+  const afterSleep=await f.send('refresh',second);
+  assert.notEqual(cookie(afterSleep),second);
+  const restored=await afterSleep.json();
+  assert.equal(restored.accessToken,'access-2');
+  assert.equal('refreshToken' in restored,false);
+  assert.equal(f.rotations(),2);
+  assert.deepEqual(f.revoked,[]);
+});
+
+test('an expired access token and a revoked provider session force fresh sign-in',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:Date.UTC(2026,11,20)});
+  const f=fixture(true);
+  const first=cookie(await f.send('sign-in'));
+  t.mock.timers.tick(24*3600000);
+  await denied(await f.send('refresh',first));
   assert.equal(f.rotations(),1);
   assert.deepEqual(f.revoked,[]);
 });
