@@ -1,0 +1,72 @@
+import {PGlite} from '@electric-sql/pglite';
+import {readFileSync} from 'node:fs';
+import {randomUUID as id} from 'node:crypto';
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+
+test('owner acceptance, independent decisions and one linked visit',async()=>{
+const db=new PGlite(),read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
+const o=id(),g=id(),t=id(),citizen=id(),staff=id(),boss=id(),receiver=id(),sid=id(),page=id(),q=id();
+const run=async s=>(await db.query(s)).rows[0];
+const call=async data=>(await db.query('select public.tw_connected_outcomes_v1($1) r',[JSON.stringify({groupId:g,organizationId:o,...data})])).rows[0].r;
+const actor=a=>db.exec("set test.actor='"+a+"'");
+const config={groupId:t,expectedRevision:1,targetVersion:1,action:'accept',sourceId:g,confirm:true};
+const staffCmd=async (n,k)=>(await run("select tw_identity.data_staff_command('"+o+"','"+g+"','"+sid+"',"+n+",'"+k+"','Test') v")).v;
+try{
+await db.exec(read('tests/fixtures/connected-outcomes.sql')+'begin;'+read('docs/sql/interactive-runtime.sql')+read('docs/sql/connected-outcomes.sql')+'commit;');
+await db.exec(`insert into tw_identity.organizations values('${o}','active');
+insert into tw_identity.groups values('${o}','${g}','paused','${boss}','Source'),('${o}','${t}','active','${receiver}','Target');
+insert into tw_identity.group_grants values('${o}','${g}','${staff}','Manager'),('${o}','${g}','${boss}','Owner'),('${o}','${t}','${receiver}','Owner');
+insert into tw_identity.intake_rule_versions values('${o}','${t}',1,'[]');`);
+await actor(staff);await assert.rejects(call(config));
+await actor(receiver);const accepted=await call(config),cid=accepted.links[0].id;
+await assert.rejects(call(config));await actor(boss);assert.equal((await call({action:'links'})).links[0].valid,true);
+const policy={role:'standard',independent:true,next:'required',connection:cid};
+const flow={format:'ordered-v1',forms:[{id:page,stage:id(),title:'Request',instructions:'',items:[{id:q,kind:'short_text',required:true,label:'Name',help:'',choices:[]}],rules:[],fallback:'review',outcome:policy}]};
+const publish=async (v,p)=>{
+ flow.forms[0].outcome=p;
+ await db.exec(`delete from tw_identity.form_design_v1;insert into tw_identity.form_design_v1 values('${o}','${g}',${v},'${JSON.stringify(flow)}')`);
+ await db.exec(`insert into tw_identity.intake_rule_versions(org_id,group_id,version,metadata_fields) values('${o}','${g}',${v},'[{"id":"68a36f58-301a-4aed-a709-1b85ab82dd30","type":"long_text","label":"Interactive application · v${v}","required":true}]')`);
+};
+await assert.rejects(publish(1,{...policy,role:'Approver'}),/Missing approver/);
+await actor(staff);await assert.rejects(publish(1,policy),/Owner publication/);
+await actor(boss);await publish(1,policy);
+const submit=async (key,v)=>{
+ await actor(citizen);
+ await db.exec(`update tw_identity.groups set status='active' where id='${g}';insert into tw_identity.data_submissions(id,org_id,group_id,applicant_id,rule_version) values('${key}','${o}','${g}','${citizen}',${v});`);
+ await db.query("select tw_identity.flow_command_v1($1)",[JSON.stringify({action:'advance',submissionId:key,organizationId:o,groupId:g,expectedRevision:1,screen:page,answers:{[q]:'Example'}})]);
+ await db.exec(`update tw_identity.data_submissions set status='submitted',revision=3,receipt_id=gen_random_uuid(),submitted_at=now() where id='${key}'`);
+};
+await submit(sid,1);
+const start={action:'start',submissionId:sid,confirm:true,expectedRevision:5,connectionId:cid};
+await assert.rejects(call(start));await actor(staff);assert.deepEqual((await staffCmd(3,'start_review')).allowedCommands,[]);
+const request={action:'request',submissionId:sid,groupId:g,organizationId:o,expectedRevision:4};
+await actor(boss);
+await assert.rejects(db.query('select tw_identity.flow_command_v1($1)',[JSON.stringify(request)]),/Correction unavailable/);
+await actor(staff);await assert.rejects(staffCmd(4,'approve'));await actor(boss);assert.deepEqual((await staffCmd(4,'approve')).allowedCommands,[]);
+await assert.rejects(staffCmd(5,'close'));await assert.rejects(call(start));
+await actor(citizen);await assert.rejects(call({...start,action:'decline'}));
+await db.exec(`update tw_identity.groups set status='paused' where id='${t}'`);await assert.rejects(call(start));
+await db.exec(`update tw_identity.groups set status='active' where id='${t}'`);
+const child=(await call(start)).childId;assert.ok(child);assert.equal((await call(start)).childId,child);
+assert.deepEqual((await run(`select metadata_values from tw_identity.data_submissions where id='${child}'`)).metadata_values,{});
+assert.equal((await call({action:'inspect',groupId:t,submissionId:child})).parentId,sid);
+await actor(boss);await assert.rejects(staffCmd(5,'close'));
+await db.exec(`update tw_identity.data_submissions set status='submitted',receipt_id=gen_random_uuid() where id='${child}'`);
+assert.equal((await staffCmd(5,'close')).workflow.state,'closed');
+const info={role:'information',independent:false,next:'optional',connection:cid};
+await publish(2,info);
+const k=id();await submit(k,2);
+assert.deepEqual(await run(`select state,decision from tw_identity.data_case_workflow where submission_id='${k}'`),{state:'closed',decision:null});
+const decline={...start,action:'decline',submissionId:k,expectedRevision:3};
+assert.equal((await call(decline)).state,'declined');await assert.rejects(call({...decline,action:'start'}));
+const waiting=id();await submit(waiting,2);
+await actor(receiver);await call({...config,action:'revoke',connectionId:cid});
+await actor(citizen);
+assert.equal((await call({action:'inspect',submissionId:waiting})).state,'waiting');
+await assert.rejects(call({...start,submissionId:waiting,expectedRevision:3}));
+await actor(receiver);await assert.rejects(call({action:'inspect',submissionId:waiting}));
+await actor(boss);await assert.rejects(publish(3,policy),/Receiving group/);
+await assert.rejects(publish(3,{...policy,role:'information'}));
+}finally{await db.close()}
+});

@@ -1,0 +1,53 @@
+// Run the real intake entry under workerd. No network calls or live credentials.
+import {Miniflare} from 'miniflare';
+import {readdirSync} from 'node:fs';
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+const dir=process.argv[2]||'release';
+const origin='https://app.example.test';
+const api='https://talaworks-api.ceintelly.com/api/v1/';
+const database='https://fixture.supabase.co';
+const files=['intake-entry.mjs',...readdirSync(dir).filter(n=>n.endsWith('.mjs')&&n!=='intake-entry.mjs')];
+const requests=[];
+let redirect=false;
+const mf=new Miniflare({
+  compatibilityDate:'2026-07-30',
+  compatibilityFlags:['nodejs_compat','enable_nodejs_http_server_modules'],
+  modules:files.map(n=>({type:'ESModule',path:dir+'/'+n})),
+  bindings:{
+    TALAWORKS_WORKER_DATA_INTAKE_REVIEWED:'true',TALAWORKS_WORKER_DATA_PROCESSING_REVIEWED:'true',
+    FRONTEND_ORIGIN:origin,SUPABASE_URL:database,SUPABASE_PUBLISHABLE_KEY:'sb_publishable_test',
+    TALAWORKS_WORKER_GROUP_DIRECTORY_REVIEWED:'true',TALAWORKS_WORKER_GROUP_INTAKE_REVIEWED:'true',
+    TALAWORKS_WORKER_API_REVIEWED:'true',TALAWORKS_WORKER_PUBLIC_API_REVIEWED:'true'
+  },
+  ratelimits:{TALAWORKS_AUTH_RATE_LIMITER:{namespace_id:'12373',simple:{limit:20,period:60}}},
+  outboundService:async req=>{
+    requests.push(req.url);
+    if(new URL(req.url).origin!==database)return new Response(null,{status:403});
+    if(redirect)return Response.redirect('https://other.example.test/',307);
+    const {p_input:{organizationId,groupId,groupRevision,submissionId}}=await req.json();
+    if(req.url.endsWith('/tw_connected_outcomes_v1'))return Response.json({organizationId,groupId,revision:1,version:1,links:[],privateMarker:'hidden'});
+    if(submissionId)return Response.json({organizationId,groupId,submissionId,revision:1,ruleVersion:1,
+      progress:{screen:'review'},definition:{format:'ordered-v1'},canRequest:false,corrections:0,superseded:false});
+    return Response.json({organizationId,groupId,revision:groupRevision===undefined?2:0,policy:{mode:'always'},
+      received:0,serverTime:Date.now(),groupRevision,definition:null});
+  }
+});
+try{
+  for(const [path,rpc] of [['connected-outcomes','tw_connected_outcomes_v1'],['intake-policy','tw_intake_policy_v1'],['form-design','tw_form_design_v1'],['form-runtime','tw_form_runtime_v1']]){
+    const input={action:path==='connected-outcomes'?'links':'read',organizationId:randomUUID(),groupId:randomUUID(),...(path==='form-runtime'?{submissionId:randomUUID(),expectedRevision:1}:{}),...(path==='form-design'?{groupRevision:2}:{})};
+    for(redirect of [false,true]){
+      requests.length=0;
+      const response=await mf.dispatchFetch(api+path,{method:'POST',
+        headers:{origin,'x-talaworks-contract':'2026-11-30.v1','content-type':'application/json',
+          'cf-connecting-ip':'192.0.2.1',authorization:'Bearer '+randomUUID()},
+        body:JSON.stringify(input)});
+      assert.equal(response.status,redirect?503:200,path);
+      assert.deepEqual(requests,[database+'/rest/v1/rpc/'+rpc]);
+      const body=await response.json();
+      if(redirect)assert.deepEqual(body,{error:'SERVICE_UNAVAILABLE'});
+      else {assert.equal(body.groupId,input.groupId);assert.ok(!('privateMarker' in body));}
+    }
+    console.log('PASS',path,'read and redirect rejection');
+  }
+}finally{await mf.dispose();}
