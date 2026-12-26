@@ -10,6 +10,7 @@ type Env={
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 export async function intakePolicy(request:Request,env:Env,http=fetch){
  const url=new URL(request.url),origin=request.headers.get('origin');
+ const activity=url.pathname==='/api/v1/case-activity';
  const outcome=url.pathname==='/api/v1/connected-outcomes';
  const runtime=url.pathname==='/api/v1/form-runtime';
  const design=url.pathname==='/api/v1/form-design';
@@ -17,11 +18,11 @@ export async function intakePolicy(request:Request,env:Env,http=fetch){
  const error=(status:number,code:string)=>Response.json({error:code},{status,headers});
  const unavailable=()=>error(503,'SERVICE_UNAVAILABLE');
  if(!origin||origin!==env.FRONTEND_ORIGIN||url.search||url.origin!=='https://talaworks-api.ceintelly.com'
-    ||(!outcome&&!runtime&&!design&&url.pathname!=='/api/v1/intake-policy'))return error(403,'ACCESS_DENIED');
+    ||(!activity&&!outcome&&!runtime&&!design&&url.pathname!=='/api/v1/intake-policy'))return error(403,'ACCESS_DENIED');
  headers.set('access-control-allow-origin',origin);
  if([env.TALAWORKS_WORKER_API_REVIEWED,env.TALAWORKS_WORKER_PUBLIC_API_REVIEWED,
     env.TALAWORKS_WORKER_GROUP_DIRECTORY_REVIEWED,env.TALAWORKS_WORKER_GROUP_INTAKE_REVIEWED].some(v=>v!=='true'))return unavailable();
- if((runtime||outcome)&&(env.TALAWORKS_WORKER_DATA_INTAKE_REVIEWED!=='true'||env.TALAWORKS_WORKER_DATA_PROCESSING_REVIEWED!=='true'))return unavailable();
+ if((activity||runtime||outcome)&&(env.TALAWORKS_WORKER_DATA_INTAKE_REVIEWED!=='true'||env.TALAWORKS_WORKER_DATA_PROCESSING_REVIEWED!=='true'))return unavailable();
  if(request.method==='OPTIONS'&&request.headers.get('access-control-request-method')==='POST'){
   headers.set('access-control-allow-methods','POST');
   headers.set('access-control-allow-headers','authorization,content-type,x-talaworks-contract');
@@ -40,7 +41,11 @@ export async function intakePolicy(request:Request,env:Env,http=fetch){
   if('status' in normalized)return error(normalized.status,normalized.code);
   const input=await normalized.request.json().catch(()=>null);
   if(!input||!uuid.test(input.organizationId)||!uuid.test(input.groupId))return error(400,'INVALID_REQUEST');
-  if(outcome){
+  if(activity){
+   if(!uuid.test(input.submissionId)||!['read','send','continue'].includes(input.action)||
+    (input.action!=='read'&&(!Number.isSafeInteger(input.expectedRevision)||!uuid.test(input.requestId)))||
+    (input.action==='continue'&&input.confirm!==true))return error(400,'INVALID_REQUEST');
+  }else if(outcome){
    const actions=['links','accept','revoke','inspect','start','decline'];
    if(!actions.includes(input.action)||(['inspect','start','decline'].includes(input.action)&&!uuid.test(input.submissionId))||
      (!['links','inspect'].includes(input.action)&&(input.confirm!==true||!Number.isSafeInteger(input.expectedRevision))))
@@ -51,7 +56,7 @@ export async function intakePolicy(request:Request,env:Env,http=fetch){
   }else if(!['read','save'].includes(input.action)
     ||(input.action==='save'&&(!Number.isSafeInteger(input.expectedRevision)||!(design?input.definition:input.policy))))return error(400,'INVALID_REQUEST');
   if(design&&!Number.isSafeInteger(input.groupRevision))return error(400,'INVALID_REQUEST');
-  const rpc=outcome?'tw_connected_outcomes_v1':runtime?'tw_form_runtime_v1':design?'tw_form_design_v1':'tw_intake_policy_v1';
+  const rpc=activity?'tw_case_activity_v1':outcome?'tw_connected_outcomes_v1':runtime?'tw_form_runtime_v1':design?'tw_form_design_v1':'tw_intake_policy_v1';
   const r=await http(env.SUPABASE_URL+'/rest/v1/rpc/'+rpc,{
    method:'POST',redirect:'manual',cache:'no-store',signal:AbortSignal.timeout(10000),
    headers:{authorization:bearer,apikey:env.SUPABASE_PUBLISHABLE_KEY,'content-type':'application/json'},
@@ -70,9 +75,16 @@ export async function intakePolicy(request:Request,env:Env,http=fetch){
    if(/^22/.test(result?.code))return error(400,'INVALID_REQUEST');
    return unavailable();
   }
-  if(result?.organizationId!==input.organizationId||result?.groupId!==input.groupId||(!outcome&&!runtime&&!design&&!result.policy)||
+  if(result?.organizationId!==input.organizationId||result?.groupId!==input.groupId||(!activity&&!outcome&&!runtime&&!design&&!result.policy)||
      !Number.isSafeInteger(result.revision))return unavailable();
   const {organizationId,groupId,revision,policy,received,serverTime,definition,groupRevision}=result;
+  if(activity){
+   const {submissionId,canSend,activeId,group,messages,visits,before,success,message,next,childId,childStatus,ready}=result;
+   if(submissionId!==input.submissionId||!Array.isArray(messages)||messages.length>25||!Array.isArray(visits)||visits.length>24)return unavailable();
+   return Response.json({organizationId,groupId,submissionId,revision,canSend,activeId,group,before,success,message,next,childId,childStatus,ready,
+    visits:visits.map(({id,group,title,state,time}:Record<string,unknown>)=>({id,group,title,state,time})),
+    messages:messages.map(({id,submissionId,kind,own,text,time}:Record<string,unknown>)=>({id,submissionId,kind,own,text,time}))},{headers});
+  }
   if(outcome){
    if(['links','accept','revoke'].includes(input.action)){
     if(!Array.isArray(result.links))return unavailable();

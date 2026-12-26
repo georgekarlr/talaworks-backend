@@ -9,7 +9,7 @@ const endpoint='/api/v1/group-storage-setup';
 const uuid=x=>typeof x==='string'&&/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(x);
 const mode='talaworks_managed';
 const storageReview=JSON.stringify({enabled:true,reviewed:true,fileLifecycle:true,multipart:false,
- releasedDownloads:false,releasedPages:false,staffMultipart:false,staffPages:false,staffTransfers:false});
+ releasedDownloads:true,releasedPages:true,staffMultipart:false,staffPages:true,staffTransfers:true});
 class Rejected extends Error{
  constructor(status,code){super(code);this.status=status;}
 }
@@ -87,7 +87,7 @@ export function guidedStorage(env,original,makeAdapter,http=fetch){
   if(u.origin!=='https://talaworks-api.ceintelly.com'||!origin||origin!==env.FRONTEND_ORIGIN||setting&&u.search)
    return discovery?base(request,bindings,ctx):fail(403,'ACCESS_DENIED');
   headers.set('access-control-allow-origin',origin);
-  if(route&&route.feature!=='base')return base(request,bindings,ctx);
+  if(route&&!['base','staffPages','staffTransfers','releasedPages'].includes(route.feature))return base(request,bindings,ctx);
   const methods=setting?['POST']:route?.methods??['GET'];
   if(request.method==='OPTIONS'){
    const method=request.headers.get('access-control-request-method');
