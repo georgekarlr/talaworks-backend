@@ -39,13 +39,13 @@ export async function boundedJson(r:Response){
 }
 // Internal server-only access shared by the multipart candidate; never pass to a browser.
 type AccessRole='inventory'|'transfer'|'multipart-transfer'|'inspection'|'cleanup'|'multipart-cleanup';
-function createScopedB2Access(config:B2Config,http:Fetch,role:AccessRole,owner=false){
+function createScopedB2Access(config:B2Config,http:Fetch,role:AccessRole,owner=false,document=false){
  const {destinationId,bucketId,keyId,applicationKey,prefix,expectedAccountId}=config;
  const required=role==='inventory'?['listFiles','listBuckets']:role==='inspection'?['readFiles','listFiles','listBuckets']:role==='multipart-cleanup'?['listFiles','deleteFiles','listBuckets','writeFiles']:role==='cleanup'?['listFiles','deleteFiles','listBuckets']:['readFiles','writeFiles','listBuckets',...(role==='multipart-transfer'?['listFiles']:[])];
  // Only the managed transfer path can use a bucket-scoped standard key.
  // Allowed calls still come from the transfer transport, never the provider permission list.
  if(owner&&(!expectedAccountId||prefix!=='own-'+destinationId+'/'||!['transfer','cleanup'].includes(role)))return fail();
- const managed=owner||config.managedTransfer===true&&!!expectedAccountId&&(role==='transfer'||role==='multipart-transfer')&&
+ const managed=owner||document&&role==='cleanup'&&!!expectedAccountId&&/^org-[a-f0-9-]{36}\/$/.test(prefix)||config.managedTransfer===true&&!!expectedAccountId&&(role==='transfer'||role==='multipart-transfer')&&
   /^org-[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\/$/.test(prefix);
  const permitted=[...required,'listAllBucketNames',...(role==='transfer'?['listFiles']:[])];
  if((expectedAccountId!==undefined&&!opaque.test(expectedAccountId))||!uuid.test(destinationId)||!opaque.test(bucketId)||!opaque.test(keyId)||!token(applicationKey)||!/^[a-z0-9-]{1,40}\/$/.test(prefix))fail();
@@ -195,4 +195,9 @@ export function ownerStore(config:Omit<B2Config,'prefix'>,http:Fetch){
    return f.fileId;
   }
  };
+}
+
+// Reserved for the signed managed document transition. No arbitrary object names.
+export function documentRemovalStore(config:B2Config,http:Fetch){
+ return removalStore(createScopedB2Access(config,http,'cleanup',false,true));
 }
