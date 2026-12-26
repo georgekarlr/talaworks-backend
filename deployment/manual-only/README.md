@@ -1,6 +1,6 @@
 # Production API with manual subscriptions
 
-Use this release for TalaWorks. It supersedes the earlier storage and subscription release instructions. Owners save a plan and a Superadmin activates a 12-month term or adjusts its quantities. The API retains status, expiry and capacity checks. No checkout, payment notification, automatic settlement or renewal job runs.
+Use this release for TalaWorks. It supersedes the earlier storage and subscription release instructions. Owners save a plan and a Superadmin activates a 12-month term or adjusts its quantities. The API retains status, expiry and capacity checks. Ceintelly purchases use a separate TalaWorks adapter and the scoped annual settlement migration in docs/sql. The adapter verifies the owner's saved plan and applies confirmed payments automatically. This API still handles manual subscriptions and never accepts a payment notification directly. The historical retirement script predates Ceintelly collection and must not be reapplied to an upgraded database.
 
 ## Verify or reproduce the API
 
