@@ -2,6 +2,7 @@
 // operation fence. No private DO binding or machine account is required.
 import {canonicalStorageCapabilities} from '../storage/canonical-storage-runtime.ts';
 import {createUserStorageCandidate,type UserStorageCandidateConfig} from './user-storage-candidate.ts';
+import {resolveAuthorizedStorage} from './storage-scope-status.ts';
 import {createRequestDestinationSelector} from './request-destination-selector.ts';
 import {createLedgerRequestAdmission} from './ledger-request-admission.ts';
 import {createStorageEdgeDispatcher} from './storage-edge-policy.ts';
@@ -77,7 +78,8 @@ export function createUserStorageServing(config:Config){
     }
    }
    const rpc=scope.transport('user-storage',rpcHttp);
-   const storage=await selectStorage(normalized,actor,rpc,scope.signal);
+   const storage=await resolveAuthorizedStorage(rpc,scope.signal,transport=>selectStorage(normalized,actor,transport,scope.signal));
+   if(storage===null)return Response.json({error:'ACCESS_DENIED'},{status:403,headers:{'cache-control':'no-store'}});
    const candidate=createUserStorageCandidate({base,storage,proofKey:config.proofKey});
    return candidate(normalized,actor,{
     identity,rpc,
