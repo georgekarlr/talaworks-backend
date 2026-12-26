@@ -1,0 +1,24 @@
+// Runs on the TalaWorks account boundary. Only this worker holds the RPC credential.
+export async function local(env,p){
+  if(!env.TW_TOKEN||!env.SUPABASE_PUBLISHABLE_KEY)throw Error('Activation configuration unavailable');
+  const res=await fetch('https://aqrhqluszkaljzcfogdo.supabase.co/rest/v1/rpc/tw_ceintelly_v1',{
+    method:'POST',redirect:'error',signal:AbortSignal.timeout(8000),
+    headers:{'Content-Type':'application/json',apikey:env.SUPABASE_PUBLISHABLE_KEY,'x-tw-collection':env.TW_TOKEN},
+    body:JSON.stringify({p})
+  });
+  if(!res.ok)throw Error('Activation needs reconciliation');
+  return res.json();
+}
+
+export async function deliver(env,apply=local){
+  const pending=await env.ORDERS.pending();
+  for(const o of pending){
+    try{
+      if(o.state!=='paid'||o.purpose!=='annual'||!o.payment||!o.paidAt||o.delivered)continue;
+      const result=await apply(env,{action:'settle',id:o.id,intent:o.intent,ref:o.ref,plan:o.plan,
+        amount:o.amount,paidAt:o.paidAt,payment:o.payment,event:o.event});
+      if(result.applied!==o.id||result.payment!==o.payment)throw Error('Wrong receipt');
+      await env.ORDERS.applied(o.id,o.ref,o.payment);
+    }catch{console.warn('TalaWorks delivery requires retry',o.id);}
+  }
+}

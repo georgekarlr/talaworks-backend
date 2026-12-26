@@ -1,0 +1,78 @@
+import {deliver,local} from './activation.mjs';
+// The existing TalaWorks API resolves the owner and quote locally.
+const origin='https://talaworks.ceintelly.com';
+const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
+const hash=async data=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',
+  new TextEncoder().encode(JSON.stringify(data)))),b=>b.toString(16).padStart(2,'0')).join('');
+const response=(body,status=200)=>Response.json(body,{status,headers:{'cache-control':'no-store','x-content-type-options':'nosniff'}});
+export default {
+  async scheduled(controller,env){await deliver(env);},
+  async fetch(req,env){
+    try{
+      if(req.url===origin+'/ceintelly-qrph'&&req.method==='GET'){
+        const available=await env.ORDERS.enabled()||env.DRAIN==='yes';
+        return response({available:available&&(await local(env,{action:'probe'})).ready===true});
+      }
+      if(req.url!==origin+'/ceintelly-qrph'||req.method!=='POST'||req.headers.get('origin')!==origin||
+        !req.headers.get('content-type')?.startsWith('application/json')||Number(req.headers.get('content-length'))>1024)
+        return response({},403);
+      const authorization=req.headers.get('authorization');
+      if(!/^Bearer [^\s]+$/.test(authorization||''))return response({},401);
+      const {action,org,revision,version,amount}=await req.json();
+      if(!uuid.test(org)||!['status','open','admin'].includes(action))return response({},400);
+      const enabled=await env.ORDERS.enabled();
+      if(!enabled&&env.DRAIN!=='yes')return response({state:'off'});
+      const api=async(path,body)=>{
+        const res=await env.API.fetch(new Request('https://talaworks-api.ceintelly.com/api/v1'+path,{
+          method:body?'POST':'GET',headers:{origin,authorization,'x-talaworks-contract':'2026-11-30.v1',
+            ...(body?{'content-type':'application/json'}:{})},
+          body:body?JSON.stringify(body):undefined,redirect:'error',signal:AbortSignal.timeout(9000)}));
+        if(!res.ok)throw Error('owner verification failed');
+        return res.json();
+      };
+      const scope=await hash(['tw-annual-v1',org]);
+      if(action==='admin'){
+        const result=await api('/subscription-admin',{action:'list',search:org});
+        const target=result.organizations?.find(o=>o.organizationId===org);
+        if(!target)return response({},403);
+        const current=await env.ORDERS.status(scope);
+        if(!current)return response({state:'none'});
+        const plan=JSON.parse(current.package);
+        return response({state:current.state,id:current.id,amount:current.amount,plan});
+      }
+      const path='/organizations/'+org;
+      const {organization:o,permissions}=await api(path);
+      if(o?.organizationId!==org||!uuid.test(o.ownerPrincipalId)||o.status!=='active'||permissions?.isActiveOwner!==true)
+        return response({},403);
+      const current=await env.ORDERS.status(scope);
+      if(current&&current.state!=='ready')return response({state:current.state,id:current.id,amount:current.amount});
+      if(!current&&o.subscription?.access==='active') {
+        const history=await api(path+'/annual-payment');
+        if(history.organizationId===org&&history.receipts?.some(r=>Date.parse(r.endsAt)>Date.now()))
+          return response({state:'applied'});
+      }
+      if(!enabled||!['unsubscribed','expired'].includes(o.subscription?.access))return response({state:'off'});
+      const [review,status]=await Promise.all([api(path+'/annual-review'),api(path+'/annual-payment')]);
+      if(status.organizationId!==org||status.currency!=='PHP'||status.pending!==null||status.paymentReview||
+         review.organizationId!==org||review.currency!=='PHP'||review.months!==12||!review.savedAt||
+         !review.prices||review.savedVersion!==review.version||review.revision!==revision||
+         review.version!==version||review.annualMinor!==amount||!Number.isSafeInteger(amount)||amount<100)
+        return response({state:'conflict'},409);
+      const plan=[review.staffSeats,review.additionalDatabaseGb,review.managedStorageTb];
+      const rates=review.prices;
+      if(!plan.every(v=>Number.isSafeInteger(v)&&v>=0)||
+         rates.base+plan[0]*rates.staff+plan[1]*rates.database+plan[2]*rates.files!==amount)
+        return response({state:'conflict'},409);
+      const ref=await hash([scope,o.ownerPrincipalId,revision,version,plan,amount,review.savedAt,o.subscription.expiresAt]);
+      if(current&&(current.ref!==ref||current.expires<=Date.now()/1000))return response({state:'review',id:current.id});
+      if(action==='status')return response({state:current?'ready':'available'});
+      const order=await env.ORDERS.open(ref,scope,amount,plan);
+      if(order.state!=='ready')return response({state:order.state,id:order.id});
+      // Before revealing a payable QR, persist the exact package inside TalaWorks.
+      const bound=await local(env,{action:'bind',org,owner:o.ownerPrincipalId,revision,version,plan,amount,
+        ref,id:order.id,intent:order.intent,expires:order.expires});
+      if(bound.bound!==order.id)throw Error('Quote mismatch');
+      return response({state:'ready',id:order.id,ticket:order.ticket});
+    }catch{return response({state:'unavailable'},503);}
+  }
+};

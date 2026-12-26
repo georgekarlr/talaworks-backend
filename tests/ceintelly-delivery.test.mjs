@@ -1,0 +1,61 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {deliver} from '../deployment/ceintelly/activation.mjs';
+import tala from '../deployment/ceintelly/tala.mjs';
+test('TalaWorks sends only a server-verified saved annual quote to Ceintelly',async t=>{
+ const org=crypto.randomUUID(),owner=crypto.randomUUID();
+ const review={organizationId:org,version:1,savedVersion:1,revision:2,currency:'PHP',months:12,
+  staffSeats:2,additionalDatabaseGb:1,managedStorageTb:0,annualMinor:13000,
+  savedAt:'2026-12-26T06:30:00Z',prices:{staff:1000,database:1000,files:4000,base:10000}};
+ let ownerOk=true;
+ const requests=[];
+ const original=globalThis.fetch;
+ const orderId=crypto.randomUUID();
+ globalThis.fetch=async(url,init)=>{
+   assert.ok(url.endsWith('/rpc/tw_ceintelly_v1'));
+   const {p}=JSON.parse(init.body);
+   assert.equal(p.action,'bind');assert.equal(p.org,org);assert.equal(p.owner,owner);
+   assert.equal(p.intent,'pi_example');
+   return Response.json({bound:p.id});
+ };
+ t.after(()=>{globalThis.fetch=original});
+ const env={TW_TOKEN:'fixture',SUPABASE_PUBLISHABLE_KEY:'fixture',API:{async fetch(request){
+   assert.equal(new URL(request.url).origin,'https://talaworks-api.ceintelly.com');
+   if(request.url.endsWith('/annual-review'))return Response.json(review);
+   if(request.url.endsWith('/annual-payment'))return Response.json({organizationId:org,currency:'PHP',pending:null});
+   return Response.json({organization:{organizationId:org,ownerPrincipalId:owner,status:'active',subscription:{access:'expired'}},
+      permissions:{isActiveOwner:ownerOk}});
+ }},ORDERS:{enabled:async()=>true,status:async()=>null,open:async(...args)=>{
+   requests.push(args);return {state:'ready',id:orderId,intent:'pi_example'};
+ }}};
+ const send=amount=>tala.fetch(new Request('https://talaworks.ceintelly.com/ceintelly-qrph',{
+  method:'POST',headers:{authorization:'Bearer fixture',origin:'https://talaworks.ceintelly.com','content-type':'application/json'},
+  body:JSON.stringify({action:'open',org,amount,revision:2,version:1})
+ }),env);
+ assert.equal((await send(1)).status,409);
+ ownerOk=false;assert.equal((await send(13000)).status,403);
+ ownerOk=true;assert.equal((await send(13000)).status,200);
+ assert.equal(requests.length,1);
+ assert.deepEqual(requests[0].slice(2),[13000,[2,1,0]]);
+ assert.ok(!JSON.stringify(requests).includes(owner)&&!JSON.stringify(requests).includes(org));
+});
+test('inactive TalaWorks collection does not issue a provider request',async()=>{
+ const response=await tala.fetch(new Request('https://talaworks.ceintelly.com/ceintelly-qrph'),{ORDERS:{enabled:async()=>false}});
+ assert.deepEqual(await response.json(),{available:false});
+});
+
+test('TalaWorks only acknowledges committed matching receipts, including a retry after lost acknowledgement',async t=>{
+ const plan=[1,0,2];
+ const order={id:crypto.randomUUID(),ref:'d'.repeat(64),purpose:'annual',amount:10000,intent:'pi_example'};
+ const o={...order,paid_at:1700000000,paid_id:'pay_example',event:'evt_tala'};
+ const calls=[];
+ const service={ORDERS:{pending:async()=>[{...order,state:'paid',paidAt:o.paid_at,payment:o.paid_id,event:o.event,plan}],
+   applied:async(...args)=>{calls.push(args);if(calls.length===1)throw Error('commit response lost')}}};
+ await deliver(service,async()=>({}));assert.equal(calls.length,0);
+ const apply=async(_,p)=>{
+   assert.equal(p.action,'settle');assert.equal(p.event,'evt_tala');
+   return {applied:p.id,payment:p.payment};
+ };
+ await deliver(service,apply);await deliver(service,apply);
+ assert.deepEqual(calls,Array(2).fill([o.id,o.ref,o.paid_id]));
+});
