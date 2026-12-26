@@ -15,10 +15,13 @@ export async function deliver(env,apply=local){
   for(const o of pending){
     try{
       if(o.state!=='paid'||o.purpose!=='annual'||!o.payment||!o.paidAt||o.delivered)continue;
-      const result=await apply(env,{action:'settle',id:o.id,intent:o.intent,ref:o.ref,plan:o.plan,
+      const {account_id,organization_id,idempotency_key}=o;
+      if(!account_id||!organization_id||!/^[a-f0-9]{64}$/.test(idempotency_key))throw Error('Missing binding');
+      const identity={account_id,organization_id,idempotency_key};
+      const result=await apply(env,{action:'settle',...identity,id:o.id,intent:o.intent,ref:o.ref,plan:o.plan,
         amount:o.amount,paidAt:o.paidAt,payment:o.payment,event:o.event});
       if(result.applied!==o.id||result.payment!==o.payment)throw Error('Wrong receipt');
-      await env.ORDERS.applied(o.id,o.ref,o.payment);
+      await env.ORDERS.applied(o.id,o.ref,o.payment,identity);
     }catch{console.warn('TalaWorks delivery requires retry',o.id);}
   }
 }

@@ -35,7 +35,7 @@ export default {
         const result=await api('/subscription-admin',{action:'list',search:org});
         const target=result.organizations?.find(o=>o.organizationId===org);
         if(!target)return response({},403);
-        const current=await env.ORDERS.status(scope);
+        const current=await env.ORDERS.status(scope,org,null);
         if(!current)return response({state:'none'});
         const plan=JSON.parse(current.package);
         return response({state:current.state,id:current.id,amount:current.amount,plan});
@@ -44,7 +44,7 @@ export default {
       const {organization:o,permissions}=await api(path);
       if(o?.organizationId!==org||!uuid.test(o.ownerPrincipalId)||o.status!=='active'||permissions?.isActiveOwner!==true)
         return response({},403);
-      const current=await env.ORDERS.status(scope);
+      const current=await env.ORDERS.status(scope,org,o.ownerPrincipalId);
       if(current&&current.state!=='ready')return response({state:current.state,id:current.id,amount:current.amount});
       if(!current&&o.subscription?.access==='active') {
         const history=await api(path+'/annual-payment');
@@ -66,10 +66,13 @@ export default {
       const ref=await hash([scope,o.ownerPrincipalId,revision,version,plan,amount,review.savedAt,o.subscription.expiresAt]);
       if(current&&(current.ref!==ref||current.expires<=Date.now()/1000))return response({state:'review',id:current.id});
       if(action==='status')return response({state:current?'ready':'available'});
-      const order=await env.ORDERS.open(ref,scope,amount,plan);
+      // A repeated saved quote has one key even if a broken retry changes its price or seats.
+      const identity={account_id:o.ownerPrincipalId,organization_id:org,
+        idempotency_key:await hash(['tw-order-v2',org,o.ownerPrincipalId,revision,review.savedAt,o.subscription.expiresAt])};
+      const order=await env.ORDERS.open(ref,scope,amount,plan,identity);
       if(order.state!=='ready')return response({state:order.state,id:order.id});
       // Before revealing a payable QR, persist the exact package inside TalaWorks.
-      const bound=await local(env,{action:'bind',org,owner:o.ownerPrincipalId,revision,version,plan,amount,
+      const bound=await local(env,{action:'bind',...identity,revision,version,plan,amount,
         ref,id:order.id,intent:order.intent,expires:order.expires});
       if(bound.bound!==order.id)throw Error('Quote mismatch');
       return response({state:'ready',id:order.id,ticket:order.ticket});
