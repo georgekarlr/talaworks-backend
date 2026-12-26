@@ -9,11 +9,12 @@ type Env={
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 export async function intakePolicy(request:Request,env:Env,http=fetch){
  const url=new URL(request.url),origin=request.headers.get('origin');
+ const design=url.pathname==='/api/v1/form-design';
  const headers=new Headers({'cache-control':'no-store','vary':'Origin','x-content-type-options':'nosniff'});
  const error=(status:number,code:string)=>Response.json({error:code},{status,headers});
  const unavailable=()=>error(503,'SERVICE_UNAVAILABLE');
  if(!origin||origin!==env.FRONTEND_ORIGIN||url.search||url.origin!=='https://talaworks-api.ceintelly.com'
-    ||url.pathname!=='/api/v1/intake-policy')return error(403,'ACCESS_DENIED');
+    ||(!design&&url.pathname!=='/api/v1/intake-policy'))return error(403,'ACCESS_DENIED');
  headers.set('access-control-allow-origin',origin);
  if([env.TALAWORKS_WORKER_API_REVIEWED,env.TALAWORKS_WORKER_PUBLIC_API_REVIEWED,
     env.TALAWORKS_WORKER_GROUP_DIRECTORY_REVIEWED,env.TALAWORKS_WORKER_GROUP_INTAKE_REVIEWED].some(v=>v!=='true'))return unavailable();
@@ -35,8 +36,10 @@ export async function intakePolicy(request:Request,env:Env,http=fetch){
   if('status' in normalized)return error(normalized.status,normalized.code);
   const input=await normalized.request.json().catch(()=>null);
   if(!input||!['read','save'].includes(input.action)||!uuid.test(input.organizationId)||!uuid.test(input.groupId)
-    ||(input.action==='save'&&(!Number.isSafeInteger(input.expectedRevision)||!input.policy)))return error(400,'INVALID_REQUEST');
-  const r=await http(env.SUPABASE_URL+'/rest/v1/rpc/tw_intake_policy_v1',{
+    ||(input.action==='save'&&(!Number.isSafeInteger(input.expectedRevision)||!(design?input.definition:input.policy))))return error(400,'INVALID_REQUEST');
+  if(design&&!Number.isSafeInteger(input.groupRevision))return error(400,'INVALID_REQUEST');
+  const rpc=design?'tw_form_design_v1':'tw_intake_policy_v1';
+  const r=await http(env.SUPABASE_URL+'/rest/v1/rpc/'+rpc,{
    method:'POST',redirect:'error',cache:'no-store',signal:AbortSignal.timeout(10000),
    headers:{authorization:bearer,apikey:env.SUPABASE_PUBLISHABLE_KEY,'content-type':'application/json'},
    body:JSON.stringify({p_input:input})
@@ -49,9 +52,13 @@ export async function intakePolicy(request:Request,env:Env,http=fetch){
    if(/^22/.test(result?.code))return error(400,'INVALID_REQUEST');
    return unavailable();
   }
-  if(result?.organizationId!==input.organizationId||result?.groupId!==input.groupId||!result.policy||
+  if(result?.organizationId!==input.organizationId||result?.groupId!==input.groupId||(!design&&!result.policy)||
      !Number.isSafeInteger(result.revision))return unavailable();
-  const {organizationId,groupId,revision,policy,received,serverTime}=result;
+  const {organizationId,groupId,revision,policy,received,serverTime,definition,groupRevision}=result;
+  if(design){
+   if(groupRevision!==input.groupRevision||!(definition===null||definition?.format==='ordered-v1'))return unavailable();
+   return Response.json({organizationId,groupId,groupRevision,revision,definition},{headers});
+  }
   return Response.json({organizationId,groupId,revision,policy,received,serverTime},{headers});
  }catch{return unavailable();}
 }
