@@ -43,8 +43,9 @@ export async function intakePolicy(request:Request,env:Env,http=fetch){
   const input=await normalized.request.json().catch(()=>null);
   if(!input||!uuid.test(input.organizationId)||!uuid.test(input.groupId))return error(400,'INVALID_REQUEST');
   if(dashboard){
-   if(!['read','publish','storage','assign','takeover','stage_access'].includes(input.action)||!Number.isSafeInteger(input.groupRevision)||
-      (input.action!=='read'&&input.confirm!==true))return error(400,'INVALID_REQUEST');
+   if(!['read','publish','storage','assign','takeover','stage_access','queue','queue_title'].includes(input.action)||
+      (input.action!=='queue'&&!Number.isSafeInteger(input.groupRevision))||
+      (!['read','queue'].includes(input.action)&&input.confirm!==true))return error(400,'INVALID_REQUEST');
   }else if(activity){
    if(!uuid.test(input.submissionId)||!['read','send','continue'].includes(input.action)||
     (input.action!=='read'&&(!Number.isSafeInteger(input.expectedRevision)||!uuid.test(input.requestId)))||
@@ -85,6 +86,13 @@ export async function intakePolicy(request:Request,env:Env,http=fetch){
   if(dashboard){
    if(result.action!==input.action||(input.action==='read'&&(revision!==input.groupRevision||
       !Array.isArray(result.cases)||result.cases.length>20)))return unavailable();
+   if(input.action==='queue'){
+    const {action,page,minutes,role,version,matched,counts,loads,cases,fields,titleField,self,candidates,history}=result;
+    if(!Array.isArray(cases)||cases.length>20||page!==(input.page??0)||
+       (input.submissionId&&(cases.length!==1||cases[0]?.id!==input.submissionId)))return unavailable();
+    return Response.json({organizationId,groupId,revision,action,page,minutes,role,version,matched,counts,loads,cases,
+      fields,titleField,self,candidates,history},{headers});
+   }
    const {action,version,page,minutes,counts,cases,storage,draft,published,events,pending,audience}=result;
    return Response.json({organizationId,groupId,revision,action,version,page,minutes,counts,cases,storage,draft,published,events,pending,audience},{headers});
   }
