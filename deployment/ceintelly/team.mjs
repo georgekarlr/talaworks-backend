@@ -20,6 +20,9 @@ export async function billingTeam(env,api,input,scope,hash){
  };
  if(op==='mine')return invoke({data:{op}});
  const limit=async()=> (await env.ORDERS.teamRecords({org,op:'limit'})).slots;
+ if(op==='acceptInbox'||op==='declineInbox'){
+  return invoke({cap:await limit(),data:{op,invitation:input.invitation,revision:input.revision}});
+ }
  if(op==='accept'){
   requireAccess(typeof input.code==='string'&&/^[a-f0-9-]{72}$/.test(input.code));
   return invoke({cap:await limit(),data:{op,digest:await hash([org,input.code])}});
