@@ -28,9 +28,13 @@ export default {
       if(isProfile&&!billing)return response({enabled:false});
       const enabled=!isProfile&&await env.ORDERS.enabled();
       if(!isProfile&&!enabled&&env.DRAIN!=='yes')return response({state:'off'});
+      // The existing in-process API applies per-client limits to organization reads.
+      // Preserve Cloudflare's ingress address only for those same-Worker requests.
+      const ip=req.headers.get('cf-connecting-ip');
+      if(!ip||ip.length>45||!/^[0-9a-fA-F:.]+$/.test(ip))return response({state:'unavailable'},503);
       const api=async(path,body)=>{
         const res=await env.API.fetch(new Request('https://talaworks-api.ceintelly.com/api/v1'+path,{
-          method:body?'POST':'GET',headers:{origin,authorization,'x-talaworks-contract':'2026-11-30.v1',
+          method:body?'POST':'GET',headers:{origin,authorization,'cf-connecting-ip':ip,'x-talaworks-contract':'2026-11-30.v1',
             ...(body?{'content-type':'application/json'}:{})},
           body:body?JSON.stringify(body):undefined,redirect:'manual',signal:AbortSignal.timeout(9000)}));
         if(res.redirected||!res.ok)throw Error('owner verification failed');

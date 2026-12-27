@@ -20,6 +20,7 @@ test('TalaWorks sends only a server-verified saved annual quote to Ceintelly',as
  };
  t.after(()=>{globalThis.fetch=original});
  const env={TW_TOKEN:'fixture',SUPABASE_PUBLISHABLE_KEY:'fixture',API:{async fetch(request){
+   assert.equal(request.headers.get('cf-connecting-ip'),'192.0.2.45');
    assert.equal(new URL(request.url).origin,'https://talaworks-api.ceintelly.com');
    if(request.url.endsWith('/annual-review'))return Response.json(review);
    if(request.url.endsWith('/annual-payment'))return Response.json({organizationId:org,currency:'PHP',pending:null});
@@ -29,7 +30,7 @@ test('TalaWorks sends only a server-verified saved annual quote to Ceintelly',as
    requests.push(args);return {state:'ready',id:orderId,intent:'pi_example'};
  }}};
  const send=amount=>tala.fetch(new Request('https://talaworks.ceintelly.com/ceintelly-qrph',{
-  method:'POST',headers:{authorization:'Bearer fixture',origin:'https://talaworks.ceintelly.com','content-type':'application/json'},
+  method:'POST',headers:{'cf-connecting-ip':'192.0.2.45',authorization:'Bearer fixture',origin:'https://talaworks.ceintelly.com','content-type':'application/json'},
   body:JSON.stringify({action:'open',org,account_id:crypto.randomUUID(),organization_id:crypto.randomUUID(),amount,revision:2,version:1})
  }),env);
  assert.equal((await send(1)).status,409);
@@ -80,6 +81,7 @@ test('billing is owner-only and only the stored profile reaches a private order'
   };
   const env={BILLING_PROFILES:'yes',TW_TOKEN:'fixture',SUPABASE_PUBLISHABLE_KEY:'fixture',
     API:{async fetch(req){
+      assert.equal(req.headers.get('cf-connecting-ip'),'192.0.2.45');
       if(req.url.endsWith('/annual-payment'))return Response.json({organizationId:org,pending:null,currency:'PHP'});
       if(req.url.endsWith('/annual-review'))return Response.json({organizationId:org,months:12,revision:2,version:1,
         savedVersion:1,currency:'PHP',savedAt:'2026-12-26',annualMinor:10000,staffSeats:0,additionalDatabaseGb:0,
@@ -93,7 +95,7 @@ test('billing is owner-only and only the stored profile reaches a private order'
       return {state:'ready',id:crypto.randomUUID(),intent:'pi_example',ticket:'opaque'};
     }}};
   const send=(action,extra={})=>tala.fetch(new Request('https://talaworks.ceintelly.com/ceintelly-qrph',{
-    method:'POST',headers:{authorization:'Bearer fixture',origin:'https://talaworks.ceintelly.com','content-type':'application/json'},
+    method:'POST',headers:{'cf-connecting-ip':'192.0.2.45',authorization:'Bearer fixture',origin:'https://talaworks.ceintelly.com','content-type':'application/json'},
     body:JSON.stringify({action,org,account_id:crypto.randomUUID(),...extra})
   }),env);
   assert.equal((await send('billingRead')).status,403);
