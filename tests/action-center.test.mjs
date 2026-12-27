@@ -38,6 +38,7 @@ test('Action center integrated with staged workflow',async()=>{
    insert into tw_identity.data_case_workflow values('${review}','in_review',null,null),('${complete}','approved','approved',null);
    `+read('docs/sql/action-center.sql')+'commit;');
   const inbox=(patch={})=>query("select public.tw_action_center_v1($1) v",[JSON.stringify({action:'list',...patch})]);
+  await checkDeadlines({db,query,actor,staff,viewer,citizen,waiting,o,g,inbox});
   await actor(staff);
   let list=await inbox();
   assert.equal(list.pending,2);
@@ -171,3 +172,69 @@ test('Action center integrated with staged workflow',async()=>{
   assert.equal((await inbox()).all,0);
  }finally{await db.close()}
 });
+// Reuse the staged case fixture and the actual queue and dashboard procedures.
+async function checkDeadlines({db,query,actor,staff,viewer,citizen,waiting,o,g,inbox}){
+ const dashboard=read('docs/sql/group-dashboard.sql'),queue=read('docs/sql/submission-workspace.sql');
+ const base=dashboard.slice(dashboard.indexOf('create function tw_identity.group_dashboard_v1'),dashboard.indexOf('create function public.tw_group_dashboard_v1'))
+   .replace("'publish','takeover')","'publish','takeover','stage_access')")
+   .replace("if cmd='takeover' then","if cmd='stage_access' then null; elsif cmd='takeover' then");
+ await db.exec('begin;'+queue.slice(0,queue.indexOf('do $$'))+base+
+  queue.slice(queue.indexOf('create function tw_identity.queue_fields'),queue.indexOf("select pg_temp.queue_patch('group_dashboard_v1',$o$if (p_input->>'sequence')"))+`
+  alter table tw_identity.audit add group_revision int;
+  create function tw_identity.database_quota_scope_v1() returns text[] language sql as $$select array['queue_titles_v1','stage_limits_v1']$$;
+  create function tw_identity.account_database_quota_v1() returns trigger language plpgsql as $$begin perform array['queue_titles_v1','stage_limits_v1']; return null;end$$;
+  create function tw_identity.deny_unmetered_database_truncate_v1() returns trigger language plpgsql as $$begin raise exception 'Denied';end$$;
+  create function tw_identity.takeover_ready_v1(uuid,integer) returns boolean language sql as $$select false$$;
+  create function tw_identity.group_directory_summary(uuid,uuid,uuid) returns jsonb language sql as $$
+   select jsonb_build_object('revision',revision,'myRole',preset,'status',status)
+    from tw_identity.groups g join tw_identity.group_grants k on k.group_id=g.id where g.org_id=$1 and g.id=$2 and k.principal_id=$3
+  $$;
+  `+read('docs/sql/stage-deadlines.sql')+'commit;');
+ const rule={days:2,week:[1,2,3,4,5],holidays:['2027-01-04'],pause:true,remind:1,escalate:1};
+ const board=patch=>query("select tw_identity.group_dashboard_v1($1) v",[JSON.stringify({organizationId:o,groupId:g,action:'queue',...patch})]);
+ const change={action:'deadlines',version:2,groupRevision:1,stage:'default',confirm:true,rule};
+ const due=pauses=>query("select tw_identity.processing_due_v1('2027-01-01',$1,$2)::text v",[rule,pauses]);
+ assert.equal(await due('{}'),'2027-01-06');
+ assert.equal(await due('{[2027-01-05,2027-01-07)}'),'2027-01-08');
+ await actor(viewer);
+ await assert.rejects(board(change));
+ assert.equal((await board()).targets,undefined);
+ await actor(staff);
+ for(const patch of [{week:[]},{days:366},{holidays:['2027-02-30']},{escalate:-1}]){
+  await assert.rejects(board({...change,rule:{...rule,...patch}}));
+ }
+ await assert.rejects(board({...change,stage:id()}));
+ assert.equal((await board(change)).revision,2);
+ await assert.rejects(board(change));
+ assert.deepEqual((await board()).targets[0].rule,rule);
+ assert.equal((await board()).cases[0].deadline,null);
+ await db.exec('begin;');
+ try{
+  await db.exec(`update tw_identity.stage_deadlines_v1 set effective_at=now()-interval '30 days';
+   update tw_identity.data_submissions set submitted_at=now()-interval '15 days' where id='${waiting}';`);
+  const late=await board({bucket:'overdue'});
+  assert.equal(late.counts.overdue,1);assert.equal(late.matched,1);
+  assert.equal(late.cases[0].deadline.state,'overdue');
+  assert.ok((await inbox()).items.some(n=>n.kind==='escalated'));
+  await actor(viewer);
+  assert.ok(!(await inbox()).items.some(n=>['overdue','escalated'].includes(n.kind)));
+  await actor(citizen);
+  assert.ok((await inbox()).items.some(n=>n.kind==='overdue'));
+  const activity=await query('select tw_identity.case_activity_v1($1) v',[{
+   action:'read',organizationId:o,groupId:g,submissionId:waiting
+  }]);
+  assert.deepEqual(activity.deadline,late.cases[0].deadline);
+  assert.equal(activity.deadline.escalation,undefined);
+  await actor(staff);
+  await db.exec(`update tw_identity.data_submissions set interactive_state='{"request":"Change"}' where id='${waiting}'`);
+  assert.equal((await board({bucket:'overdue'})).matched,0);
+  assert.equal((await board()).cases.find(c=>c.id===waiting).deadline.state,'paused');
+  await db.exec(`update tw_identity.data_submissions set interactive_state='{}',submitted_at=now() where id='${waiting}';
+    update tw_identity.stage_deadlines_v1 set rule=rule||'{"remind":15}';`);
+  assert.ok((await inbox()).items.some(n=>n.kind==='due_soon'&&n.submissionId===waiting));
+  await db.exec(`insert into tw_identity.group_assignments_v1 values('${o}','${g}','${waiting}','${viewer}',now(),1)`);
+  assert.ok(!(await inbox()).items.some(n=>n.kind==='due_soon'&&n.submissionId===waiting));
+  await db.exec(`insert into tw_identity.data_case_workflow values('${waiting}','approved','approved',null)`);
+  assert.equal((await board()).cases.find(c=>c.id===waiting).deadline,null);
+ }finally{await db.exec('rollback;')}
+}

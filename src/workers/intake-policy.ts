@@ -48,7 +48,7 @@ export async function intakePolicy(request:Request,env:Env,http=fetch){
    if(!['count','list','read','read_all','settings'].includes(input.action)||
       Object.keys(input).some(k=>!['action','audience','filter','page','stamp','id','muted','mailPrefs','email'].includes(k)))return error(400,'INVALID_REQUEST');
   }else if(dashboard){
-   if(!['read','publish','storage','assign','takeover','stage_access','queue','queue_title'].includes(input.action)||
+   if(!['read','publish','storage','assign','takeover','stage_access','queue','queue_title','deadlines'].includes(input.action)||
       (input.action!=='queue'&&!Number.isSafeInteger(input.groupRevision))||
       (!['read','queue'].includes(input.action)&&input.confirm!==true))return error(400,'INVALID_REQUEST');
   }else if(activity){
@@ -105,7 +105,7 @@ export async function intakePolicy(request:Request,env:Env,http=fetch){
     if(!Array.isArray(cases)||cases.length>20||page!==(input.page??0)||
        (input.submissionId&&(cases.length!==1||cases[0]?.id!==input.submissionId)))return unavailable();
     return Response.json({organizationId,groupId,revision,action,page,minutes,role,version,matched,counts,loads,cases,
-      fields,titleField,self,candidates,history},{headers});
+      fields,titleField,self,candidates,history,...(role==='Owner'?{targets:result.targets}:{})},{headers});
    }
    const {action,version,page,minutes,counts,cases,storage,draft,published,events,pending,audience}=result;
    return Response.json({organizationId,groupId,revision,action,version,page,minutes,counts,cases,storage,draft,published,events,pending,audience},{headers});
@@ -114,6 +114,7 @@ export async function intakePolicy(request:Request,env:Env,http=fetch){
    const {submissionId,canSend,activeId,group,messages,visits,before,success,message,next,childId,childStatus,ready}=result;
    if(submissionId!==input.submissionId||!Array.isArray(messages)||messages.length>25||!Array.isArray(visits)||visits.length>24)return unavailable();
    return Response.json({organizationId,groupId,submissionId,revision,canSend,activeId,group,before,success,message,next,childId,childStatus,ready,
+    ...(input.timeline && result.deadline ? {deadline:result.deadline}:{}),
     ...(input.timeline && result.timeline ? {timeline:{
      earlier:result.timeline.earlier,later:result.timeline.later,
      items:result.timeline.items.map((entry:Record<string,unknown>)=>{
