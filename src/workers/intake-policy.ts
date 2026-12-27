@@ -100,6 +100,15 @@ export async function intakePolicy(request:Request,env:Env,http=fetch){
    const {submissionId,canSend,activeId,group,messages,visits,before,success,message,next,childId,childStatus,ready}=result;
    if(submissionId!==input.submissionId||!Array.isArray(messages)||messages.length>25||!Array.isArray(visits)||visits.length>24)return unavailable();
    return Response.json({organizationId,groupId,submissionId,revision,canSend,activeId,group,before,success,message,next,childId,childStatus,ready,
+    ...(input.timeline && result.timeline ? {timeline:{
+     earlier:result.timeline.earlier,later:result.timeline.later,
+     items:result.timeline.items.map((entry:Record<string,unknown>)=>{
+      if(entry.access==='none')return {access:'none'};
+      const {access,id,receipt,group,version,application,stage,attempt,kind,title,time,state,events}=entry;
+      return {access,id,receipt,group,version,application,stage,attempt,kind,title,time,state,
+       events:Array.isArray(events)?events.map(({state,time})=>({state,time})):[]};
+     })
+    }}:{}),
     visits:visits.map(({id,group,title,state,time}:Record<string,unknown>)=>({id,group,title,state,time})),
     messages:messages.map(({id,submissionId,kind,own,text,time}:Record<string,unknown>)=>({id,submissionId,kind,own,text,time}))},{headers});
   }

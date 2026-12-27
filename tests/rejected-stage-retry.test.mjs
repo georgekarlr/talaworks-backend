@@ -48,7 +48,9 @@ test('rejected stage retry preserves the prior approval and start over resets th
     select * from tw_identity.intake_rule_versions where org_id=o and group_id=g order by version desc limit 1$$;
    `+dashboard.match(/create function tw_identity.live_version_v1[\s\S]*?\$\$;/)[0]+migration.slice(0,migration.indexOf("select pg_temp.tw_update_patch('flow_command_v1'"))+
    retrySql.slice(0,retrySql.indexOf("select pg_temp.tw_patch('data_staff_command'"))+
-   retrySql.match(/select pg_temp.tw_patch\('case_activity_v1'[\s\S]*?\$new\$\);/g).join('\n')+'commit;');
+   retrySql.match(/select pg_temp.tw_patch\('case_activity_v1'[\s\S]*?\$new\$\);/g).join('\n')+'drop function pg_temp.tw_patch(text,text,text);'+read('docs/sql/application-timeline.sql')+'commit;');
+  const timeline=async(key,mode='applicant')=>(await query("select tw_identity.case_activity_v1($1) v",
+   [JSON.stringify({...base(key),action:'read',timeline:mode})])).timeline.items;
   const detail=key=>query('select decision v from tw_identity.data_case_workflow where submission_id=$1',[key]);
   const snapshot=key=>query('select interactive_state v from tw_identity.data_submissions where id=$1',[key]);
   const second=id(),q=id();
@@ -74,6 +76,14 @@ test('rejected stage retry preserves the prior approval and start over resets th
   await assert.rejects(retry('stage',{retryVersion:2}));
   const stage=await retry('stage'),draft=stage.childId;
   assert.equal(stage.childStatus,'draft');
+  assert.deepEqual((await timeline(review)).map(i=>[i.stage,i.attempt,i.state]),
+    [[1,1,'approved'],[2,1,'rejected'],[2,2,'draft']]);
+  await actor(staff);
+  assert.deepEqual((await timeline(review,'staff')).map(i=>i.id),[complete,review]);
+  assert.deepEqual((await timeline(review)).map(i=>i.id),[complete,review]);
+  await actor(citizen);
+  await assert.rejects(timeline(review));
+  await actor(other);
   assert.equal((await retry('stage')).childId,draft);
   await assert.rejects(retry('restart'));
   assert.deepEqual((await snapshot(draft)).path,[second]);
@@ -86,6 +96,18 @@ test('rejected stage retry preserves the prior approval and start over resets th
   await db.exec("update tw_identity.groups set status='active'");
   const fresh=(await retry('restart')).childId;
   assert.notEqual(fresh,draft);
+  const afterRestart=await timeline(fresh);
+  assert.deepEqual(afterRestart.map(i=>[i.application,i.stage,i.attempt]),[[1,1,1],[1,2,1],[2,1,1]]);
+  assert.equal(afterRestart.at(-1).kind,'restart');
+  assert.equal(afterRestart.some(i=>i.id===draft),false);
+  await db.exec(`create or replace function tw_identity.stage_access_v1(s tw_identity.data_submissions,a uuid) returns int
+    language sql as $$select case when s.id='${complete}' then 0 else 1 end$$;`);
+  await actor(viewer);
+  const restricted=await timeline(review,'staff');
+  assert.deepEqual(restricted[0],{access:'none'});
+  assert.equal(restricted[1].access,'read');
+  assert.equal(restricted.length,2);
+  await actor(other);
   assert.deepEqual((await snapshot(fresh)).path,[first]);
   assert.equal((await snapshot(fresh)).entry,undefined);
   assert.deepEqual((await snapshot(fresh)).answers,{});
