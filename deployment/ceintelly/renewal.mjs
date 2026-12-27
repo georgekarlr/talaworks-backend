@@ -1,0 +1,40 @@
+import {termRpc} from './activation.mjs';
+import {profileFor} from './profile.mjs';
+
+const products=new Set(['TW_ANNUAL','TW_STORAGE','TW_DATABASE','TW_STAFF']);
+export async function renewal(env,org,scope,input,current,hash){
+  const {action,sku,years,target}=input;
+  const owner={organization_id:org.organizationId,account_id:org.ownerPrincipalId};
+  const rpc=(op,plan)=>termRpc(env,{...owner,action:op,plan});
+  if(action==='terms'){
+    const data=await rpc('list');
+    const plan=current&&JSON.parse(current.package);
+    return {...data,pending:current?{state:current.state,id:current.id,amount:current.amount,
+      sku:plan?.sku,years:plan?.years,resumable:plan?.version===2&&current.state==='ready'&&current.expires>Date.now()/1000}:null};
+  }
+  if(current&&action!=='resumeTerm')return {state:'conflict'};
+  if(action==='resumeTerm'||action==='buyTerm'){
+    const saved=await profileFor(env,org,'read');
+    if(!saved?.profile||saved.profile.revision!==input.billingRevision)return {state:'conflict'};
+    const billing={...saved.profile,organization:(org.displayName||'').slice(0,150)};
+    if(action==='resumeTerm'){
+      if(!current||current.id!==input.orderId)return {state:'conflict'};
+      return env.ORDERS.resumeTerm(current.ref,{...owner,idempotency_key:current.ref},billing);
+    }
+    return quoteOrOpen(billing);
+  }
+  return quoteOrOpen(null);
+
+  async function quoteOrOpen(billing){
+    if(!products.has(sku)||!Number.isSafeInteger(years)||years<1||
+       (target!==null&&(typeof target!=='string'||!target||target.length>200)))return {state:'conflict'};
+    const price=await env.ORDERS.termPrice(sku,years);
+    const plan={...price,action:target?'extend':'new',targets:target?[target]:[]};
+    const span=await rpc('preview',plan);
+    const key=await hash([scope,owner.account_id,sku,years,target,price.revision,price.totalMinor,span.through,input.attempt]);
+    if(!billing)return {state:'available',key,price,span};
+    if(input.key!==key||!/^[0-9a-f-]{36}$/.test(input.attempt))return {state:'conflict'};
+    const order=await env.ORDERS.openTerm(key,scope,{...owner,idempotency_key:key},plan,billing);
+    return {state:order.state,id:order.id,ticket:order.ticket,retained:order.retained};
+  }
+}

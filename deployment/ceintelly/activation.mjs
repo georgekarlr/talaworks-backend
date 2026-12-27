@@ -1,4 +1,5 @@
 // Runs on the TalaWorks account boundary. Only this worker holds the RPC credential.
+export const termRpc=(env,p)=>call(env,'tw_renewal_v2',p);
 export const local=(env,p)=>call(env,'tw_ceintelly_v1',p);
 export const billingRpc=(env,p)=>call(env,'tw_ceintelly_billing_v1',p);
 async function call(env,rpc,p){
@@ -20,7 +21,8 @@ export async function deliver(env,apply=local){
       const {account_id,organization_id,idempotency_key}=o;
       if(!account_id||!organization_id||!/^[a-f0-9]{64}$/.test(idempotency_key))throw Error('Missing binding');
       const identity={account_id,organization_id,idempotency_key};
-      const result=await apply(env,{action:'settle',...identity,id:o.id,intent:o.intent,ref:o.ref,plan:o.plan,
+      const settle=o.plan?.version===2?termRpc:apply;
+      const result=await settle(env,{action:'settle',...identity,id:o.id,intent:o.intent,ref:o.ref,plan:o.plan,
         amount:o.amount,paidAt:o.paidAt,payment:o.payment,event:o.event});
       if(result.applied!==o.id||result.payment!==o.payment)throw Error('Wrong receipt');
       await env.ORDERS.applied(o.id,o.ref,o.payment,identity);

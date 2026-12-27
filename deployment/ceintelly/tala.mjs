@@ -1,3 +1,4 @@
+import {renewal} from './renewal.mjs';
 import {profileFor} from './profile.mjs';
 import {deliver,local} from './activation.mjs';
 // The existing TalaWorks API resolves the owner and quote locally.
@@ -22,8 +23,9 @@ export default {
       const raw=await req.text();
       if(new TextEncoder().encode(raw).length>4096)return response({},413);
       const {action,org,revision,version,amount,profile,billingRevision}=JSON.parse(raw);
+      const isTerm=['terms','previewTerm','buyTerm','resumeTerm'].includes(action);
       const isProfile=action==='billingRead'||action==='billingSave';
-      if(!uuid.test(org)||(!isProfile&&!['status','open','admin'].includes(action)))return response({},400);
+      if(!uuid.test(org)||(!isProfile&&!isTerm&&!['status','open','admin'].includes(action)))return response({},400);
       const billing=env.BILLING_PROFILES==='yes';
       if(isProfile&&!billing)return response({enabled:false});
       const enabled=!isProfile&&await env.ORDERS.enabled();
@@ -47,7 +49,8 @@ export default {
         if(!target)return response({},403);
         const current=await env.ORDERS.status(scope,org,null);
         if(!current)return response({state:'none'});
-        const plan=JSON.parse(current.package);
+        const packageData=JSON.parse(current.package);
+        const plan=Array.isArray(packageData)?packageData:undefined;
         return response({state:current.state,id:current.id,amount:current.amount,plan});
       }
       const path='/organizations/'+org;
@@ -60,6 +63,11 @@ export default {
         return response({enabled:true,org,profile:r.profile});
       }
       const current=await env.ORDERS.status(scope,org,o.ownerPrincipalId);
+      if(isTerm){
+        if(!enabled&&action!=='terms')return response({state:'off'});
+        const result=await renewal(env,o,scope,JSON.parse(raw),current,hash);
+        return response(result,result.state==='conflict'?409:200);
+      }
       if(current&&current.state!=='ready')return response({state:current.state,id:current.id,amount:current.amount});
       if(!current&&o.subscription?.access==='active') {
         const history=await api(path+'/annual-payment');
