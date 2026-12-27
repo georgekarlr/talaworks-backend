@@ -66,27 +66,33 @@ export async function deliver(config,notice,connect,timeout=18000){
  const probe=notice===null;
  const data=probe?'verify':formatNotice(notice,from);
  if(!data)return 'failed';
- let socket,stream,timer,submitted=false,expired=false;
+ let socket,stream,timer,submitted=false,expired=false,phase='connect';
  async function session(){
   const implicit=port===465;
   socket=connect({hostname,port},{secureTransport:implicit?'on':'starttls'});
   await socket.opened;
   if(expired)throw Error();
+  phase='greeting';
   stream=channel(socket);
   await stream.exchange([220]);
   const hello='EHLO talaworks.ceintelly.com';
+  phase='ehlo';
   let capabilities=await stream.exchange([250],hello);
   if(!implicit){
-   if(!capabilities.includes('STARTTLS'))return 'failed';
+   phase='starttls';
+   if(!capabilities.includes('STARTTLS'))return probe?'starttls_unavailable':'failed';
    await stream.exchange([220],'STARTTLS');
    if(expired)throw Error();
    stream.release();
+   phase='tls';
    socket=socket.startTls();
    await socket.opened;
    if(expired)throw Error();
    stream=channel(socket);
+   phase='secure_hello';
    capabilities=await stream.exchange([250],hello);
   }
+  phase='auth';
   const auth=capabilities.filter(x=>/^AUTH[ =]/.test(x)).flatMap(x=>x.slice(5).split(/\s+/));
   if(auth.includes('PLAIN')){
    await stream.exchange([235],'AUTH PLAIN '+base64('\0'+user+'\0'+password));
@@ -94,7 +100,7 @@ export async function deliver(config,notice,connect,timeout=18000){
    await stream.exchange([334],'AUTH LOGIN');
    await stream.exchange([334],base64(user));
    await stream.exchange([235],base64(password));
-  }else return 'failed';
+  }else return probe?'auth_unavailable':'failed';
   if(probe)return 'verified';
   await stream.exchange([250],'MAIL FROM:<'+from+'>');
   await stream.exchange([250,251],'RCPT TO:<'+notice.to+'>');
@@ -109,6 +115,7 @@ export async function deliver(config,notice,connect,timeout=18000){
    timer=setTimeout(()=>{expired=true;reject(Error());},timeout);
   })]);
  }catch(e){
+  if(probe)return phase+(Number.isInteger(e.code)&&e.code>=200&&e.code<=599?'_'+e.code:expired?'_timeout':'_error');
   if(e.code>=500&&e.code<600)return 'failed';
   if(e.code>=400&&e.code<500)return 'retry';
   return submitted?'uncertain':'retry';
@@ -141,7 +148,11 @@ export async function runMail(env,connect,http=fetch){
  if(scan.status==='paused')return;
  if(scan.status==='verify'){
   // Authenticate without an envelope or message before enabling delivery.
-  if(await deliver(config,null,connect)!=='verified')throw Error('SMTP verification failed');
+  const outcome=await deliver(config,null,connect);
+  if(outcome!=='verified'){
+   await rpc({action:'verify_failed',outcome});
+   throw Error('SMTP verification failed');
+  }
   if((await rpc({action:'verified'})).status!=='ready')throw Error();
   scan=await rpc({action:'scan'});
  }

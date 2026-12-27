@@ -112,7 +112,7 @@ test('Action center integrated with staged workflow',async()=>{
    create table tw_identity.principals(id uuid,state text);
    insert into tw_identity.principals values('${staff}','active'),('${citizen}','active');
    insert into auth.users values('${staff}','staff@example.test',now()),('${citizen}','citizen@example.test',now());
-   `+read('docs/sql/application-email.sql')+'commit;');
+   `+read('docs/sql/application-email.sql')+read('docs/sql/application-email-health.sql')+'commit;');
   const preferences=email=>inbox({action:'settings',mailPrefs:true,muted:['messages'],email});
   const signed=async(action,patch={})=>{
    const body=JSON.stringify({action,expires:Math.floor(Date.now()/1000)+40,nonce:id(),...patch});
@@ -129,6 +129,8 @@ test('Action center integrated with staged workflow',async()=>{
   assert.equal((await preferences(['applicant.messages','applicant.applications'])).mailReady,false);
   assert.equal((await signed('scan')).status,'verify');
   assert.equal((await signed('scan')).status,'paused');
+  await signed('verify_failed',{outcome:'auth_535'});
+  assert.equal(await query('select last_failure v from tw_identity.notice_email_start_v1'),'auth_535');
   await signed('verified');
   assert.equal((await inbox({mailPrefs:true})).mailReady,true);
   await signed('scan');

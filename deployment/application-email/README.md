@@ -1,6 +1,6 @@
 # Application email
 
-Apply the application email migration after the Action Center migration.
+Apply the application email migration and then the email health migration after the Action Center migration.
 Bundle the stage activity entry as before and bundle this directory’s mail module
 as ESM with node:crypto external. In the production entry add the imports
 
@@ -35,7 +35,7 @@ and require operator review to avoid duplicate sends. Delivery IDs and outcomes
 expire after 30 days. Monitor aggregate states without logging personal data.
 
 ```sql
-select verified_at,check_after from tw_identity.notice_email_start_v1;
+select verified_at,check_after,last_failure from tw_identity.notice_email_start_v1;
 select state,count(*) from tw_identity.notice_email_jobs_v1 group by state;
 ```
 

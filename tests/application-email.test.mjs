@@ -6,7 +6,7 @@ import {deliver,runMail,formatNotice} from '../deployment/application-email/mail
 const config={hostname:'smtp.example.test',port:465,user:'test',password:'fake',from:'notify@example.test'};
 const item={status:'sending',job:randomUUID(),token:randomUUID(),to:'viewer@example.test',kind:'assigned',audience:'staff',
  organizationId:randomUUID(),groupId:randomUUID(),submissionId:randomUUID(),body:'Private message'};
-function server({tls=true,login=false,final='250 OK',rcpt='250 OK'}={}){
+function server({tls=true,login=false,auth='235 OK',final='250 OK',rcpt='250 OK'}={}){
  const sent=[];
  function connect(address,options){
   function make(encrypted){
@@ -23,7 +23,7 @@ function server({tls=true,login=false,final='250 OK',rcpt='250 OK'}={}){
     if(cmd==='STARTTLS')return reply('220 Ready');
     assert.ok(encrypted);
     if(cmd==='AUTH LOGIN'||cmd===btoa(config.user))return reply('334 go');
-    if(cmd.startsWith('AUTH PLAIN ')||cmd===btoa(config.password))return reply('235 OK');
+    if(cmd.startsWith('AUTH PLAIN ')||cmd===btoa(config.password))return reply(auth);
     if(cmd.startsWith('MAIL FROM:'))return reply('250 OK');
     if(cmd.startsWith('RCPT TO:'))return reply(rcpt);
     if(cmd==='DATA')return reply('354 Continue');
@@ -54,6 +54,8 @@ test('never downgrade, retry only known temporary failures, isolate ambiguous de
  const plain=server({tls:false});
  assert.equal(await deliver({...config,port:587},item,plain.connect),'failed');
  assert.deepEqual(plain.sent,['EHLO talaworks.ceintelly.com']);
+ assert.equal(await deliver({...config,port:587},null,server({tls:false}).connect),'starttls_unavailable');
+ assert.equal(await deliver(config,null,server({auth:'535 Authentication failed'}).connect),'auth_535');
  for(const [options,status] of [[{final:''},'uncertain'],[{final:'451 Temporary'},'retry'],[{rcpt:'550 Invalid'},'failed']]){
   assert.equal(await deliver(config,item,server(options).connect),status);
  }
