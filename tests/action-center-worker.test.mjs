@@ -30,6 +30,10 @@ test('only authenticated Action Center commands and public notice fields cross t
  assert.deepEqual(await response.json(),{unread:1,items:[{kind:'message',submissionId:sid}]});
  assert.equal(calls,1);
  assert.equal((await send({...body,to:'external@example.test'})).status,400);
+ for (const audience of [{role:'applicant'},{role:'staff',organizationId:org}]){
+  assert.equal((await send({...body,audience})).status,200);
+  assert.equal((await send({action:'count',audience})).status,200);
+ }
  const prefs={...body,mailPrefs:true};
  assert.equal((await (await send(prefs)).json()).mailReady,false);
  Object.assign(env,{SMTP_HOST:'smtp.example.test',SMTP_FROM:'notify@example.test',SMTP_PORT:'465',SMTP_USER:'user',SMTP_PASSWORD:'secret'});

@@ -116,7 +116,19 @@ test('Action center integrated with staged workflow',async()=>{
    create table tw_identity.principals(id uuid,state text);
    insert into tw_identity.principals values('${staff}','active'),('${citizen}','active');
    insert into auth.users values('${staff}','staff@example.test',now()),('${citizen}','citizen@example.test',now());
-   `+read('docs/sql/application-email.sql')+read('docs/sql/application-email-health.sql')+read('docs/sql/application-email-verification.sql')+'commit;');
+   `+read('docs/sql/application-email.sql')+read('docs/sql/application-email-health.sql')+read('docs/sql/application-email-verification.sql')+
+    read('docs/sql/action-center-workspaces.sql')+'commit;');
+  await actor(staff);
+  const staffInbox=await inbox({audience:{role:'staff',organizationId:o}});
+  assert.ok(staffInbox.items.length>0);
+  assert.ok(staffInbox.items.every(row=>row.audience==='staff'&&row.organizationId===o));
+  assert.equal(staffInbox.unread,staffInbox.newCount);
+  await actor(citizen);
+  const applicantInbox=await inbox({audience:{role:'applicant'}});
+  assert.ok(applicantInbox.items.length>0);
+  assert.ok(applicantInbox.items.every(row=>row.audience==='applicant'));
+  await assert.rejects(inbox({audience:{role:'staff',organizationId:o}}));
+  await actor(staff);
   await checkWorkload({db,read,query,actor,staff,viewer,citizen,waiting,o,g,inbox});
   await checkAnalytics({db,read,query,actor,staff,viewer,citizen,o,g});
   await checkAppointments({db,read,query,actor,staff,viewer,citizen,waiting,o,g,inbox});
