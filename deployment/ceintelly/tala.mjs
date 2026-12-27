@@ -9,6 +9,8 @@ const origin='https://talaworks.ceintelly.com';
 const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const hash=async data=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',
   new TextEncoder().encode(JSON.stringify(data)))),b=>b.toString(16).padStart(2,'0')).join('');
+class Limited extends Error {}
+const failure=(error,status=409)=>error instanceof Limited?response({state:'limited'},429):response({state:status===409?'refresh':'unavailable'},status);
 const response=(body,status=200)=>Response.json(body,{status,headers:{'cache-control':'no-store','x-content-type-options':'nosniff'}});
 export default {
   async scheduled(controller,env){
@@ -46,17 +48,18 @@ export default {
           method:body?'POST':'GET',headers:{origin,authorization,'cf-connecting-ip':ip,'x-talaworks-contract':'2026-11-30.v1',
             ...(body?{'content-type':'application/json'}:{})},
           body:body?JSON.stringify(body):undefined,redirect:'manual',signal:AbortSignal.timeout(9000)}));
+        if(res.status===429)throw new Limited();
         if(res.redirected||!res.ok)throw Error('owner verification failed');
         return res.json();
       };
       const scope=await hash(['tw-annual-v1',org]);
       if(action==='lifecycle'){
         try{return response(await lifecycle(env,api,JSON.parse(raw)))}
-        catch{return response({state:'refresh'},409)}
+        catch(error){return failure(error)}
       }
       if(action==='team'){
         try{return response(await billingTeam(env,api,JSON.parse(raw),scope,hash))}
-        catch{return response({state:'refresh'},409)}
+        catch(error){return failure(error)}
       }
       if(action==='admin'){
         const result=await api('/subscription-admin',{action:'list',search:org});
@@ -86,6 +89,13 @@ export default {
           catch{return response({state:'conflict'},409)}
         }
         const result=await renewal(env,o,scope,JSON.parse(raw),current,hash);
+        // One authenticated organization read covers the terms and initial owner cart.
+        if(action==='terms'&&enabled&&billing&&!current&&result?.units){
+          try{
+            const initialCart=await organizationCart(env,o,scope,{op:'read'},null,hash);
+            return response({...result,initialCart});
+          }catch{/* The regular cart read remains available. */}
+        }
         return response(result,result.state==='conflict'?409:200);
       }
       if(current&&current.state!=='ready')return response({state:current.state,id:current.id,amount:current.amount});
@@ -125,6 +135,6 @@ export default {
         ref,id:order.id,intent:order.intent,expires:order.expires});
       if(bound.bound!==order.id)throw Error('Quote mismatch');
       return response({state:'ready',id:order.id,ticket:order.ticket,...(billingRevision!==undefined?{retained:order.retained===true}:{})});
-    }catch{return response({state:'unavailable'},503);}
+    }catch(error){return failure(error,503);}
   }
 };

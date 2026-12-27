@@ -1,3 +1,5 @@
+import {ownerOrders,noticeSummary} from './operations.mjs';
+import {readSummary} from './activation.mjs';
 import {settings,dispatch} from './notice-delivery.mjs';
 import {lifecycleRpc,noticeRpc} from './activation.mjs';
 
@@ -6,7 +8,7 @@ async function observe(env,scope,actor,op,choice={}){
  if(service?.policy?.app!=='talaworks')throw Error('Protection unavailable');
  const {item,resource,keep}=choice;
  const result=await lifecycleRpc(env,{scope,actor,op,service,item,resource,keep});
- return op==='scan'?service.policy:result;
+ return op==='scan'?service.policy:ownerOrders(env,scope,actor,result);
 }
 
 export async function lifecycle(env,api,input){
@@ -25,6 +27,7 @@ export async function lifecycle(env,api,input){
 export async function scanLifecycle(env){
  const call=p=>noticeRpc(env,p);
  await dispatch(call,env.NOTICE,scope=>observe(env,scope,null,'scan'));
+ await noticeSummary(env,readSummary);
  const scopes=await lifecycleRpc(env,{op:'next'});
  for(const id of scopes){
   try{await observe(env,id,null,'scan')}
