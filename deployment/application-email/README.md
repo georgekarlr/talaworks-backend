@@ -1,6 +1,8 @@
 # Application email
 
-Apply the application email migration and then the email health migration after the Action Center migration.
+After the Action Center migration apply application-email.sql, application-email-health.sql
+and application-email-verification.sql in that order. The last migration scopes status
+updates to the configuration row for PostgREST deployments with safe updates enabled.
 Bundle the stage activity entry as before and bundle this directory’s mail module
 as ESM with node:crypto external. In the production entry add the imports
 

@@ -112,7 +112,7 @@ test('Action center integrated with staged workflow',async()=>{
    create table tw_identity.principals(id uuid,state text);
    insert into tw_identity.principals values('${staff}','active'),('${citizen}','active');
    insert into auth.users values('${staff}','staff@example.test',now()),('${citizen}','citizen@example.test',now());
-   `+read('docs/sql/application-email.sql')+read('docs/sql/application-email-health.sql')+'commit;');
+   `+read('docs/sql/application-email.sql')+read('docs/sql/application-email-health.sql')+read('docs/sql/application-email-verification.sql')+'commit;');
   const preferences=email=>inbox({action:'settings',mailPrefs:true,muted:['messages'],email});
   const signed=async(action,patch={})=>{
    const body=JSON.stringify({action,expires:Math.floor(Date.now()/1000)+40,nonce:id(),...patch});
