@@ -1,3 +1,4 @@
+import {profileFor} from './profile.mjs';
 import {deliver,local} from './activation.mjs';
 // The existing TalaWorks API resolves the owner and quote locally.
 const origin='https://talaworks.ceintelly.com';
@@ -14,14 +15,19 @@ export default {
         return response({available:available&&(await local(env,{action:'probe'})).ready===true});
       }
       if(req.url!==origin+'/ceintelly-qrph'||req.method!=='POST'||req.headers.get('origin')!==origin||
-        !req.headers.get('content-type')?.startsWith('application/json')||Number(req.headers.get('content-length'))>1024)
+        !req.headers.get('content-type')?.startsWith('application/json')||Number(req.headers.get('content-length'))>4096)
         return response({},403);
       const authorization=req.headers.get('authorization');
       if(!/^Bearer [^\s]+$/.test(authorization||''))return response({},401);
-      const {action,org,revision,version,amount}=await req.json();
-      if(!uuid.test(org)||!['status','open','admin'].includes(action))return response({},400);
-      const enabled=await env.ORDERS.enabled();
-      if(!enabled&&env.DRAIN!=='yes')return response({state:'off'});
+      const raw=await req.text();
+      if(new TextEncoder().encode(raw).length>4096)return response({},413);
+      const {action,org,revision,version,amount,profile,billingRevision}=JSON.parse(raw);
+      const isProfile=action==='billingRead'||action==='billingSave';
+      if(!uuid.test(org)||(!isProfile&&!['status','open','admin'].includes(action)))return response({},400);
+      const billing=env.BILLING_PROFILES==='yes';
+      if(isProfile&&!billing)return response({enabled:false});
+      const enabled=!isProfile&&await env.ORDERS.enabled();
+      if(!isProfile&&!enabled&&env.DRAIN!=='yes')return response({state:'off'});
       const api=async(path,body)=>{
         const res=await env.API.fetch(new Request('https://talaworks-api.ceintelly.com/api/v1'+path,{
           method:body?'POST':'GET',headers:{origin,authorization,'x-talaworks-contract':'2026-11-30.v1',
@@ -44,6 +50,11 @@ export default {
       const {organization:o,permissions}=await api(path);
       if(o?.organizationId!==org||!uuid.test(o.ownerPrincipalId)||o.status!=='active'||permissions?.isActiveOwner!==true)
         return response({},403);
+      if(isProfile){
+        const r=await profileFor(env,o,action==='billingSave'?'save':'read',profile);
+        if(r.status!==200)return response({},r.status);
+        return response({enabled:true,org,profile:r.profile});
+      }
       const current=await env.ORDERS.status(scope,org,o.ownerPrincipalId);
       if(current&&current.state!=='ready')return response({state:current.state,id:current.id,amount:current.amount});
       if(!current&&o.subscription?.access==='active') {
@@ -69,13 +80,19 @@ export default {
       // A repeated saved quote has one key even if a broken retry changes its price or seats.
       const identity={account_id:o.ownerPrincipalId,organization_id:org,
         idempotency_key:await hash(['tw-order-v2',org,o.ownerPrincipalId,revision,review.savedAt,o.subscription.expiresAt])};
-      const order=await env.ORDERS.open(ref,scope,amount,plan,identity);
+      const saved=billing?await profileFor(env,o,'read'):null;
+      if((saved&&saved.status!==200)||(billingRevision!==undefined&&
+         (!saved?.profile||billingRevision!==saved.profile.revision)))return response({state:'conflict'},409);
+      const order=saved?.profile?
+        await env.ORDERS.openWithBilling(ref,scope,amount,plan,identity,
+          {...saved.profile,organization:(o.displayName||'').slice(0,150)}):
+        await env.ORDERS.open(ref,scope,amount,plan,identity);
       if(order.state!=='ready')return response({state:order.state,id:order.id});
       // Before revealing a payable QR, persist the exact package inside TalaWorks.
       const bound=await local(env,{action:'bind',...identity,revision,version,plan,amount,
         ref,id:order.id,intent:order.intent,expires:order.expires});
       if(bound.bound!==order.id)throw Error('Quote mismatch');
-      return response({state:'ready',id:order.id,ticket:order.ticket});
+      return response({state:'ready',id:order.id,ticket:order.ticket,...(billingRevision!==undefined?{retained:order.retained===true}:{})});
     }catch{return response({state:'unavailable'},503);}
   }
 };

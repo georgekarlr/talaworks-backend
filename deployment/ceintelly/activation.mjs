@@ -1,7 +1,9 @@
 // Runs on the TalaWorks account boundary. Only this worker holds the RPC credential.
-export async function local(env,p){
+export const local=(env,p)=>call(env,'tw_ceintelly_v1',p);
+export const billingRpc=(env,p)=>call(env,'tw_ceintelly_billing_v1',p);
+async function call(env,rpc,p){
   if(!env.TW_TOKEN||!env.SUPABASE_PUBLISHABLE_KEY)throw Error('Activation configuration unavailable');
-  const res=await fetch('https://aqrhqluszkaljzcfogdo.supabase.co/rest/v1/rpc/tw_ceintelly_v1',{
+  const res=await fetch('https://aqrhqluszkaljzcfogdo.supabase.co/rest/v1/rpc/'+rpc,{
     method:'POST',redirect:'manual',signal:AbortSignal.timeout(8000),
     headers:{'Content-Type':'application/json',apikey:env.SUPABASE_PUBLISHABLE_KEY,'x-tw-collection':env.TW_TOKEN},
     body:JSON.stringify({p})

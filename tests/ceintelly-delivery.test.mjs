@@ -62,3 +62,50 @@ test('TalaWorks only acknowledges committed matching receipts, including a retry
  await deliver(service,apply);await deliver(service,apply);
  assert.deepEqual(calls,Array(2).fill([o.id,o.ref,o.paid_id,identity]));
 });
+
+test('billing is owner-only and only the stored profile reaches a private order',async t=>{
+  const org=crypto.randomUUID(),owner=crypto.randomUUID();
+  const profile={buyer:'Example',email:'a@example.test',address:'Cebu',tin:'123-456-789',branch:'00001',revision:1};
+  let allowed=false,reads=0,opened=0;
+  const original=globalThis.fetch;
+  t.after(()=>{globalThis.fetch=original});
+  globalThis.fetch=async(url,init)=>{
+    const {p}=JSON.parse(init.body);
+    if(p.action==='bind')return Response.json({bound:p.id});
+    reads++;
+    assert.ok(url.endsWith('/rpc/tw_ceintelly_billing_v1'));
+    assert.equal(p.account_id,owner);assert.equal(p.organization_id,org);
+    if(p.action==='save'&&p.profile.revision!==0)return Response.json({conflict:true});
+    return Response.json({profile});
+  };
+  const env={BILLING_PROFILES:'yes',TW_TOKEN:'fixture',SUPABASE_PUBLISHABLE_KEY:'fixture',
+    API:{async fetch(req){
+      if(req.url.endsWith('/annual-payment'))return Response.json({organizationId:org,pending:null,currency:'PHP'});
+      if(req.url.endsWith('/annual-review'))return Response.json({organizationId:org,months:12,revision:2,version:1,
+        savedVersion:1,currency:'PHP',savedAt:'2026-12-26',annualMinor:10000,staffSeats:0,additionalDatabaseGb:0,
+        managedStorageTb:0,prices:{base:10000,staff:100,database:100,files:100}});
+      return Response.json({organization:{organizationId:org,ownerPrincipalId:owner,displayName:'Office',status:'active',
+        subscription:{access:'expired'}},permissions:{isActiveOwner:allowed}});
+    }},
+    ORDERS:{enabled:async()=>true,status:async()=>null,openWithBilling:async(ref,scope,amount,plan,identity,billing)=>{
+      opened++;
+      assert.deepEqual(billing,{...profile,organization:'Office'});
+      return {state:'ready',id:crypto.randomUUID(),intent:'pi_example',ticket:'opaque'};
+    }}};
+  const send=(action,extra={})=>tala.fetch(new Request('https://talaworks.ceintelly.com/ceintelly-qrph',{
+    method:'POST',headers:{authorization:'Bearer fixture',origin:'https://talaworks.ceintelly.com','content-type':'application/json'},
+    body:JSON.stringify({action,org,account_id:crypto.randomUUID(),...extra})
+  }),env);
+  assert.equal((await send('billingRead')).status,403);
+  assert.equal(reads,0);
+  allowed=true;
+  assert.equal((await send('billingSave',{profile:{...profile,email:'bad'}})).status,422);
+  assert.equal((await send('billingSave',{profile})).status,409);
+  assert.equal((await send('billingSave',{profile:{...profile,revision:0}})).status,200);
+  const payload={revision:2,version:1,amount:10000,profile:{buyer:'Injected'}};
+  assert.equal((await send('open',{...payload,billingRevision:2})).status,409);
+  assert.equal(opened,0);
+  const order=await send('open',{...payload,billingRevision:1});
+  assert.equal(order.status,200);assert.equal(opened,1);
+  assert.equal((await order.text()).includes(profile.email),false);
+});
