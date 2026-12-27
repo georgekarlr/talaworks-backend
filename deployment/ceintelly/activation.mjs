@@ -1,4 +1,5 @@
 // Runs on the TalaWorks account boundary. Only this worker holds the RPC credential.
+export const teamRpc=(env,p)=>call(env,'tw_billing_team',p);
 export const termRpc=(env,p)=>call(env,'tw_renewal_v2',p);
 export const local=(env,p)=>call(env,'tw_ceintelly_v1',p);
 export const billingRpc=(env,p)=>call(env,'tw_ceintelly_billing_v1',p);

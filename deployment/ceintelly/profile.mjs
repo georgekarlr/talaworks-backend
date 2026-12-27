@@ -1,7 +1,7 @@
 import {billingRpc} from './activation.mjs';
 
 const fields={buyer:150,email:254,address:240,tin:18,branch:5};
-function validate(input){
+export function validate(input){
   if(!input||typeof input!=='object'||Array.isArray(input)||
     Object.keys(input).some(k=>k!=='revision'&&!Object.hasOwn(fields,k))||
     !Number.isSafeInteger(input.revision)||input.revision<0||input.revision>=2147483647)return null;
