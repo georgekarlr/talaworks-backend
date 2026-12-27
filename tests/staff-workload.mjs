@@ -1,0 +1,103 @@
+import assert from 'node:assert/strict';
+import {randomUUID as id} from 'node:crypto';
+
+// Use the same workflow, queue and Action Center fixture as the deadline checks.
+export async function checkWorkload({db,read,query,actor,staff,viewer,citizen,waiting,o,g,inbox}){
+ const backup=id(),third=id();
+ await db.exec(`begin;
+  alter table tw_identity.audit add subject_principal_id uuid;
+  insert into tw_identity.principals values('${backup}','active'),('${third}','active'),('${viewer}','active');
+  insert into tw_identity.group_grants values('${o}','${g}','${backup}','Processor'),('${o}','${g}','${third}','Manager');
+  create or replace function tw_identity.stage_access_v1(s tw_identity.data_submissions,a uuid) returns int language sql as $$
+   select case when a='${viewer}' then 1 when a='${backup}' and s.rule_version=2 then 0 else 2 end$$;
+  `+read('docs/sql/staff-workload.sql')+'commit;');
+ const board=patch=>query('select tw_identity.group_dashboard_v1($1) v',[{organizationId:o,groupId:g,action:'queue',...patch}]);
+ const run=async patch=>board({confirm:true,groupRevision:(await board()).revision,...patch});
+ const pool=(roster,enabled=true)=>run({action:'routing',enabled,roster:roster.map(([id,capacity])=>({id,capacity}))});
+ const submit=async(applicant=citizen,ver=1)=>{
+  const key=id();
+  await db.exec(`insert into tw_identity.data_submissions(id,org_id,group_id,applicant_id,rule_version,status,submitted_at,receipt_id)
+   values('${key}','${o}','${g}','${applicant}',${ver},'submitted',now(),gen_random_uuid());`);
+  return key;
+ };
+ const current=key=>query('select handler v from tw_identity.group_assignments_v1 where submission_id=$1',[key]);
+ const row=async key=>(await board()).cases.find(r=>r.id===key);
+ await actor(viewer);
+ assert.equal((await board({balance:true})).workload,undefined);
+ await assert.rejects(pool([[staff,3]]));
+ await actor(staff);
+ assert.equal((await board()).workload.enabled,false);
+ assert.equal(await current(waiting),undefined);
+ await assert.rejects(pool([]));
+ await assert.rejects(pool([[viewer,10]]));
+ await assert.rejects(pool([[staff,1],[staff,5]]));
+ await assert.rejects(pool([[staff,0]]));
+ await pool([[staff,1],[backup,1]]);
+ const owned=await submit(backup),second=await submit(),overflow=await submit();
+ assert.equal(await current(owned),staff);
+ assert.equal(await current(second),backup);
+ assert.equal(await current(overflow),undefined);
+ assert.equal((await row(owned)).routing,'auto');
+ // One active receipt each. The larger pool share wins on a draft becoming submitted.
+ await pool([[staff,2],[backup,10]]);
+ const draft=id();
+ await actor(citizen);
+ await db.exec(`insert into tw_identity.data_submissions(id,org_id,group_id,applicant_id,rule_version,status)
+   values('${draft}','${o}','${g}','${citizen}',1,'draft')`);
+ assert.equal(await current(draft),undefined);
+ await db.exec(`update tw_identity.data_submissions set status='submitted',submitted_at=now(),receipt_id=gen_random_uuid() where id='${draft}'`);
+ assert.equal(await current(draft),backup);
+ await db.exec(`insert into tw_identity.data_case_workflow values('${draft}','in_review',null,null)`);
+ await actor(staff);
+ await pool([[backup,12]]);
+ assert.equal(await current(await submit(citizen,2)),undefined);
+ assert.equal(await current(await submit(backup)),undefined);
+ await pool([[staff,10],[backup,10],[third,10]],false);
+ const manual=await submit(),review=await submit();
+ await db.exec(`insert into tw_identity.group_assignments_v1 values('${o}','${g}','${manual}','${staff}',now(),1);
+  insert into tw_identity.data_case_workflow values('${review}','in_review',null,null)`);
+ const preview=async()=>(await board({balance:true})).workload.preview;
+ const proposed=await preview();
+ assert.ok(proposed.some(m=>m.id===overflow));
+ assert.ok(!proposed.some(m=>[manual,review].includes(m.id)));
+ assert.equal(await current(overflow),undefined);
+ await assert.rejects(run({action:'balance',moves:proposed.map(m=>({...m,to:viewer}))}));
+ await db.exec(`update tw_identity.data_submissions set revision=revision+1 where id='${overflow}'`);
+ await assert.rejects(run({action:'balance',moves:proposed}));
+ await run({action:'balance',moves:await preview()});
+ assert.ok(await current(overflow));
+ assert.equal(await current(manual),staff);
+ assert.equal((await row(overflow)).routing,'balance');
+ await pool([[third,20]],false);
+ const redirect=await preview();
+ assert.ok(redirect.some(x=>x.from&&x.to===third));
+ assert.ok(!redirect.some(x=>[manual,draft].includes(x.id)));
+ const today=(await board()).workload.today;
+ const cover={action:'cover',staff,backup,starts:today,ends:today};
+ await assert.rejects(run({...cover,backup:staff}));
+ await assert.rejects(run({...cover,backup:viewer}));
+ await pool([[staff,100]]);
+ await run(cover);
+ assert.equal(await current(await submit()),undefined);
+ await assert.rejects(run({...cover,staff:backup,backup:third}));
+ assert.equal((await row(manual)).cover,backup);
+ assert.equal((await row(owned)).cover,null);
+ assert.equal((await row(manual)).handler,staff);
+ assert.ok(!(await board({bucket:'mine'})).cases.some(x=>x.id===manual));
+ await actor(backup);
+ assert.ok((await board({bucket:'mine'})).cases.some(x=>x.id===manual));
+ assert.ok((await inbox()).items.some(n=>n.kind==='delegated'&&n.submissionId===manual));
+ await actor(staff);
+ await db.exec(`update tw_identity.principals set state='disabled' where id='${backup}'`);
+ assert.equal((await row(manual)).cover,null);
+ await db.exec(`update tw_identity.principals set state='active' where id='${backup}';
+  update tw_identity.staff_cover_v1 set starts=starts-1,ends=ends-1`);
+ assert.equal((await row(manual)).cover,null);
+ await actor(third);
+ await run(cover);
+ await run({action:'end_cover',staff,backup});
+ assert.equal((await row(manual)).cover,null);
+ assert.equal(await current(manual),staff);
+ await actor(staff);
+ await pool([],false);
+}

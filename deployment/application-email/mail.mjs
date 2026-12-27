@@ -3,6 +3,7 @@ import {mailbox,mailConfig} from '../../src/workers/notification-config.ts';
 
 const origin='https://talaworks.ceintelly.com';
 const titles={
+ delegated:'Temporary task coverage assigned',
  due_soon:'Stage deadline approaching',overdue:'Stage processing is overdue',escalated:'Overdue stage escalated for review',
  received:'Application received',new:'New application',resubmitted:'Application resubmitted',
  in_review:'Review started',approved:'Stage approved',rejected:'Stage rejected',

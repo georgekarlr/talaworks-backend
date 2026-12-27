@@ -38,3 +38,36 @@ test('only authenticated Action Center commands and public notice fields cross t
  assert.deepEqual(ready.email,['staff.messages']);
  assert.ok(!JSON.stringify(ready).includes('secret'));
 });
+
+test('workload writes require confirmation and only managers and owners receive the pool', async()=>{
+ const origin='https://talaworks.ceintelly.com',organizationId=id(),groupId=id();
+ const env={FRONTEND_ORIGIN:origin,SUPABASE_URL:'https://fixture.supabase.co',
+  SUPABASE_PUBLISHABLE_KEY:'sb_publishable_fixture',TALAWORKS_AUTH_RATE_LIMITER:{limit:async()=>({success:true})}};
+ for(const k of ['API','PUBLIC_API','GROUP_DIRECTORY','GROUP_INTAKE','DATA_INTAKE','DATA_PROCESSING'])env['TALAWORKS_WORKER_'+k+'_REVIEWED']='true';
+ const workload={enabled:true,roster:[{id:id(),capacity:10}],cover:[]};
+ let calls=0;
+ async function send(action,confirm,role='Owner'){
+  const input={organizationId,groupId,groupRevision:2,action,confirm};
+  const request=new Request('https://talaworks-api.ceintelly.com/api/v1/group-dashboard',{method:'POST',
+   headers:{origin,'cf-connecting-ip':'192.0.2.4','content-type':'application/json','x-talaworks-contract':'2026-11-30.v1',
+    authorization:'Bearer '+id()},body:JSON.stringify(input)});
+  return intakePolicy(request,env,async(url,options)=>{
+   calls++;
+   assert.equal(url,env.SUPABASE_URL+'/rest/v1/rpc/tw_group_dashboard_v1');
+   assert.deepEqual(JSON.parse(options.body),{p_input:input});
+   return Response.json({organizationId,groupId,action,role,revision:3,page:0,cases:[],workload});
+  });
+ }
+ for(const action of ['routing','balance','cover','end_cover']){
+  assert.equal((await send(action,false)).status,400);
+  const response=await send(action,true);
+  assert.equal(response.status,200);
+  assert.equal((await response.json()).workload,undefined);
+ }
+ assert.equal(calls,4);
+ for(const role of ['Owner','Manager','Approver','Processor','Viewer']){
+  const queue=await (await send('queue',false,role)).json();
+  assert.equal(queue.action,'queue');
+  assert.deepEqual(queue.workload,['Owner','Manager'].includes(role)?workload:undefined);
+ }
+});

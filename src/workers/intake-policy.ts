@@ -48,7 +48,7 @@ export async function intakePolicy(request:Request,env:Env,http=fetch){
    if(!['count','list','read','read_all','settings'].includes(input.action)||
       Object.keys(input).some(k=>!['action','audience','filter','page','stamp','id','muted','mailPrefs','email'].includes(k)))return error(400,'INVALID_REQUEST');
   }else if(dashboard){
-   if(!['read','publish','storage','assign','takeover','stage_access','queue','queue_title','deadlines'].includes(input.action)||
+   if(!['read','publish','storage','assign','takeover','stage_access','queue','queue_title','deadlines','routing','cover','end_cover','balance'].includes(input.action)||
       (input.action!=='queue'&&!Number.isSafeInteger(input.groupRevision))||
       (!['read','queue'].includes(input.action)&&input.confirm!==true))return error(400,'INVALID_REQUEST');
   }else if(activity){
@@ -105,7 +105,7 @@ export async function intakePolicy(request:Request,env:Env,http=fetch){
     if(!Array.isArray(cases)||cases.length>20||page!==(input.page??0)||
        (input.submissionId&&(cases.length!==1||cases[0]?.id!==input.submissionId)))return unavailable();
     return Response.json({organizationId,groupId,revision,action,page,minutes,role,version,matched,counts,loads,cases,
-      fields,titleField,self,candidates,history,...(role==='Owner'?{targets:result.targets}:{})},{headers});
+      fields,titleField,self,candidates,history,...(['Owner','Manager'].includes(role)?{workload:result.workload}:{}),...(role==='Owner'?{targets:result.targets}:{})},{headers});
    }
    const {action,version,page,minutes,counts,cases,storage,draft,published,events,pending,audience}=result;
    return Response.json({organizationId,groupId,revision,action,version,page,minutes,counts,cases,storage,draft,published,events,pending,audience},{headers});
