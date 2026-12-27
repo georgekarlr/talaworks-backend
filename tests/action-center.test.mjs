@@ -1,3 +1,4 @@
+import {checkAnalytics} from './group-analytics.mjs';
 import {checkWorkload} from './staff-workload.mjs';
 import {PGlite} from '@electric-sql/pglite';
 import {readFileSync} from 'node:fs';
@@ -116,6 +117,7 @@ test('Action center integrated with staged workflow',async()=>{
    insert into auth.users values('${staff}','staff@example.test',now()),('${citizen}','citizen@example.test',now());
    `+read('docs/sql/application-email.sql')+read('docs/sql/application-email-health.sql')+read('docs/sql/application-email-verification.sql')+'commit;');
   await checkWorkload({db,read,query,actor,staff,viewer,citizen,waiting,o,g,inbox});
+  await checkAnalytics({db,read,query,actor,staff,viewer,citizen,o,g});
   const preferences=email=>inbox({action:'settings',mailPrefs:true,muted:['messages'],email});
   const signed=async(action,patch={})=>{
    const body=JSON.stringify({action,expires:Math.floor(Date.now()/1000)+40,nonce:id(),...patch});

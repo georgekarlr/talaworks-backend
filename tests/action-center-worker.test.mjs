@@ -47,7 +47,8 @@ test('workload writes require confirmation and only managers and owners receive 
  const workload={enabled:true,roster:[{id:id(),capacity:10}],cover:[]};
  let calls=0;
  async function send(action,confirm,role='Owner'){
-  const input={organizationId,groupId,groupRevision:2,action,confirm};
+  const input={organizationId,groupId,groupRevision:2,action,confirm,
+   ...action==='analytics'?{start:'2026-12-01',end:'2026-12-10'}:{}};
   const request=new Request('https://talaworks-api.ceintelly.com/api/v1/group-dashboard',{method:'POST',
    headers:{origin,'cf-connecting-ip':'192.0.2.4','content-type':'application/json','x-talaworks-contract':'2026-11-30.v1',
     authorization:'Bearer '+id()},body:JSON.stringify(input)});
@@ -55,6 +56,8 @@ test('workload writes require confirmation and only managers and owners receive 
    calls++;
    assert.equal(url,env.SUPABASE_URL+'/rest/v1/rpc/tw_group_dashboard_v1');
    assert.deepEqual(JSON.parse(options.body),{p_input:input});
+   if(action==='analytics')return Response.json({organizationId,groupId,action,revision:2,workload,cases:[{private:true}],
+    report:{scope:'personal',start:input.start,end:input.end,summary:{active:3},internal:'excluded'}});
    return Response.json({organizationId,groupId,action,role,revision:3,page:0,cases:[],workload});
   });
  }
@@ -65,6 +68,11 @@ test('workload writes require confirmation and only managers and owners receive 
   assert.equal((await response.json()).workload,undefined);
  }
  assert.equal(calls,4);
+ const analytics=await send('analytics',false,'Processor');
+ assert.equal(analytics.status,200);
+ assert.equal(analytics.headers.get('cache-control'),'no-store');
+ assert.deepEqual(await analytics.json(),{organizationId,groupId,action:'analytics',revision:2,
+  report:{scope:'personal',start:'2026-12-01',end:'2026-12-10',summary:{active:3}}});
  for(const role of ['Owner','Manager','Approver','Processor','Viewer']){
   const queue=await (await send('queue',false,role)).json();
   assert.equal(queue.action,'queue');

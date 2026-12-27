@@ -48,9 +48,9 @@ export async function intakePolicy(request:Request,env:Env,http=fetch){
    if(!['count','list','read','read_all','settings'].includes(input.action)||
       Object.keys(input).some(k=>!['action','audience','filter','page','stamp','id','muted','mailPrefs','email'].includes(k)))return error(400,'INVALID_REQUEST');
   }else if(dashboard){
-   if(!['read','publish','storage','assign','takeover','stage_access','queue','queue_title','deadlines','routing','cover','end_cover','balance'].includes(input.action)||
+   if(!['read','publish','storage','assign','takeover','stage_access','queue','queue_title','deadlines','routing','cover','end_cover','balance','analytics'].includes(input.action)||
       (input.action!=='queue'&&!Number.isSafeInteger(input.groupRevision))||
-      (!['read','queue'].includes(input.action)&&input.confirm!==true))return error(400,'INVALID_REQUEST');
+      (!['read','queue','analytics'].includes(input.action)&&input.confirm!==true))return error(400,'INVALID_REQUEST');
   }else if(activity){
    if(!uuid.test(input.submissionId)||!['read','send','continue'].includes(input.action)||
     (input.action!=='read'&&(!Number.isSafeInteger(input.expectedRevision)||!uuid.test(input.requestId)))||
@@ -100,6 +100,12 @@ export async function intakePolicy(request:Request,env:Env,http=fetch){
   if(dashboard){
    if(result.action!==input.action||(input.action==='read'&&(revision!==input.groupRevision||
       !Array.isArray(result.cases)||result.cases.length>20)))return unavailable();
+   if(input.action==='analytics'){
+    if(revision!==input.groupRevision||result.report?.start!==input.start||result.report?.end!==input.end||
+       !['group','personal'].includes(result.report?.scope))return unavailable();
+    const {scope,today,start,end,summary,staff,stages,daily}=result.report;
+    return Response.json({organizationId,groupId,revision,action:'analytics',report:{scope,today,start,end,summary,staff,stages,daily}},{headers});
+   }
    if(input.action==='queue'){
     const {action,page,minutes,role,version,matched,counts,loads,cases,fields,titleField,self,candidates,history}=result;
     if(!Array.isArray(cases)||cases.length>20||page!==(input.page??0)||
