@@ -1,3 +1,4 @@
+import {lifecycle,scanLifecycle} from './lifecycle.mjs';
 import {billingTeam} from './team.mjs';
 import {organizationCart} from './cart.mjs';
 import {renewal} from './renewal.mjs';
@@ -10,7 +11,11 @@ const hash=async data=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA
   new TextEncoder().encode(JSON.stringify(data)))),b=>b.toString(16).padStart(2,'0')).join('');
 const response=(body,status=200)=>Response.json(body,{status,headers:{'cache-control':'no-store','x-content-type-options':'nosniff'}});
 export default {
-  async scheduled(controller,env){await deliver(env);},
+  async scheduled(controller,env){
+    await deliver(env);
+    if(new Date(controller.scheduledTime).getUTCMinutes()%10===1)
+      await scanLifecycle(env);
+  },
   async fetch(req,env){
     try{
       if(req.url===origin+'/ceintelly-qrph'&&req.method==='GET'){
@@ -27,11 +32,11 @@ export default {
       const {action,org,revision,version,amount,profile,billingRevision}=JSON.parse(raw);
       const isTerm=['cart','terms','previewTerm','buyTerm','resumeTerm'].includes(action);
       const isProfile=action==='billingRead'||action==='billingSave';
-      if(!uuid.test(org)||(!isProfile&&!isTerm&&!['status','open','admin','team'].includes(action)))return response({},400);
+      if(!uuid.test(org)||(!isProfile&&!isTerm&&!['status','open','admin','team','lifecycle'].includes(action)))return response({},400);
       const billing=env.BILLING_PROFILES==='yes';
       if(isProfile&&!billing)return response({enabled:false});
-      const enabled=action!=='team'&&!isProfile&&await env.ORDERS.enabled();
-      if(action!=='team'&&!isProfile&&!enabled&&env.DRAIN!=='yes')return response({state:'off'});
+      const enabled=action!=='team'&&action!=='lifecycle'&&!isProfile&&await env.ORDERS.enabled();
+      if(action!=='team'&&action!=='lifecycle'&&!isProfile&&!enabled&&env.DRAIN!=='yes')return response({state:'off'});
       // The existing in-process API applies per-client limits to organization reads.
       // Preserve Cloudflare's ingress address only for those same-Worker requests.
       const ip=req.headers.get('cf-connecting-ip');
@@ -45,6 +50,10 @@ export default {
         return res.json();
       };
       const scope=await hash(['tw-annual-v1',org]);
+      if(action==='lifecycle'){
+        try{return response(await lifecycle(env,api,JSON.parse(raw)))}
+        catch{return response({state:'refresh'},409)}
+      }
       if(action==='team'){
         try{return response(await billingTeam(env,api,JSON.parse(raw),scope,hash))}
         catch{return response({state:'refresh'},409)}
