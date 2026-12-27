@@ -25,13 +25,16 @@ export default {
         return response({available:available&&(await local(env,{action:'probe'})).ready===true});
       }
       if(req.url!==origin+'/ceintelly-qrph'||req.method!=='POST'||req.headers.get('origin')!==origin||
-        !req.headers.get('content-type')?.startsWith('application/json')||Number(req.headers.get('content-length'))>4096)
+        !req.headers.get('content-type')?.startsWith('application/json')||Number(req.headers.get('content-length'))>1604096)
         return response({},403);
       const authorization=req.headers.get('authorization');
       if(!/^Bearer [^\s]+$/.test(authorization||''))return response({},401);
       const raw=await req.text();
-      if(new TextEncoder().encode(raw).length>4096)return response({},413);
-      const {action,org,revision,version,amount,profile,billingRevision}=JSON.parse(raw);
+      const bytes=new TextEncoder().encode(raw).length;
+      if(bytes>1604096)return response({},413);
+      const payload=JSON.parse(raw);
+      const {action,org,revision,version,amount,profile,billingRevision}=payload;
+      if(bytes>4096&&(action!=='lifecycle'||payload.op!=='cwt'||!payload.upload))return response({},413);
       const isTerm=['cart','terms','previewTerm','buyTerm','resumeTerm'].includes(action);
       const isProfile=action==='billingRead'||action==='billingSave';
       if(!uuid.test(org)||(!isProfile&&!isTerm&&!['status','open','admin','team','lifecycle'].includes(action)))return response({},400);

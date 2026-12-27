@@ -1,3 +1,4 @@
+import {profileFor} from './profile.mjs';
 import {ownerOrders,noticeSummary} from './operations.mjs';
 import {readSummary} from './activation.mjs';
 import {settings,dispatch} from './notice-delivery.mjs';
@@ -15,7 +16,15 @@ export async function lifecycle(env,api,input){
  const {principal,session}=await api('/auth/session');
  const actor=principal?.principalId;
  if(!actor||principal.accountState!=='active'||session?.principalId!==actor||input.expected!==actor||
-   !['read','keep','delivery'].includes(input.op))throw Error('Refresh access');
+   !['read','keep','delivery','cwt'].includes(input.op))throw Error('Refresh access');
+ if(input.op==='cwt'){
+  const {organization:o,permissions}=await api('/organizations/'+input.org);
+  if(o?.organizationId!==input.org||o.ownerPrincipalId!==actor||o.status!=='active'||permissions?.isActiveOwner!==true)
+    throw Error('Active owner required');
+  const saved=input.upload?.order===''?(await profileFor(env,o,'read')).profile:null;
+  return env.ORDERS.operations({op:'cwt',scope:input.org,actor,upload:input.upload,
+   profile:saved?{...saved,organization:(o.displayName||'').slice(0,150)}:null});
+ }
  if(input.op==='delivery'){
   const policy=(await env.ORDERS.lifecycle(input.org)).policy;
   return settings(p=>noticeRpc(env,p),env.NOTICE,input.org,actor,policy,input);
