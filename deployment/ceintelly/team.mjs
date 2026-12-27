@@ -1,3 +1,4 @@
+import {checkoutLink,withActivation} from './checkout-status.mjs';
 import {teamRpc,termRpc} from './activation.mjs';
 import {validate,profileFor} from './profile.mjs';
 
@@ -37,7 +38,7 @@ export async function billingTeam(env,api,input,scope,hash){
  if(op==='board'){
    const board=await call({op});
    if(admin||has('contacts'))board.limit=await limit();
-   return board;
+   return admin||(has('pricing')&&has('details'))?withActivation(env,org,owner,board):board;
  }
  if(contactOps.has(op)){
   const {email,member,contact,rights,approval,threshold,maximum,monthly}=input;
@@ -71,8 +72,8 @@ export async function billingTeam(env,api,input,scope,hash){
  if(op==='resume'){
   const {snapshot}=await call({op,request});
   requireAccess(current&&current.ref===snapshot.ref&&current.state==='ready');
-  const {ticket}=await env.ORDERS.resumeTerm(snapshot.ref,{...identity,idempotency_key:snapshot.ref},snapshot.buyer);
-  return {ticket};
+  const link=await env.ORDERS.resumeTerm(snapshot.ref,{...identity,idempotency_key:snapshot.ref},snapshot.buyer);
+  return checkoutLink(current,link);
  }
  requireAccess(!current);
  if(op==='issue'){
@@ -84,8 +85,7 @@ export async function billingTeam(env,api,input,scope,hash){
   const {price,ref,until,buyer}=approved;
   const paid=await env.ORDERS.openCart(ref,'annual',{...identity,idempotency_key:ref},scope,
     {...price,validUntil:until,requester:actor,approval:request},buyer);
-  requireAccess(paid.state==='ready'&&paid.ticket);
-  return {ticket:paid.ticket};
+  return checkoutLink(paid);
  }
  requireAccess((op==='quote'||op==='submit')&&uuid(input.attempt));
  const {sku,target,years,attempt,codes,revision}=input;

@@ -1,3 +1,4 @@
+import {checkoutLink} from './checkout-status.mjs';
 import {termRpc} from './activation.mjs';
 import {profileFor} from './profile.mjs';
 
@@ -18,8 +19,9 @@ export async function renewal(env,org,scope,input,current,hash){
     if(!saved?.profile||saved.profile.revision!==input.billingRevision)return {state:'conflict'};
     const billing={...saved.profile,organization:(org.displayName||'').slice(0,150)};
     if(action==='resumeTerm'){
-      if(!current||current.id!==input.orderId)return {state:'conflict'};
-      return env.ORDERS.resumeTerm(current.ref,{...owner,idempotency_key:current.ref},billing);
+      if(!current||current.id!==input.orderId||current.state!=='ready'||current.expires<=Date.now()/1000)return {state:'conflict'};
+      const link=await env.ORDERS.resumeTerm(current.ref,{...owner,idempotency_key:current.ref},billing);
+      return {...checkoutLink(current,link),retained:link.retained};
     }
     return quoteOrOpen(billing);
   }

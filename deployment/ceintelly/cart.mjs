@@ -1,3 +1,4 @@
+import {checkoutLink} from './checkout-status.mjs';
 import {termRpc} from './activation.mjs';
 import {profileFor} from './profile.mjs';
 
@@ -27,6 +28,5 @@ export async function organizationCart(env,org,scope,input,current,hash){
   if(!profile||input.ref!==ref||validUntil<=now||profile.revision!==input.billingRevision)throw Error();
   const billing={...profile,organization:(org.displayName||'').slice(0,150)};
   const result=await env.ORDERS.openCart(ref,'annual',{...owner,idempotency_key:ref},scope,{...price,validUntil},billing);
-  if(result.state!=='ready')throw Error();
-  return {ticket:result.ticket};
+  return checkoutLink(result);
 }
