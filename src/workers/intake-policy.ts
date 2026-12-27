@@ -11,6 +11,7 @@ const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 export async function intakePolicy(request:Request,env:Env,http=fetch){
  const url=new URL(request.url),origin=request.headers.get('origin');
  const dashboard=url.pathname==='/api/v1/group-dashboard';
+ const center=url.pathname==='/api/v1/action-center';
  const activity=url.pathname==='/api/v1/case-activity';
  const outcome=url.pathname==='/api/v1/connected-outcomes';
  const runtime=url.pathname==='/api/v1/form-runtime';
@@ -19,11 +20,11 @@ export async function intakePolicy(request:Request,env:Env,http=fetch){
  const error=(status:number,code:string)=>Response.json({error:code},{status,headers});
  const unavailable=()=>error(503,'SERVICE_UNAVAILABLE');
  if(!origin||origin!==env.FRONTEND_ORIGIN||url.search||url.origin!=='https://talaworks-api.ceintelly.com'
-    ||(!dashboard&&!activity&&!outcome&&!runtime&&!design&&url.pathname!=='/api/v1/intake-policy'))return error(403,'ACCESS_DENIED');
+    ||(!center&&!dashboard&&!activity&&!outcome&&!runtime&&!design&&url.pathname!=='/api/v1/intake-policy'))return error(403,'ACCESS_DENIED');
  headers.set('access-control-allow-origin',origin);
  if([env.TALAWORKS_WORKER_API_REVIEWED,env.TALAWORKS_WORKER_PUBLIC_API_REVIEWED,
     env.TALAWORKS_WORKER_GROUP_DIRECTORY_REVIEWED,env.TALAWORKS_WORKER_GROUP_INTAKE_REVIEWED].some(v=>v!=='true'))return unavailable();
- if((dashboard||activity||runtime||outcome)&&(env.TALAWORKS_WORKER_DATA_INTAKE_REVIEWED!=='true'||env.TALAWORKS_WORKER_DATA_PROCESSING_REVIEWED!=='true'))return unavailable();
+ if((center||dashboard||activity||runtime||outcome)&&(env.TALAWORKS_WORKER_DATA_INTAKE_REVIEWED!=='true'||env.TALAWORKS_WORKER_DATA_PROCESSING_REVIEWED!=='true'))return unavailable();
  if(request.method==='OPTIONS'&&request.headers.get('access-control-request-method')==='POST'){
   headers.set('access-control-allow-methods','POST');
   headers.set('access-control-allow-headers','authorization,content-type,x-talaworks-contract');
@@ -41,8 +42,11 @@ export async function intakePolicy(request:Request,env:Env,http=fetch){
   const normalized=await normalizeIdentityPost(request);
   if('status' in normalized)return error(normalized.status,normalized.code);
   const input=await normalized.request.json().catch(()=>null);
-  if(!input||!uuid.test(input.organizationId)||!uuid.test(input.groupId))return error(400,'INVALID_REQUEST');
-  if(dashboard){
+  if(!input||(!center&&(!uuid.test(input.organizationId)||!uuid.test(input.groupId))))return error(400,'INVALID_REQUEST');
+  if(center){
+   if(!['count','list','read','read_all','settings'].includes(input.action)||
+      Object.keys(input).some(k=>!['action','audience','filter','page','stamp','id','muted'].includes(k)))return error(400,'INVALID_REQUEST');
+  }else if(dashboard){
    if(!['read','publish','storage','assign','takeover','stage_access','queue','queue_title'].includes(input.action)||
       (input.action!=='queue'&&!Number.isSafeInteger(input.groupRevision))||
       (!['read','queue'].includes(input.action)&&input.confirm!==true))return error(400,'INVALID_REQUEST');
@@ -61,7 +65,7 @@ export async function intakePolicy(request:Request,env:Env,http=fetch){
   }else if(!['read','save'].includes(input.action)
     ||(input.action==='save'&&(!Number.isSafeInteger(input.expectedRevision)||!(design?input.definition:input.policy))))return error(400,'INVALID_REQUEST');
   if(design&&!Number.isSafeInteger(input.groupRevision))return error(400,'INVALID_REQUEST');
-  const rpc=dashboard?'tw_group_dashboard_v1':activity?'tw_case_activity_v1':outcome?'tw_connected_outcomes_v1':runtime?'tw_form_runtime_v1':design?'tw_form_design_v1':'tw_intake_policy_v1';
+  const rpc=center?'tw_action_center_v1':dashboard?'tw_group_dashboard_v1':activity?'tw_case_activity_v1':outcome?'tw_connected_outcomes_v1':runtime?'tw_form_runtime_v1':design?'tw_form_design_v1':'tw_intake_policy_v1';
   const r=await http(env.SUPABASE_URL+'/rest/v1/rpc/'+rpc,{
    method:'POST',redirect:'manual',cache:'no-store',signal:AbortSignal.timeout(10000),
    headers:{authorization:bearer,apikey:env.SUPABASE_PUBLISHABLE_KEY,'content-type':'application/json'},
@@ -79,6 +83,14 @@ export async function intakePolicy(request:Request,env:Env,http=fetch){
    if(['40001','23505','23514'].includes(result?.code))return error(409,'CONFLICT_REFRESH_AND_RETRY');
    if(/^22/.test(result?.code))return error(400,'INVALID_REQUEST');
    return unavailable();
+  }
+  if(center){
+   if(!Number.isSafeInteger(result?.unread)||!Array.isArray(result.items)||result.items.length>20)return unavailable();
+   const {unread,all,newCount,pending,matched,matchingUnread,page,stamp,muted,items}=result;
+   return Response.json({unread,all,newCount,pending,matched,matchingUnread,page,stamp,muted,items:items.map((x:Record<string,unknown>)=>{
+    const {id,organizationId,groupId,submissionId,kind,time,audience,group,stage,reference,action,expires,unread}=x;
+    return {id,organizationId,groupId,submissionId,kind,time,audience,group,stage,reference,action,expires,unread};
+   })},{headers});
   }
   if(result?.organizationId!==input.organizationId||result?.groupId!==input.groupId||(!dashboard&&!activity&&!outcome&&!runtime&&!design&&!result.policy)||
      !Number.isSafeInteger(result.revision))return unavailable();

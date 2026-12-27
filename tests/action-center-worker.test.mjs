@@ -1,0 +1,32 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {randomUUID as id} from 'node:crypto';
+import {intakePolicy} from '../src/workers/intake-policy.ts';
+
+test('only authenticated Action Center commands and public notice fields cross the Worker',async()=>{
+ const origin='https://talaworks.ceintelly.com',org=id(),group=id(),sid=id();
+ const env={FRONTEND_ORIGIN:origin,SUPABASE_URL:'https://fixture.supabase.co',
+  SUPABASE_PUBLISHABLE_KEY:'sb_publishable_fixture',TALAWORKS_AUTH_RATE_LIMITER:{limit:async()=>({success:true})}};
+ for(const k of ['API','PUBLIC_API','GROUP_DIRECTORY','GROUP_INTAKE','DATA_INTAKE','DATA_PROCESSING'])env['TALAWORKS_WORKER_'+k+'_REVIEWED']='true';
+ const body={action:'list',filter:'all',audience:'staff',page:0};
+ let calls=0;
+ async function send(input,token=true){
+  const request=new Request('https://talaworks-api.ceintelly.com/api/v1/action-center',{method:'POST',
+   headers:{origin,'cf-connecting-ip':'192.0.2.4','content-type':'application/json','x-talaworks-contract':'2026-11-30.v1',
+    ...(token?{authorization:'Bearer '+id()}:{})},body:JSON.stringify(input)});
+  return intakePolicy(request,env,async(url,options)=>{
+   calls++;
+   assert.equal(url,env.SUPABASE_URL+'/rest/v1/rpc/tw_action_center_v1');
+   assert.deepEqual(JSON.parse(options.body),{p_input:body});
+   return Response.json({unread:1,privateData:'secret',items:[{kind:'message',submissionId:sid,body:'secret',author_id:id()}]});
+  });
+ }
+ assert.equal((await send(body,false)).status,401);
+ assert.equal((await send({...body,viewer:id()})).status,400);
+ assert.equal(calls,0);
+ const response=await send(body);
+ assert.equal(response.status,200);
+ assert.equal(response.headers.get('cache-control'),'no-store');
+ assert.deepEqual(await response.json(),{unread:1,items:[{kind:'message',submissionId:sid}]});
+ assert.equal(calls,1);
+});
