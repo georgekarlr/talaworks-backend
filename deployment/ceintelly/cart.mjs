@@ -23,10 +23,12 @@ export async function organizationCart(env,org,scope,input,current,hash){
   const saved=await profileFor(env,org,'read');
   const profile=saved?.profile,now=Math.floor(Date.now()/1000);
   const validUntil=op==='quote'?now+600:until;
-  const ref=await hash([scope,owner.account_id,revision,attempt,validUntil,price,spans.map(s=>s.through),profile?.revision??0,org.displayName]);
-  if(op==='quote')return {lines:price.lines,spans,gross:price.gross,total:price.totalMinor,until:validUntil,ref,ready:!!profile};
-  if(!profile||input.ref!==ref||validUntil<=now||profile.revision!==input.billingRevision)throw Error();
-  const billing={...profile,organization:(org.displayName||'').slice(0,150)};
+  const buyer=profile?.kind?{...profile,organization:(org.displayName||'').slice(0,150)}:null;
+  const tax=buyer?await env.ORDERS.buyerQuote(owner,buyer,price.totalMinor):null;
+  const ref=await hash([scope,owner.account_id,revision,attempt,validUntil,price,spans.map(s=>s.through),profile?.revision??0,org.displayName,tax]);
+  if(op==='quote')return {lines:price.lines,spans,gross:price.gross,total:price.totalMinor,until:validUntil,ref,tax,ready:!!tax};
+  if(!tax||!buyer||!profile||input.ref!==ref||validUntil<=now||profile.revision!==input.billingRevision)throw Error();
+  const billing={...buyer,quote:tax};
   const result=await env.ORDERS.openCart(ref,'annual',{...owner,idempotency_key:ref},scope,{...price,validUntil},billing);
   return checkoutLink(result);
 }

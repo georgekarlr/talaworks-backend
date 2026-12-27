@@ -33,10 +33,13 @@ export async function renewal(env,org,scope,input,current,hash){
     const price=await env.ORDERS.termPrice(sku,years);
     const plan={...price,action:target?'extend':'new',targets:target?[target]:[]};
     const span=await rpc('preview',plan);
-    const key=await hash([scope,owner.account_id,sku,years,target,price.revision,price.totalMinor,span.through,input.attempt]);
-    if(!billing)return {state:'available',key,price,span};
-    if(input.key!==key||!/^[0-9a-f-]{36}$/.test(input.attempt))return {state:'conflict'};
-    const order=await env.ORDERS.openTerm(key,scope,{...owner,idempotency_key:key},plan,billing);
+    const stored=billing??(await profileFor(env,org,'read')).profile;
+    const buyer=stored?.kind?{...stored,organization:(org.displayName||'').slice(0,150)}:null;
+    const tax=buyer?await env.ORDERS.buyerQuote(owner,buyer,price.totalMinor):null;
+    const key=await hash([scope,owner.account_id,sku,years,target,price.revision,price.totalMinor,span.through,input.attempt,tax]);
+    if(!billing)return {state:'available',key,price,span,tax};
+    if(!tax||input.key!==key||!/^[0-9a-f-]{36}$/.test(input.attempt))return {state:'conflict'};
+    const order=await env.ORDERS.openTerm(key,scope,{...owner,idempotency_key:key},plan,{...billing,quote:tax});
     return {state:order.state,id:order.id,ticket:order.ticket,retained:order.retained};
   }
 }

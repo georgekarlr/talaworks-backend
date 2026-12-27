@@ -49,7 +49,7 @@ export async function billingTeam(env,api,input,scope,hash){
  }
  if(op==='profile'||op==='save'){
   const profile=op==='save'?validate(input.profile):undefined;
-  requireAccess(profile!==null);
+  requireAccess(profile!==null&&(op!=='save'||profile?.kind));
   return {enabled:true,...await call({op,profile})};
  }
  if(op==='history'||op==='invoice'){
@@ -81,10 +81,12 @@ export async function billingTeam(env,api,input,scope,hash){
   const {snapshot}=await call({op:'inspect',request});
   const check=await records('recheck',{price:snapshot.price});
   requireAccess(check.current&&check.days===snapshot.days);
+  const latest=await env.ORDERS.buyerQuote(identity,snapshot.buyer,snapshot.price.totalMinor);
+  requireAccess(snapshot.tax&&Object.keys(latest).every(k=>latest[k]===snapshot.tax[k]));
   const {snapshot:approved}=await call({op:'reserve',request});
   const {price,ref,until,buyer}=approved;
   const paid=await env.ORDERS.openCart(ref,'annual',{...identity,idempotency_key:ref},scope,
-    {...price,validUntil:until,requester:actor,approval:request},buyer);
+    {...price,validUntil:until,requester:actor,approval:request},{...buyer,quote:approved.tax});
   return checkoutLink(paid);
  }
  requireAccess((op==='quote'||op==='submit')&&uuid(input.attempt));
@@ -96,11 +98,12 @@ export async function billingTeam(env,api,input,scope,hash){
  const price=await env.ORDERS.cartPrice(identity,cart.entries,codes);
  const {spans}=await termRpc(env,{...identity,action:'cartPreview',plan:price.lines});
  const profile=(await profileFor(env,{organizationId:org,ownerPrincipalId:owner},'read')).profile;
- const buyer=profile?{...profile,organization:ctx.name}:null;
+ const buyer=profile?.kind?{...profile,organization:ctx.name}:null;
  const now=Math.floor(Date.now()/1000),until=op==='quote'?now+600:input.until;
- const ref=await hash([scope,owner,actor,version,revision,attempt,until,price,spans.map(s=>s.through),buyer]);
+ const tax=buyer?await env.ORDERS.buyerQuote(identity,buyer,price.totalMinor):null;
+ const ref=await hash([scope,owner,actor,version,revision,attempt,until,price,spans.map(s=>s.through),buyer,tax]);
  const permitted=has('qr')&&price.lines.every(l=>has(l.action)&&(l.sku==='TW_ANNUAL'||has('capacity')));
- if(op==='quote')return {lines:price.lines,spans,gross:price.gross,total:price.totalMinor,until,ref,ready:!!buyer&&permitted};
+ if(op==='quote')return {lines:price.lines,spans,gross:price.gross,total:price.totalMinor,until,ref,tax,ready:!!buyer&&permitted};
  requireAccess(permitted&&buyer&&ref===input.ref&&until>now);
- return call({op,snapshot:{actor,version,revision,ref,price,spans,until,buyer,days}});
+ return call({op,snapshot:{actor,version,revision,ref,price,spans,until,buyer,tax,days}});
 }
