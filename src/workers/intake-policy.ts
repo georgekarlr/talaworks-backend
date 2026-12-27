@@ -48,13 +48,13 @@ export async function intakePolicy(request:Request,env:Env,http=fetch){
    if(!['count','list','read','read_all','settings'].includes(input.action)||
       Object.keys(input).some(k=>!['action','audience','filter','page','stamp','id','muted','mailPrefs','email'].includes(k)))return error(400,'INVALID_REQUEST');
   }else if(dashboard){
-   if(!['read','publish','storage','assign','takeover','stage_access','queue','queue_title','deadlines','routing','cover','end_cover','balance','analytics'].includes(input.action)||
+   if(!['read','publish','storage','assign','takeover','stage_access','queue','queue_title','deadlines','routing','cover','end_cover','balance','analytics','agenda','appointment_rule'].includes(input.action)||
       (input.action!=='queue'&&!Number.isSafeInteger(input.groupRevision))||
-      (!['read','queue','analytics'].includes(input.action)&&input.confirm!==true))return error(400,'INVALID_REQUEST');
+      (!['read','queue','analytics','agenda'].includes(input.action)&&input.confirm!==true))return error(400,'INVALID_REQUEST');
   }else if(activity){
-   if(!uuid.test(input.submissionId)||!['read','send','continue'].includes(input.action)||
+   if(!uuid.test(input.submissionId)||!['read','send','continue','appointment'].includes(input.action)||
     (input.action!=='read'&&(!Number.isSafeInteger(input.expectedRevision)||!uuid.test(input.requestId)))||
-    (input.action==='continue'&&input.confirm!==true))return error(400,'INVALID_REQUEST');
+    (['continue','appointment'].includes(input.action)&&input.confirm!==true))return error(400,'INVALID_REQUEST');
   }else if(outcome){
    const actions=['links','accept','revoke','inspect','start','decline'];
    if(!actions.includes(input.action)||(['inspect','start','decline'].includes(input.action)&&!uuid.test(input.submissionId))||
@@ -100,6 +100,11 @@ export async function intakePolicy(request:Request,env:Env,http=fetch){
   if(dashboard){
    if(result.action!==input.action||(input.action==='read'&&(revision!==input.groupRevision||
       !Array.isArray(result.cases)||result.cases.length>20)))return unavailable();
+   if(input.action==='agenda'){
+    const {action,entries,day}=result;
+    if(!Array.isArray(entries)||day!==input.day||revision!==input.groupRevision)return unavailable();
+    return Response.json({organizationId,groupId,revision,action,day,entries},{headers});
+   }
    if(input.action==='analytics'){
     if(revision!==input.groupRevision||result.report?.start!==input.start||result.report?.end!==input.end||
        !['group','personal'].includes(result.report?.scope))return unavailable();
@@ -120,6 +125,7 @@ export async function intakePolicy(request:Request,env:Env,http=fetch){
    const {submissionId,canSend,activeId,group,messages,visits,before,success,message,next,childId,childStatus,ready}=result;
    if(submissionId!==input.submissionId||!Array.isArray(messages)||messages.length>25||!Array.isArray(visits)||visits.length>24)return unavailable();
    return Response.json({organizationId,groupId,submissionId,revision,canSend,activeId,group,before,success,message,next,childId,childStatus,ready,
+    ...(input.timeline && result.appointment ? {appointment:result.appointment}:{}),
     ...(input.timeline && result.deadline ? {deadline:result.deadline}:{}),
     ...(input.timeline && result.timeline ? {timeline:{
      earlier:result.timeline.earlier,later:result.timeline.later,

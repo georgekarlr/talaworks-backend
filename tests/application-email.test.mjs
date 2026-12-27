@@ -46,6 +46,9 @@ test('TLS, STARTTLS and login deliver only the intended role link',async()=>{
   assert.ok(text.includes('/app/o/'+item.organizationId+'/received/'+item.groupId+'/'+item.submissionId));
   assert.ok(!text.includes(item.body));
  }
+ const reminder=formatNotice({...item,kind:'appointment_reminder',deadline:'2027-01-03T01:30:00Z'},config.from);
+ const body=Buffer.from(reminder.split('\r\n\r\n')[1],'base64').toString();
+ assert.ok(body.includes('9:30')&&body.includes('Manila time')&&!body.includes(item.body));
  const citizen=formatNotice({...item,audience:'applicant',kind:'received'},config.from);
  assert.ok(Buffer.from(citizen.split('\r\n\r\n')[1],'base64').toString().includes('/app/data-submissions/'+item.submissionId));
  assert.equal(formatNotice({...item,to:'x@example.test\r\nBcc: y@example.test'},config.from),undefined);

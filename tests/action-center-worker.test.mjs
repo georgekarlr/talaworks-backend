@@ -48,7 +48,7 @@ test('workload writes require confirmation and only managers and owners receive 
  let calls=0;
  async function send(action,confirm,role='Owner'){
   const input={organizationId,groupId,groupRevision:2,action,confirm,
-   ...action==='analytics'?{start:'2026-12-01',end:'2026-12-10'}:{}};
+   ...action==='agenda'?{day:'2027-01-01'}:action==='analytics'?{start:'2026-12-01',end:'2026-12-10'}:{}};
   const request=new Request('https://talaworks-api.ceintelly.com/api/v1/group-dashboard',{method:'POST',
    headers:{origin,'cf-connecting-ip':'192.0.2.4','content-type':'application/json','x-talaworks-contract':'2026-11-30.v1',
     authorization:'Bearer '+id()},body:JSON.stringify(input)});
@@ -56,18 +56,20 @@ test('workload writes require confirmation and only managers and owners receive 
    calls++;
    assert.equal(url,env.SUPABASE_URL+'/rest/v1/rpc/tw_group_dashboard_v1');
    assert.deepEqual(JSON.parse(options.body),{p_input:input});
+   if(action==='agenda')return Response.json({organizationId,groupId,action,day:input.day,revision:2,entries:[],workload});
    if(action==='analytics')return Response.json({organizationId,groupId,action,revision:2,workload,cases:[{private:true}],
     report:{scope:'personal',start:input.start,end:input.end,summary:{active:3},internal:'excluded'}});
    return Response.json({organizationId,groupId,action,role,revision:3,page:0,cases:[],workload});
   });
  }
- for(const action of ['routing','balance','cover','end_cover']){
+ for(const action of ['routing','balance','cover','end_cover','appointment_rule']){
   assert.equal((await send(action,false)).status,400);
   const response=await send(action,true);
   assert.equal(response.status,200);
   assert.equal((await response.json()).workload,undefined);
  }
- assert.equal(calls,4);
+ assert.equal(calls,5);
+ assert.deepEqual(await (await send('agenda',false)).json(),{organizationId,groupId,action:'agenda',day:'2027-01-01',revision:2,entries:[]});
  const analytics=await send('analytics',false,'Processor');
  assert.equal(analytics.status,200);
  assert.equal(analytics.headers.get('cache-control'),'no-store');
@@ -78,4 +80,33 @@ test('workload writes require confirmation and only managers and owners receive 
   assert.equal(queue.action,'queue');
   assert.deepEqual(queue.workload,['Owner','Manager'].includes(role)?workload:undefined);
  }
+});
+
+test('appointment mutations require a verified session, fresh receipt and confirmation',async()=>{
+ const origin='https://talaworks.ceintelly.com',organizationId=id(),groupId=id(),submissionId=id();
+ const env={FRONTEND_ORIGIN:origin,SUPABASE_URL:'https://fixture.supabase.co',
+  SUPABASE_PUBLISHABLE_KEY:'sb_publishable_fixture',TALAWORKS_AUTH_RATE_LIMITER:{limit:async()=>({success:true})}};
+ for(const k of ['API','PUBLIC_API','GROUP_DIRECTORY','GROUP_INTAKE','DATA_INTAKE','DATA_PROCESSING'])env['TALAWORKS_WORKER_'+k+'_REVIEWED']='true';
+ const body={organizationId,groupId,submissionId,action:'appointment',expectedRevision:2,requestId:id(),
+  confirm:true,booking:{action:'book',time:'2027-01-05 10:00',seq:0},timeline:'applicant'};
+ let calls=0;
+ async function send(input){
+  const request=new Request('https://talaworks-api.ceintelly.com/api/v1/case-activity',{method:'POST',
+   headers:{origin,'cf-connecting-ip':'192.0.2.4','content-type':'application/json','x-talaworks-contract':'2026-11-30.v1',
+    authorization:'Bearer '+id()},body:JSON.stringify(input)});
+  return intakePolicy(request,env,async(url,options)=>{
+   calls++;
+   assert.equal(url,env.SUPABASE_URL+'/rest/v1/rpc/tw_case_activity_v1');
+   assert.deepEqual(JSON.parse(options.body),{p_input:input});
+   return Response.json({organizationId,groupId,submissionId,revision:2,visits:[],messages:[],internal:'private',
+    appointment:{state:'scheduled',time:input.booking.time}});
+  });
+ }
+ for(const invalid of [{confirm:false},{expectedRevision:null},{requestId:'invalid'}])assert.equal((await send({...body,...invalid})).status,400);
+ const res=await send(body);
+ assert.equal(calls,1);
+ assert.equal(res.headers.get('cache-control'),'no-store');
+ const data=await res.json();
+ assert.equal(data.internal,undefined);
+ assert.equal(data.appointment.state,'scheduled');
 });

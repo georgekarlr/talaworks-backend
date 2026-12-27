@@ -3,6 +3,10 @@ import {mailbox,mailConfig} from '../../src/workers/notification-config.ts';
 
 const origin='https://talaworks.ceintelly.com';
 const titles={
+ appointment_needed:'Appointment scheduling is open',appointment_booked:'Appointment confirmed',
+ appointment_reminder:'Appointment within 24 hours',appointment_proposed:'Appointment proposed',
+ appointment_cancelled:'Appointment cancelled',appointment_changed:'Appointment status updated',
+ appointment_done:'Appointment completed',
  delegated:'Temporary task coverage assigned',
  due_soon:'Stage deadline approaching',overdue:'Stage processing is overdue',escalated:'Overdue stage escalated for review',
  received:'Application received',new:'New application',resubmitted:'Application resubmitted',
@@ -20,7 +24,9 @@ export function formatNotice({job,kind,to,audience,organizationId,groupId,submis
  const staff=audience==='staff';
  const path=staff?'/app/o/'+organizationId+'/received/'+groupId+'/'+submissionId:'/app/data-submissions/'+submissionId;
  const reminder=kind==='expiry'?'\r\nUnused files may be deleted from '+new Date(deadline).toUTCString()+'. Files still in use are protected.\r\n':'';
- const body=[staff?'Staff update':'Applicant update',titles[kind]+'.'+reminder,'',
+ const visit=kind.startsWith('appointment_')&&deadline?
+  '\r\nVisit: '+new Date(deadline).toLocaleString('en-US',{dateStyle:'medium',timeStyle:'short',timeZone:'Asia/Manila'})+' Manila time.':'';
+ const body=[staff?'Staff update':'Applicant update',titles[kind]+'.'+reminder+visit,'',
   'Sign in to view the submission and any next steps:',origin+path,'',
   'You chose to receive these updates in TalaWorks.',
   'Change your email preferences in the Action Center:',origin+'/app/action-center'].join('\r\n');

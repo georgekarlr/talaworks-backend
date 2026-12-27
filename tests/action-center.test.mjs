@@ -1,3 +1,4 @@
+import {checkAppointments} from './appointments.mjs';
 import {checkAnalytics} from './group-analytics.mjs';
 import {checkWorkload} from './staff-workload.mjs';
 import {PGlite} from '@electric-sql/pglite';
@@ -13,7 +14,7 @@ test('Action center integrated with staged workflow',async()=>{
  const actor=a=>db.exec("set test.actor='"+a+"'");
  try{
   const dashboard=read('docs/sql/group-dashboard.sql');
-  await db.exec(read('tests/fixtures/connected-outcomes.sql')+'begin;'+read('docs/sql/interactive-runtime.sql')+
+  await db.exec(read('tests/fixtures/connected-outcomes.sql').replace("'allowedCommands',allowed","'allowedCommands',to_jsonb(allowed)")+'begin;'+read('docs/sql/interactive-runtime.sql')+
    read('docs/sql/connected-outcomes.sql')+read('docs/sql/stage-activity.sql')+
    dashboard.slice(dashboard.indexOf('create table tw_identity.live_revisions'),dashboard.indexOf('create function pg_temp.tw_patch'))+`
    alter table tw_identity.data_submissions add retry_of uuid,add replaces_id uuid,add update_requested_version int;
@@ -118,6 +119,7 @@ test('Action center integrated with staged workflow',async()=>{
    `+read('docs/sql/application-email.sql')+read('docs/sql/application-email-health.sql')+read('docs/sql/application-email-verification.sql')+'commit;');
   await checkWorkload({db,read,query,actor,staff,viewer,citizen,waiting,o,g,inbox});
   await checkAnalytics({db,read,query,actor,staff,viewer,citizen,o,g});
+  await checkAppointments({db,read,query,actor,staff,viewer,citizen,waiting,o,g,inbox});
   const preferences=email=>inbox({action:'settings',mailPrefs:true,muted:['messages'],email});
   const signed=async(action,patch={})=>{
    const body=JSON.stringify({action,expires:Math.floor(Date.now()/1000)+40,nonce:id(),...patch});
