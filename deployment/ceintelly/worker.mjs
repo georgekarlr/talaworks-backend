@@ -1,3 +1,4 @@
+import {directoryRequest} from './service-directory.mjs';
 import {submissionListResponse} from './submission-list.mjs';
 import {transport} from './subscription-transport.mjs';
 export {StudyDelivery} from './subscription-transport.mjs';
@@ -22,6 +23,7 @@ const scoped = env => ({
 export default {
   fetch(request, env, ctx) {
     const url = new URL(request.url);
+    if (url.pathname === '/api/v1/service-directory') return directoryRequest(request,env);
     if (url.hostname !== 'talaworks.ceintelly.com') {
       return submissionListResponse(request, url.pathname, () => api.fetch(request, env, ctx));
     }
