@@ -1,3 +1,4 @@
+import {submissionListResponse} from './submission-list.mjs';
 import {transport} from './subscription-transport.mjs';
 export {StudyDelivery} from './subscription-transport.mjs';
 import {connect} from 'cloudflare:sockets';
@@ -21,7 +22,9 @@ const scoped = env => ({
 export default {
   fetch(request, env, ctx) {
     const url = new URL(request.url);
-    if (url.hostname !== 'talaworks.ceintelly.com') return api.fetch(request, env, ctx);
+    if (url.hostname !== 'talaworks.ceintelly.com') {
+      return submissionListResponse(request, url.pathname, () => api.fetch(request, env, ctx));
+    }
     if (url.pathname !== '/ceintelly-qrph') return new Response(null, {status:404});
     return checkout.fetch(request, {
       ...scoped(env),
