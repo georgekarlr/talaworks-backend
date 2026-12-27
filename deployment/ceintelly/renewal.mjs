@@ -10,7 +10,7 @@ export async function renewal(env,org,scope,input,current,hash){
     const data=await rpc('list');
     const plan=current&&JSON.parse(current.package);
     return {...data,pending:current?{state:current.state,id:current.id,amount:current.amount,
-      sku:plan?.sku,years:plan?.years,resumable:plan?.version===2&&current.state==='ready'&&current.expires>Date.now()/1000}:null};
+      sku:plan?.sku,years:plan?.years,count:plan?.lines?.length,resumable:[2,3].includes(plan?.version)&&current.state==='ready'&&current.expires>Date.now()/1000}:null};
   }
   if(current&&action!=='resumeTerm')return {state:'conflict'};
   if(action==='resumeTerm'||action==='buyTerm'){

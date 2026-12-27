@@ -21,7 +21,7 @@ export async function deliver(env,apply=local){
       const {account_id,organization_id,idempotency_key}=o;
       if(!account_id||!organization_id||!/^[a-f0-9]{64}$/.test(idempotency_key))throw Error('Missing binding');
       const identity={account_id,organization_id,idempotency_key};
-      const settle=o.plan?.version===2?termRpc:apply;
+      const settle=[2,3].includes(o.plan?.version)?termRpc:apply;
       const result=await settle(env,{action:'settle',...identity,id:o.id,intent:o.intent,ref:o.ref,plan:o.plan,
         amount:o.amount,paidAt:o.paidAt,payment:o.payment,event:o.event});
       if(result.applied!==o.id||result.payment!==o.payment)throw Error('Wrong receipt');

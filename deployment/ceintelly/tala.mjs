@@ -1,3 +1,4 @@
+import {organizationCart} from './cart.mjs';
 import {renewal} from './renewal.mjs';
 import {profileFor} from './profile.mjs';
 import {deliver,local} from './activation.mjs';
@@ -23,7 +24,7 @@ export default {
       const raw=await req.text();
       if(new TextEncoder().encode(raw).length>4096)return response({},413);
       const {action,org,revision,version,amount,profile,billingRevision}=JSON.parse(raw);
-      const isTerm=['terms','previewTerm','buyTerm','resumeTerm'].includes(action);
+      const isTerm=['cart','terms','previewTerm','buyTerm','resumeTerm'].includes(action);
       const isProfile=action==='billingRead'||action==='billingSave';
       if(!uuid.test(org)||(!isProfile&&!isTerm&&!['status','open','admin'].includes(action)))return response({},400);
       const billing=env.BILLING_PROFILES==='yes';
@@ -65,6 +66,11 @@ export default {
       const current=await env.ORDERS.status(scope,org,o.ownerPrincipalId);
       if(isTerm){
         if(!enabled&&action!=='terms')return response({state:'off'});
+        if(action==='cart'){
+          if(!billing)return response({state:'off'},409);
+          try{return response(await organizationCart(env,o,scope,JSON.parse(raw),current,hash));}
+          catch{return response({state:'conflict'},409)}
+        }
         const result=await renewal(env,o,scope,JSON.parse(raw),current,hash);
         return response(result,result.state==='conflict'?409:200);
       }
