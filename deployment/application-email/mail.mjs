@@ -61,10 +61,10 @@ function channel(socket){
  return {exchange,release(){reader.releaseLock();writer.releaseLock();}};
 }
 
-export async function deliver(config,notice,connect,timeout=18000){
+export async function deliver(config,notice,connect,timeout=18000,render=formatNotice){
  const {hostname,port,user,password,from}=config;
  const probe=notice===null;
- const data=probe?'verify':formatNotice(notice,from);
+ const data=probe?'verify':render(notice,from);
  if(!data)return 'failed';
  let socket,stream,timer,submitted=false,expired=false,phase='connect';
  async function session(){
@@ -167,3 +167,5 @@ export async function runMail(env,connect,http=fetch){
   if(result==='retry'||result==='uncertain')return;
  }
 }
+
+export {mailConfig,mailbox};

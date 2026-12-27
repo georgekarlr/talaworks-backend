@@ -1,9 +1,16 @@
+import {transport} from './subscription-transport.mjs';
+export {StudyDelivery} from './subscription-transport.mjs';
+import {connect} from 'cloudflare:sockets';
+import {runMail} from './mail.mjs';
+import {runRetention} from './retention.mjs';
+import * as retentionStorage from './intake-entry.mjs';
 // Package beside the unchanged production intake entry and its six dependencies.
 import api from './intake-entry.mjs';
 import checkout from './tala.mjs';
 export {compatibilityBaseDispatch} from './intake-entry.mjs';
 
 const scoped = env => ({
+  NOTICE: transport(env,'talaworks'),
   ORDERS: env.CEINTELLY_ORDERS,
   SUPABASE_PUBLISHABLE_KEY: env.SUPABASE_PUBLISHABLE_KEY,
   TW_TOKEN: env.TW_TOKEN,
@@ -21,7 +28,9 @@ export default {
       API: {fetch: localRequest => api.fetch(localRequest, env, ctx)}
     });
   },
-  scheduled(controller, env) {
+  scheduled(controller, env, ctx) {
+    ctx.waitUntil(runMail(env,connect).catch(()=>console.error('Mail delivery unavailable')));
+    ctx.waitUntil(runRetention(env, retentionStorage).catch(() => console.error('Retention check failed')));
     return checkout.scheduled(controller, scoped(env));
   }
 };
