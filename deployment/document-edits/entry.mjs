@@ -7,3 +7,5 @@ export default {
   return api.fetch(request,env,ctx);
  }
 };
+export {managedKey,matchesManagedBucket} from '../../src/storage/managed-application-key.ts';
+export {documentRemovalStore} from '../../src/storage/b2-private-store.ts';
