@@ -1,6 +1,7 @@
 import {normalizeIdentityPost} from './json-request.ts';
 
-type Env={
+import {mailConfig,type MailSettings} from './notification-config.ts';
+type Env=MailSettings&{
  TALAWORKS_WORKER_DATA_INTAKE_REVIEWED?:string; TALAWORKS_WORKER_DATA_PROCESSING_REVIEWED?:string;
  FRONTEND_ORIGIN:string;SUPABASE_URL:string;SUPABASE_PUBLISHABLE_KEY:string;
  TALAWORKS_WORKER_API_REVIEWED:string; TALAWORKS_WORKER_PUBLIC_API_REVIEWED:string;
@@ -45,7 +46,7 @@ export async function intakePolicy(request:Request,env:Env,http=fetch){
   if(!input||(!center&&(!uuid.test(input.organizationId)||!uuid.test(input.groupId))))return error(400,'INVALID_REQUEST');
   if(center){
    if(!['count','list','read','read_all','settings'].includes(input.action)||
-      Object.keys(input).some(k=>!['action','audience','filter','page','stamp','id','muted'].includes(k)))return error(400,'INVALID_REQUEST');
+      Object.keys(input).some(k=>!['action','audience','filter','page','stamp','id','muted','mailPrefs','email'].includes(k)))return error(400,'INVALID_REQUEST');
   }else if(dashboard){
    if(!['read','publish','storage','assign','takeover','stage_access','queue','queue_title'].includes(input.action)||
       (input.action!=='queue'&&!Number.isSafeInteger(input.groupRevision))||
@@ -87,7 +88,8 @@ export async function intakePolicy(request:Request,env:Env,http=fetch){
   if(center){
    if(!Number.isSafeInteger(result?.unread)||!Array.isArray(result.items)||result.items.length>20)return unavailable();
    const {unread,all,newCount,pending,matched,matchingUnread,page,stamp,muted,items}=result;
-   return Response.json({unread,all,newCount,pending,matched,matchingUnread,page,stamp,muted,items:items.map((x:Record<string,unknown>)=>{
+   const preferences=input.mailPrefs===true?{email:result.email,mailReady:result.mailReady===true&&!!mailConfig(env)}:{};
+   return Response.json({...preferences,unread,all,newCount,pending,matched,matchingUnread,page,stamp,muted,items:items.map((x:Record<string,unknown>)=>{
     const {id,organizationId,groupId,submissionId,kind,time,audience,group,stage,reference,action,expires,unread}=x;
     return {id,organizationId,groupId,submissionId,kind,time,audience,group,stage,reference,action,expires,unread};
    })},{headers});
