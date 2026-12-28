@@ -2,6 +2,8 @@
 -- in the intended database. Returns metadata only, without any case records.
 -- Apply only from ready_to_apply. After installation expect installed.
 -- Any other result requires a review of the installed dashboard definition.
+-- Compare the UTF-8 procedure body digest with the approved rehearsal pair.
+-- The structural status alone cannot detect unrelated dashboard changes.
 with dashboard as (
  select (select p.prosrc from pg_catalog.pg_proc p
          where p.oid=pg_catalog.to_regprocedure('tw_identity.group_dashboard_v1(jsonb)')) as body
@@ -26,5 +28,6 @@ select case
  when dependencies and original_read and strpos(body,'expectedActor')=0 then 'ready_to_apply'
  when dependencies and guarded and scoped and not original_read then 'installed'
  else 'review_required'
-end as queue_session
+end as queue_session,
+ encode(sha256(convert_to(body,'UTF8')),'hex') as dashboard_sha256
 from checks;
