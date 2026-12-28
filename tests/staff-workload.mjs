@@ -100,4 +100,77 @@ export async function checkWorkload({db,read,query,actor,staff,viewer,citizen,wa
  assert.equal(await current(manual),staff);
  await actor(staff);
  await pool([],false);
+
+ // Exercise two separate receipts and a stage that needs no staff decision.
+ const first=id(),secondStage=id(),end=id(),entry=id(),next=id(),finish=id();
+ const form=(id,stage,title,fallback,outcome)=>({id,stage,title,fallback,rules:[],items:[],outcome});
+ const definition={format:'ordered-v1',forms:[
+  form(entry,first,'Application',next,{checkpoint:true,role:'standard'}),
+  form(next,secondStage,'Inspection',finish,{checkpoint:true,role:'standard'}),
+  form(finish,end,'Acknowledgment','review',{role:'information'})
+ ]};
+ await db.exec(`begin;
+  create table tw_identity.stage_limits_v1(org_id uuid,group_id uuid,principal_id uuid,stage_id uuid,permission text);
+  update tw_identity.intake_rule_versions set interactive_definition='${JSON.stringify(definition)}' where version=2;
+ `+read('docs/sql/stage-routing.sql'));
+ try{
+  const route=(stage,members,version=2)=>run({action:'routing',stage,members,version});
+  const refused=async(fn,code)=>{
+   await db.exec('savepoint denied');
+   await assert.rejects(fn,{code});
+   await db.exec('rollback to denied;release savepoint denied');
+  };
+  await pool([[staff,100],[third,100]]);
+  await actor(viewer);
+  await refused(()=>route(first,[staff]),'42501');
+  await actor(staff);
+  await refused(()=>route(end,[staff]),'40001');
+  await refused(()=>route(first,[staff],1),'40001');
+  await refused(()=>route(first,[backup]),'22023');
+  await refused(()=>route(first,[]),'22023');
+  await refused(()=>route(first,[staff,staff]),'22023');
+  await db.exec(`insert into tw_identity.stage_limits_v1 values('${o}','${g}','${third}','${first}','read')`);
+  await refused(()=>route(first,[third]),'22023');
+  await route(first,[staff]);
+  await actor(third);
+  await route(secondStage,[third]);
+  const stages=(await board()).workload.stages;
+  assert.deepEqual(stages.map(x=>x.mode),['review','review','information']);
+  assert.deepEqual(stages[0].restricted,[third]);
+  assert.deepEqual(stages[1].members,[third]);
+  const send=async(previous,applicant=citizen)=>{
+   const sid=id();
+   await actor(applicant);
+   if(previous)await db.exec(`insert into tw_identity.stage_visits_v1 values('${o}','${previous}','${sid}','${next}')`);
+   await db.exec(`insert into tw_identity.data_submissions(id,org_id,group_id,applicant_id,rule_version,status)
+    values('${sid}','${o}','${g}','${applicant}',2,'draft')`);
+   assert.equal(await current(sid),undefined);
+   await db.exec(`update tw_identity.data_submissions set interactive_state=tw_identity.flow_walk_v1('${JSON.stringify(definition)}',id,'{}','review',true) where id='${sid}';
+    update tw_identity.data_submissions set status='submitted',submitted_at=now(),receipt_id=gen_random_uuid() where id='${sid}'`);
+   await actor(staff);
+   return sid;
+  };
+  const source=await send(),child=await send(source);
+  assert.equal(await current(source),staff);
+  assert.equal(await current(child),third);
+  assert.equal(await current(await send(null,staff)),undefined);
+  await refused(()=>route(first,[staff,third]),'22023');
+  await db.exec("delete from tw_identity.stage_limits_v1");
+  await route(first,[staff,third]);
+  assert.equal(await current(await send(null,staff)),third);
+  await route(first,[staff]);
+  await run(cover);
+  assert.equal(await current(await send()),undefined);
+  await run({action:'end_cover',staff,backup});
+  await pool([[staff,1],[third,100]]);
+  const full=await send();
+  assert.equal(await current(full),undefined);
+  assert.ok(!(await preview()).some(m=>m.id===full));
+  await pool([[third,100]]);
+  assert.equal(await current(await send()),undefined);
+  await route(first,null);
+  assert.equal((await board()).workload.stages[0].members,null);
+  assert.equal(await current(await send()),third);
+  assert.equal(await current(source),staff);
+ }finally{await db.exec('rollback');}
 }
