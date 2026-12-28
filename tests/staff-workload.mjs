@@ -254,5 +254,64 @@ export async function checkWorkload({db,read,query,actor,staff,viewer,citizen,wa
   assert.equal(await current(claim),staff);
   assert.equal(await current(review),undefined);
   assert.ok(!(await alerts()).some(x=>x.submissionId===blocked));
+  // Profile identity and disclosure are organization-local, including on earlier receipts.
+  await db.exec(`
+   alter table tw_identity.organizations add column owner_id uuid default '${staff}';
+   create table tw_identity.memberships(org_id uuid,principal_id uuid,status text,primary key(org_id,principal_id));
+   insert into tw_identity.memberships select org_id,principal_id,'active' from tw_identity.group_grants where group_id='${g}';
+   create function tw_identity.require_owner(uuid,uuid) returns void language plpgsql as $$
+    begin if not exists(select from tw_identity.organizations where id=$1 and owner_id=$2) then raise exception 'Denied' using errcode='42501';end if;end $$;
+   create function tw_identity.org_projection(p_org uuid,p_actor uuid) returns jsonb language sql as $$
+    select jsonb_build_object('displayName',u.email,'email',u.email)
+     from tw_identity.memberships m join auth.users u on u.id=m.principal_id where m.org_id=p_org and m.principal_id=p_actor
+   $$;
+   create function tw_identity.group_directory_detail(p_org uuid,p_group uuid) returns jsonb language sql as $$
+    select jsonb_build_array(jsonb_agg(jsonb_build_object('displayName',u.email,'preset',r.preset)),
+     jsonb_agg(jsonb_build_object('displayName',u.email) order by m.principal_id))
+    from tw_identity.memberships m join auth.users u on u.id=m.principal_id join tw_identity.group_grants r using(org_id,principal_id)
+     where m.org_id=p_org and r.group_id=p_group
+   $$;
+  `+read('docs/sql/organization-staff-profiles.sql'));
+  const profile=(who,patch={})=>query('select public.tw_organization_staff_v1($1) v',[{organizationId:o,action:'read',staff:who,...patch}]);
+  const details={fullName:'Ana Torres',department:'Licensing',position:'Permit officer',email:'ana@example.test',employeeId:'EMP-17',showName:false,showId:false,showEmail:false};
+  const save={action:'save',confirm:true,details,revision:0};
+  const identity=async(who,personal)=>(await timeline(source,who,personal)).find(x=>x.id===source).assignment;
+  assert.equal((await profile(staff)).details,null);
+  await refused(()=>profile(citizen,save),'42501');
+  await refused(()=>profile(staff,{...save,organizationId:id()}),'42501');
+  await refused(()=>profile(staff,{...save,confirm:false}),'22023');
+  await refused(()=>profile(staff,{...save,details:{...details,city:'private'}}),'22023');
+  await actor(third);
+  await refused(()=>profile(staff),'42501');
+  await refused(()=>profile(third,save),'42501');
+  assert.equal((await profile(third)).canEdit,false);
+  await actor(staff);
+  assert.equal((await profile(staff,save)).revision,1);
+  await refused(()=>profile(staff,save),'40001');
+  await refused(()=>profile(third,save),'23505');
+  assert.equal(await query('select tw_identity.org_projection($1,$2)->>\'displayName\' v',[o,staff]),details.fullName);
+  assert.equal((await query('select tw_identity.group_directory_detail($1,$2) v',[o,g]))[0][0].displayName,details.fullName);
+  const outside=await identity(citizen,true);
+  assert.match(outside.name,/^Staff · [A-F0-9]{6}$/);
+  assert.deepEqual(outside.details,{position:'Permit officer',department:'Licensing'});
+  assert.deepEqual(await identity(citizen,false),outside);
+  const inside=await identity(third,false);
+  assert.equal(inside.name,details.fullName);
+  assert.deepEqual(inside.details,{...outside.details,role:'Owner',employeeId:'EMP-17',email:details.email});
+  await profile(staff,{...save,revision:1,details:{...details,showName:true,showId:true}});
+  const shown=await identity(citizen,true);
+  assert.equal(shown.name,details.fullName);
+  assert.deepEqual(shown.details,{...outside.details,employeeId:'EMP-17'});
+  await rename(staff,'Permit Desk');
+  assert.equal((await identity(citizen,true)).name,'Permit Desk');
+  assert.equal((await identity(third,false)).name,details.fullName);
+  await profile(third,{...save,details:{...details,fullName:'Mika Reyes',employeeId:'EMP-18',showEmail:true,email:'office@example.test'}});
+  await run({...cover,backup:third});
+  const covering=await identity(citizen,true);
+  assert.equal(covering.coverDetails.email,'office@example.test');
+  assert.equal(covering.coverDetails.employeeId,undefined);
+  assert.equal((await identity(third,false)).coverDetails.employeeId,'EMP-18');
+  await db.exec(`update tw_identity.memberships set status='revoked' where principal_id='${staff}'`);
+  assert.equal((await identity(citizen,true)).details,undefined);
  }finally{await db.exec('rollback');}
 }

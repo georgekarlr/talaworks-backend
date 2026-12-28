@@ -9,6 +9,12 @@ type Env=MailSettings&{
  TALAWORKS_AUTH_RATE_LIMITER:{limit:(arg:{key:string})=>Promise<{success:boolean}>};
 };
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+function receiptIdentity(value:unknown){
+ if(!value||typeof value!=='object')return;
+ const {position,department,employeeId,email,role}=value as Record<string,unknown>;
+ return {position,department,employeeId,email,role};
+}
+
 export async function intakePolicy(request:Request,env:Env,http=fetch){
  const url=new URL(request.url),origin=request.headers.get('origin');
  const dashboard=url.pathname==='/api/v1/group-dashboard';
@@ -68,7 +74,8 @@ export async function intakePolicy(request:Request,env:Env,http=fetch){
   if(design&&!Number.isSafeInteger(input.groupRevision))return error(400,'INVALID_REQUEST');
   // Only clients that understand the extended timeline should receive names.
   const showAssignments=activity&&input.includeAssignees===true;
-  if(activity)delete input.includeAssignees;
+  const showProfiles=showAssignments&&input.includeStaffProfiles===true;
+  if(activity){delete input.includeAssignees;delete input.includeStaffProfiles;}
   const rpc=center?'tw_action_center_v1':dashboard?'tw_group_dashboard_v1':activity?'tw_case_activity_v1':outcome?'tw_connected_outcomes_v1':runtime?'tw_form_runtime_v1':design?'tw_form_design_v1':'tw_intake_policy_v1';
   const r=await http(env.SUPABASE_URL+'/rest/v1/rpc/'+rpc,{
    method:'POST',redirect:'manual',cache:'no-store',signal:AbortSignal.timeout(10000),
@@ -136,7 +143,8 @@ export async function intakePolicy(request:Request,env:Env,http=fetch){
       if(entry.access==='none')return {access:'none'};
       const {access,id,receipt,group,version,application,stage,attempt,kind,title,time,state,events}=entry;
       const assigned=showAssignments&&state!=='draft'?entry.assignment as Record<string,unknown>|undefined:undefined;
-      const assignment=assigned?.kind==='assigned'?{kind:'assigned',name:assigned.name,cover:assigned.cover,mine:assigned.mine,coverMine:assigned.coverMine}:
+      const assignment=assigned?.kind==='assigned'?{kind:'assigned',name:assigned.name,cover:assigned.cover,mine:assigned.mine,coverMine:assigned.coverMine,
+       ...(showProfiles?{details:receiptIdentity(assigned.details),coverDetails:assigned.cover?receiptIdentity(assigned.coverDetails):undefined}:{})}:
        assigned?.kind==='information'||assigned?.kind==='unassigned'?{kind:assigned.kind}:undefined;
       return {access,id,receipt,group,version,application,stage,attempt,kind,title,time,state,assignment,
        events:Array.isArray(events)?events.map(({state,time})=>({state,time})):[]};

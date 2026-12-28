@@ -6,6 +6,17 @@ const profile={
 };
 export const profileRequest=(request,env,http=fetch)=>accountRequest(profile,request,env,http);
 
+const staffProfile={
+ path:'/api/v1/organization-staff',rateKey:'organization-staff:',maxBytes:5200,
+ actions:['read','save'],rpc:'tw_organization_staff_v1',
+ valid:(data,input)=>data.organizationId===input.organizationId&&data.staff===input.staff&&
+  Number.isSafeInteger(data.revision)&&typeof data.canEdit==='boolean'&&
+  Object.keys(data).every(k=>['organizationId','staff','revision','canEdit','details'].includes(k))&&
+  (data.details===null||typeof data.details==='object'&&Object.keys(data.details).every(k=>
+   ['fullName','position','department','employeeId','email','showName','showId','showEmail'].includes(k)))
+};
+export const staffProfileRequest=(request,env,http=fetch)=>accountRequest(staffProfile,request,env,http);
+
 async function parse(request,maxBytes){
  if(!request.body||request.headers.has('content-encoding')||Number(request.headers.get('content-length'))>maxBytes||
    request.headers.get('content-type')?.split(';')[0].trim().toLowerCase()!=='application/json')return;

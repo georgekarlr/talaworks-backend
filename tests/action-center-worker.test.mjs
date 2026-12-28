@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID as id} from 'node:crypto';
+import {staffProfileRequest} from '../deployment/ceintelly/account-request.mjs';
 import {intakePolicy} from '../src/workers/intake-policy.ts';
 
 test('only authenticated Action Center commands and public notice fields cross the Worker',async()=>{
@@ -105,7 +106,7 @@ test('appointment mutations require a verified session, fresh receipt and confir
    return Response.json({organizationId,groupId,submissionId,revision:2,visits:[],messages:[],internal:'private',
     appointment:{state:'scheduled',time:input.booking.time},
     timeline:{earlier:false,later:false,items:['read','none','read'].map((access,i)=>({
-     access,state:i===2?'draft':'received',assignment:{kind:'assigned',name:'Ana Cruz',internal:'secret'},events:[]
+     access,state:i===2?'draft':'received',assignment:{kind:'assigned',name:'Ana Cruz',details:{position:'Officer',staff:id(),private:'secret'},internal:'secret'},events:[]
     }))}});
   });
  }
@@ -121,4 +122,28 @@ test('appointment mutations require a verified session, fresh receipt and confir
  assert.deepEqual(timeline.items[0].assignment,{kind:'assigned',name:'Ana Cruz'});
  assert.deepEqual(timeline.items[1],{access:'none'});
  assert.equal(timeline.items[2].assignment,undefined);
+ const rich=(await (await send({...body,includeAssignees:true,includeStaffProfiles:true})).json()).timeline;
+ assert.deepEqual(rich.items[0].assignment,{kind:'assigned',name:'Ana Cruz',details:{position:'Officer'}});
+ assert.deepEqual(rich.items[1],{access:'none'});
+ assert.equal(rich.items[2].assignment,undefined);
+});
+
+test('staff profile endpoint requires authentication and checks the returned member and organization',async()=>{
+ const origin='https://talaworks.ceintelly.com',organizationId=id(),staff=id();
+ const env={FRONTEND_ORIGIN:origin,SUPABASE_URL:'https://fixture.supabase.co',
+  SUPABASE_PUBLISHABLE_KEY:'sb_publishable_fixture',TALAWORKS_AUTH_RATE_LIMITER:{limit:async()=>({success:true})}};
+ for(const k of ['API','PUBLIC_API','GROUP_DIRECTORY','DATA_INTAKE'])env['TALAWORKS_WORKER_'+k+'_REVIEWED']='true';
+ const input={action:'read',organizationId,staff};
+ const send=(change={},authorized=true)=>staffProfileRequest(new Request('https://talaworks-api.ceintelly.com/api/v1/organization-staff',{
+  method:'POST',headers:{origin,'cf-connecting-ip':'192.0.2.4','content-type':'application/json','x-talaworks-contract':'2026-11-30.v1',
+   ...(authorized?{authorization:'Bearer '+id()}:{})},body:JSON.stringify(input)}),env,async(url,options)=>{
+   assert.equal(url,env.SUPABASE_URL+'/rest/v1/rpc/tw_organization_staff_v1');
+   assert.deepEqual(JSON.parse(options.body),{p_input:input});
+   return Response.json({organizationId,staff,canEdit:true,details:null,revision:0,...change});
+  });
+ assert.equal((await send({},false)).status,401);
+ assert.equal((await send({staff:id()})).status,503);
+ assert.equal((await send({organizationId:id()})).status,503);
+ assert.equal((await send({details:{personal:{}}})).status,503);
+ assert.equal((await send()).status,200);
 });
