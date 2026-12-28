@@ -101,9 +101,12 @@ test('appointment mutations require a verified session, fresh receipt and confir
   return intakePolicy(request,env,async(url,options)=>{
    calls++;
    assert.equal(url,env.SUPABASE_URL+'/rest/v1/rpc/tw_case_activity_v1');
-   assert.deepEqual(JSON.parse(options.body),{p_input:input});
+   assert.deepEqual(JSON.parse(options.body),{p_input:body});
    return Response.json({organizationId,groupId,submissionId,revision:2,visits:[],messages:[],internal:'private',
-    appointment:{state:'scheduled',time:input.booking.time}});
+    appointment:{state:'scheduled',time:input.booking.time},
+    timeline:{earlier:false,later:false,items:['read','none','read'].map((access,i)=>({
+     access,state:i===2?'draft':'received',assignment:{kind:'assigned',name:'Ana Cruz',internal:'secret'},events:[]
+    }))}});
   });
  }
  for(const invalid of [{confirm:false},{expectedRevision:null},{requestId:'invalid'}])assert.equal((await send({...body,...invalid})).status,400);
@@ -113,4 +116,9 @@ test('appointment mutations require a verified session, fresh receipt and confir
  const data=await res.json();
  assert.equal(data.internal,undefined);
  assert.equal(data.appointment.state,'scheduled');
+ assert.equal(data.timeline.items[0].assignment,undefined);
+ const timeline=(await (await send({...body,includeAssignees:true})).json()).timeline;
+ assert.deepEqual(timeline.items[0].assignment,{kind:'assigned',name:'Ana Cruz'});
+ assert.deepEqual(timeline.items[1],{access:'none'});
+ assert.equal(timeline.items[2].assignment,undefined);
 });

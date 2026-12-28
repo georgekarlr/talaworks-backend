@@ -66,6 +66,9 @@ export async function intakePolicy(request:Request,env:Env,http=fetch){
   }else if(!['read','save'].includes(input.action)
     ||(input.action==='save'&&(!Number.isSafeInteger(input.expectedRevision)||!(design?input.definition:input.policy))))return error(400,'INVALID_REQUEST');
   if(design&&!Number.isSafeInteger(input.groupRevision))return error(400,'INVALID_REQUEST');
+  // Only clients that understand the extended timeline should receive names.
+  const showAssignments=activity&&input.includeAssignees===true;
+  if(activity)delete input.includeAssignees;
   const rpc=center?'tw_action_center_v1':dashboard?'tw_group_dashboard_v1':activity?'tw_case_activity_v1':outcome?'tw_connected_outcomes_v1':runtime?'tw_form_runtime_v1':design?'tw_form_design_v1':'tw_intake_policy_v1';
   const r=await http(env.SUPABASE_URL+'/rest/v1/rpc/'+rpc,{
    method:'POST',redirect:'manual',cache:'no-store',signal:AbortSignal.timeout(10000),
@@ -132,7 +135,10 @@ export async function intakePolicy(request:Request,env:Env,http=fetch){
      items:result.timeline.items.map((entry:Record<string,unknown>)=>{
       if(entry.access==='none')return {access:'none'};
       const {access,id,receipt,group,version,application,stage,attempt,kind,title,time,state,events}=entry;
-      return {access,id,receipt,group,version,application,stage,attempt,kind,title,time,state,
+      const assigned=showAssignments&&state!=='draft'?entry.assignment as Record<string,unknown>|undefined:undefined;
+      const assignment=assigned?.kind==='assigned'?{kind:'assigned',name:assigned.name,cover:assigned.cover,mine:assigned.mine,coverMine:assigned.coverMine}:
+       assigned?.kind==='information'||assigned?.kind==='unassigned'?{kind:assigned.kind}:undefined;
+      return {access,id,receipt,group,version,application,stage,attempt,kind,title,time,state,assignment,
        events:Array.isArray(events)?events.map(({state,time})=>({state,time})):[]};
      })
     }}:{}),

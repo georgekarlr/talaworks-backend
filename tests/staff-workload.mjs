@@ -112,7 +112,7 @@ export async function checkWorkload({db,read,query,actor,staff,viewer,citizen,wa
  await db.exec(`begin;
   create table tw_identity.stage_limits_v1(org_id uuid,group_id uuid,principal_id uuid,stage_id uuid,permission text);
   update tw_identity.intake_rule_versions set interactive_definition='${JSON.stringify(definition)}' where version=2;
- `+read('docs/sql/stage-routing.sql'));
+ `+read('docs/sql/stage-routing.sql')+read('docs/sql/stage-assignees.sql'));
  try{
   const route=(stage,members,version=2)=>run({action:'routing',stage,members,version});
   const refused=async(fn,code)=>{
@@ -151,6 +151,33 @@ export async function checkWorkload({db,read,query,actor,staff,viewer,citizen,wa
    return sid;
   };
   const source=await send(),child=await send(source);
+  const rename=(person,publicName)=>run({action:'routing',staff:person,publicName});
+  const timeline=async(sid,who,personal)=>{
+   await actor(who);
+   const t=await query('select tw_identity.application_timeline_v1(s,$2,$3) v from tw_identity.data_submissions s where s.id=$1',[sid,who,personal]);
+   await actor(staff);
+   return t.items;
+  };
+  await actor(viewer);
+  await refused(()=>rename(staff,'Test'),'42501');
+  await actor(staff);
+  await refused(()=>rename(staff,'private@example.org'),'22023');
+  await refused(()=>rename(viewer,'Viewer'),'22023');
+  await rename(staff,'Ana Cruz');
+  await rename(third,'Mika Reyes');
+  assert.equal((await board()).workload.staffNames.find(x=>x.id===staff).display,'Ana Cruz');
+  const path=await timeline(child,citizen,true);
+  assert.deepEqual(path.find(x=>x.id===source).assignment,{kind:'assigned',name:'Ana Cruz'});
+  assert.deepEqual(path.find(x=>x.id===child).assignment,{kind:'assigned',name:'Mika Reyes'});
+  assert.equal((await timeline(child,third,false)).find(x=>x.id===child).assignment.mine,true);
+  assert.ok((await timeline(child,backup,false)).every(x=>Object.keys(x).length===1&&x.access==='none'));
+  await run({...cover,backup:third});
+  assert.equal((await timeline(source,citizen,true)).find(x=>x.id===source).assignment.cover,'Mika Reyes');
+  await run({action:'end_cover',staff,backup:third});
+  await rename(staff,'');
+  const original=(await timeline(source,citizen,true)).find(x=>x.id===source).assignment;
+  assert.match(original.name,/^Owner · [A-F0-9]{6}$/);
+  assert.equal(original.cover,undefined);
   assert.equal(await current(source),staff);
   assert.equal(await current(child),third);
   assert.equal(await current(await send(null,staff)),undefined);
@@ -165,6 +192,7 @@ export async function checkWorkload({db,read,query,actor,staff,viewer,citizen,wa
   await pool([[staff,1],[third,100]]);
   const full=await send();
   assert.equal(await current(full),undefined);
+  assert.deepEqual((await timeline(full,citizen,true))[0].assignment,{kind:'unassigned'});
   assert.ok(!(await preview()).some(m=>m.id===full));
   await pool([[third,100]]);
   assert.equal(await current(await send()),undefined);
