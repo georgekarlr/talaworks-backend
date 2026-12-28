@@ -350,6 +350,32 @@ export async function checkWorkload({db,read,query,signed,actor,staff,viewer,cit
    alter table tw_identity.approval_output_releases add released_by uuid;
    create table tw_identity.appointment_events_v1(submission_id uuid,seq int,actor_id uuid);
   `+read('docs/sql/notification-staff.sql'));
+  await db.exec(`
+   create table tw_identity.citizen_profiles_v1(principal_id uuid primary key,personal jsonb,businesses jsonb,
+     revision int default 0,updated_at timestamptz);
+   create function tw_identity.valid_profile_v1(jsonb,boolean) returns boolean language sql as $$select true$$;
+   create function tw_identity.data_staff_list(p_org uuid) returns jsonb language sql as $$
+    select jsonb_agg(jsonb_build_object('groupName',q.name,'receiptId',q.receipt_id)) from
+      (select s.id,s.receipt_id,'Group' name from tw_identity.data_submissions s where org_id=p_org and status='submitted') q
+   $$;
+  `+read('docs/sql/applicant-identity.sql'));
+  const applicant=patch=>query('select public.tw_citizen_profile_v1($1) v',[patch]);
+  const setName=(revision,shareName,fullName='Kai Santos')=>applicant({action:'save',revision,shareName,personal:{fullName,email:'hidden@example.test'},businesses:[]});
+  const applicantLabel=()=>query('select tw_identity.applicant_label_v1($1) v',[source]);
+  await actor(citizen);
+  await setName(0,false);
+  const code=await applicantLabel();
+  assert.match(code,/^[A-F0-9]{10}$/);
+  assert.equal((await applicant({action:'read',includeSharing:true})).shareName,false);
+  await refused(()=>setName(0,true),'40001');
+  await setName(1,true);
+  assert.equal((await applicant({action:'read'})).shareName,undefined);
+  const shared='Kai Santos · '+code;
+  assert.equal(await applicantLabel(),shared);
+  await actor(staff);
+  assert.equal((await board({submissionId:source})).cases[0].applicant,shared);
+  assert.ok((await board({search:code})).cases.some(x=>x.id===source));
+  assert.equal((await query('select tw_identity.data_staff_detail($1,$2,$3) v',[o,g,source])).applicant,shared);
   const notices=async audience=>{
    const items=[];
    for(let page=0;;page++){
@@ -360,6 +386,7 @@ export async function checkWorkload({db,read,query,signed,actor,staff,viewer,cit
   };
   await actor(citizen);
   const outsideNotices=await notices({role:'applicant'});
+  assert.ok(outsideNotices.every(x=>!('applicant' in x)));
   const byKind=(list,k)=>list.find(x=>x.kind===k)?.staff;
   assert.equal(byKind(outsideNotices,'correction').person.name,'Permit Desk');
   assert.equal(byKind(outsideNotices,'in_review').person.name,'Permit Desk');
@@ -389,6 +416,7 @@ export async function checkWorkload({db,read,query,signed,actor,staff,viewer,cit
   await actor(third);
   await refused(myHistory,'42501');
   const insideNotices=await notices({role:'staff',organizationId:o});
+  assert.ok(insideNotices.every(x=>x.applicant===shared));
   assert.equal(byKind(insideNotices,'delegated').relation,'delegated_by');
   assert.equal(byKind(insideNotices,'delegated').person.name,'Ana Torres');
   assert.equal(byKind(insideNotices,'corrected').person.name,'Mika Reyes');
@@ -410,9 +438,19 @@ export async function checkWorkload({db,read,query,signed,actor,staff,viewer,cit
    const delivery=await signed('claim');
    assert.equal(delivery.status,'sending');
    assert.equal(delivery.staff.person.name,label);
+   assert.equal(delivery.applicant,recipient===staff?shared:null);
+   assert.ok(!JSON.stringify(delivery).includes('hidden@example.test'));
    assert.equal(delivery.staff.person.details.email,undefined);
    assert.equal(delivery.staff.person.details.employeeId,undefined);
   }
+  await actor(citizen);
+  await setName(2,false);
+  assert.equal(await applicantLabel(),code);
+  await setName(3,true);
+  await setName(4,undefined,'');
+  assert.equal(await applicantLabel(),code);
+  assert.equal((await applicant({action:'read',includeSharing:true})).shareName,false);
+  await actor(third);
   const internal=await messages();
   assert.equal(lookup(internal,'Staff reply').author.mine,true);
   assert.equal(lookup(internal,'Correction requested').author.name,'Ana Torres');

@@ -30,7 +30,7 @@ function staffLines(identity,internal){
  return [staffLabels[identity.relation]+' '+name+(internal&&person.mine?' (you)':''),...(title?[title]:[])];
 }
 
-export function formatNotice({job,kind,to,audience,organizationId,groupId,submissionId,deadline,staff:identity},from){
+export function formatNotice({job,kind,to,audience,organizationId,groupId,submissionId,deadline,staff:identity,applicant},from){
  if(!mailbox(from)||!mailbox(to)||!Object.hasOwn(titles,kind)||!['staff','applicant'].includes(audience)||
     ![job,organizationId,groupId,submissionId].every(uuid))return;
  const staff=audience==='staff';
@@ -38,7 +38,9 @@ export function formatNotice({job,kind,to,audience,organizationId,groupId,submis
  const reminder=kind==='expiry'?'\r\nUnused files may be deleted from '+new Date(deadline).toUTCString()+'. Files still in use are protected.\r\n':'';
  const visit=kind.startsWith('appointment_')&&deadline?
   '\r\nVisit: '+new Date(deadline).toLocaleString('en-US',{dateStyle:'medium',timeStyle:'short',timeZone:'Asia/Manila'})+' Manila time.':'';
- const body=[staff?'Staff update':'Applicant update',titles[kind]+'.'+reminder+visit,...staffLines(identity,staff),'',
+ const applicantLines=staff&&typeof applicant==='string'&&applicant.length<=260&&/^[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+$/.test(applicant)
+  ?['Applicant · '+applicant]:[];
+ const body=[staff?'Staff update':'Applicant update',titles[kind]+'.'+reminder+visit,...applicantLines,...staffLines(identity,staff),'',
   'Sign in to view the submission and any next steps:',origin+path,'',
   'You chose to receive these updates in TalaWorks.',
   'Change your email preferences in the Action Center:',origin+(staff?'/app/o/'+organizationId+'/action-center':'/app/action-center')].join('\r\n');

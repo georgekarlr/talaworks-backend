@@ -59,7 +59,7 @@ export async function intakePolicy(request:Request,env:Env,http=fetch){
   if(!input||(!center&&(!uuid.test(input.organizationId)||!uuid.test(input.groupId))))return error(400,'INVALID_REQUEST');
   if(center){
    if(!['count','list','read','read_all','settings'].includes(input.action)||
-      Object.keys(input).some(k=>!['action','audience','filter','page','stamp','id','muted','mailPrefs','email','includeAuthors'].includes(k)))return error(400,'INVALID_REQUEST');
+      Object.keys(input).some(k=>!['action','audience','filter','page','stamp','id','muted','mailPrefs','email','includeAuthors','includeApplicant'].includes(k)))return error(400,'INVALID_REQUEST');
   }else if(dashboard){
    if(!['read','publish','storage','assign','takeover','stage_access','queue','queue_title','deadlines','routing','cover','end_cover','balance','analytics','agenda','appointment_rule'].includes(input.action)||
       (input.action!=='queue'&&!Number.isSafeInteger(input.groupRevision))||
@@ -83,6 +83,8 @@ export async function intakePolicy(request:Request,env:Env,http=fetch){
   const showAssignments=activity&&input.includeAssignees===true;
   const showProfiles=showAssignments&&input.includeStaffProfiles===true;
   const showAuthors=(activity||center)&&input.includeAuthors===true;
+  const showApplicant=center&&input.includeApplicant===true;
+  if(center)delete input.includeApplicant;
   if(activity||center)delete input.includeAuthors;
   if(activity){delete input.includeAssignees;delete input.includeStaffProfiles;}
   const rpc=center?'tw_action_center_v1':dashboard?'tw_group_dashboard_v1':activity?'tw_case_activity_v1':outcome?'tw_connected_outcomes_v1':runtime?'tw_form_runtime_v1':design?'tw_form_design_v1':'tw_intake_policy_v1';
@@ -113,7 +115,8 @@ export async function intakePolicy(request:Request,env:Env,http=fetch){
     const identity=showAuthors?x.staff as Record<string,unknown>|undefined:undefined;
     const person=receiptAuthor(identity?.person);
     const staff=person?.kind==='staff'?{relation:identity?.relation,person}:undefined;
-    return {id,organizationId,groupId,submissionId,kind,time,audience,group,stage,reference,action,expires,unread,staff};
+    return {id,organizationId,groupId,submissionId,kind,time,audience,group,stage,reference,action,expires,unread,staff,
+     applicant:showApplicant&&audience==='staff'&&typeof x.applicant==='string'?x.applicant:undefined};
    })},{headers});
   }
   if(result?.organizationId!==input.organizationId||result?.groupId!==input.groupId||(!dashboard&&!activity&&!outcome&&!runtime&&!design&&!result.policy)||

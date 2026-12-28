@@ -28,7 +28,7 @@ export default {
     if (url.pathname === '/api/v1/citizen-profile') return profileRequest(request,env);
     if (url.pathname === '/api/v1/service-directory') return directoryRequest(request,env);
     if (url.hostname !== 'talaworks.ceintelly.com') {
-      return submissionListResponse(request, url.pathname, () => api.fetch(request, env, ctx));
+      return submissionListResponse(request, url.pathname, (forward=request) => api.fetch(forward, env, ctx));
     }
     if (url.pathname !== '/ceintelly-qrph') return new Response(null, {status:404});
     return checkout.fetch(request, {

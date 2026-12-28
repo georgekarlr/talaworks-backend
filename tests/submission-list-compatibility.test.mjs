@@ -54,3 +54,26 @@ test('receipt author fields require a matching client on both history paths and 
   }
  }
 });
+
+test('applicant labels require an updated staff client, preserving closure and history support',async()=>{
+ const accept='application/json;profile=talaworks-applicants-v1, application/json';
+ const legacy='application/json;profile=talaworks-receipt-authors-v1, application/json';
+ const list='/api/v1/organizations/'+id+'/data-received',detail=list+'/'+id+'/'+id;
+ const applicant='Kai Santos · 1234567890';
+ for(const header of [legacy,accept,'*/*']){
+  for(const path of [list,list+'-pages',list+'-pages/'+id]){
+   const res=await submissionListResponse(request(path,header),path,forward=>{
+    if(header===accept)assert.match(forward.headers.get('Accept'),/talaworks-closure-v1/);
+    return Response.json({items:[{applicant,submissionId:id}]});
+   });
+   assert.equal((await res.json()).items[0].applicant,header===accept?applicant:undefined);
+  }
+  for(const path of [detail,detail+'/commands']){
+   const res=await submissionListResponse(request(path,header,path===detail?'GET':'POST'),path,()=>
+    Response.json({applicant,workflow:{history:[{author:{name:'Desk'}}]}}));
+   const data=await res.json();
+   assert.equal(data.applicant,header===accept?applicant:undefined);
+   assert.equal(data.workflow.history[0].author?.name,header==='*/*'?undefined:'Desk');
+  }
+ }
+});

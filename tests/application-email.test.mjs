@@ -58,9 +58,11 @@ test('staff names stay in the body and never include employee IDs, email or priv
   const name=audience==='staff'?'Mika Reyes':'Permit Desk';
   const staff={relation:audience==='staff'?'covering':'from',person:{kind:'staff',name,mine:true,
    details:{position:'Licensing officer',department:'Permits',employeeId:'EMP-17',email:'mika@example.test'}}};
-  const [headers,data]=formatNotice({...item,audience,kind:'message',staff},config.from).split('\r\n\r\n');
+  const [headers,data]=formatNotice({...item,audience,kind:'message',staff,applicant:'Kai Santos · 1234567890'},config.from).split('\r\n\r\n');
   const body=Buffer.from(data,'base64').toString();
   assert.ok(!headers.includes(name));
+  assert.ok(!headers.includes('Kai Santos'));
+  assert.equal(body.includes('Applicant · Kai Santos · 1234567890'),audience==='staff');
   assert.ok(body.includes(audience==='staff'?'Covering this stage Mika Reyes (you)':'From Permit Desk'));
   assert.ok(body.includes('Licensing officer · Permits'));
   assert.ok(body.includes(audience==='staff'?'/app/o/'+item.organizationId+'/action-center':'/app/action-center'));

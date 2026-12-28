@@ -18,10 +18,10 @@ test('only authenticated Action Center commands and public notice fields cross t
   return intakePolicy(request,env,async(url,options)=>{
    calls++;
    assert.equal(url,env.SUPABASE_URL+'/rest/v1/rpc/tw_action_center_v1');
-   const {includeAuthors,...command}=input;
+   const {includeAuthors,includeApplicant,...command}=input;
    assert.deepEqual(JSON.parse(options.body),{p_input:command});
    const staff={relation:'assigned_to',person:{kind:'staff',name:'Ana Torres',private:'secret',details:{position:'Officer',private:'secret'}}};
-   return Response.json({unread:1,mailReady:true,email:['staff.messages'],privateData:'secret',items:[{kind:'message',submissionId:sid,body:'secret',author_id:id(),staff}]});
+   return Response.json({unread:1,mailReady:true,email:['staff.messages'],privateData:'secret',items:[{kind:'message',submissionId:sid,body:'secret',author_id:id(),staff,...(includeApplicant?{applicant:'Kai Santos · 1234567890',audience:input.audience}:{})}]});
   });
  }
  assert.equal((await send(body,false)).status,401);
@@ -42,6 +42,10 @@ test('only authenticated Action Center commands and public notice fields cross t
  Object.assign(env,{SMTP_HOST:'smtp.example.test',SMTP_FROM:'notify@example.test',SMTP_PORT:'465',SMTP_USER:'user',SMTP_PASSWORD:'secret'});
  const ready=await (await send(prefs)).json();
  assert.equal(ready.mailReady,true);
+ for(const audience of ['staff','applicant']){
+  const page=await (await send({...prefs,audience,includeApplicant:true})).json();
+  assert.equal(page.items[0].applicant,audience==='staff'?'Kai Santos · 1234567890':undefined);
+ }
  const named=await (await send({...prefs,includeAuthors:true})).json();
  assert.deepEqual(named.items[0].staff,{relation:'assigned_to',person:{kind:'staff',name:'Ana Torres',details:{position:'Officer'}}});
  assert.deepEqual(ready.email,['staff.messages']);
