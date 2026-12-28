@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {randomUUID as id} from 'node:crypto';
 
 export async function checkAppointments({db,read,query,actor,staff,viewer,citizen,waiting,o,g,inbox}){
- await db.exec('begin;'+read('docs/sql/group-analytics.sql')+read('docs/sql/appointments.sql'));
+ await db.exec('begin;'+read('docs/sql/group-analytics.sql')+read('docs/sql/appointments.sql')+read('docs/sql/queue-session.sql'));
  try{
   const rev=await query('select revision v from tw_identity.groups');
   const header={organizationId:o,groupId:g};
@@ -17,6 +17,8 @@ export async function checkAppointments({db,read,query,actor,staff,viewer,citize
   };
   await actor(viewer);await denies(()=>board(change),'42501');
   await actor(staff);
+  assert.equal((await board({expectedActor:staff})).self,staff);
+  await denies(()=>board({expectedActor:viewer}),'42501');
   await denies(()=>board({...change,rule:{...rule,minutes:0}}),'22023');
   await denies(()=>board({...change,rule:{...rule,closed:['2026-02-30']}}));
   await board(change);
