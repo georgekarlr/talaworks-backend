@@ -1,3 +1,4 @@
+import type {OwnerHandler} from './owner-runtime.ts';
 import {dashboardCommand} from './dashboard-reads.ts';
 import {closureProfile} from './received-closure.ts';
 import {projectOrganizationDetail} from './organization-detail.ts';
@@ -70,7 +71,7 @@ function authThrottle() {
 export type AnnualCommand=(gateway:OnlineGateway,token:string,organizationId:string,
  body:Record<string,unknown>,signal:AbortSignal)=>Promise<unknown>;
 
-export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch, attachmentService?: AttachmentService, multipartFactory?: MultipartServiceFactory, identity:IdentityRuntime=createIdentityRuntime(config,fetcher),storageAdmission?:(req:IncomingMessage,token:string)=>VerifiedActor,annualBilling?:AnnualCommand) {
+export function createApp(config?: OnlineConfig & {ownerFiles?:OwnerHandler}, fetcher: typeof fetch = fetch, attachmentService?: AttachmentService, multipartFactory?: MultipartServiceFactory, identity:IdentityRuntime=createIdentityRuntime(config,fetcher),storageAdmission?:(req:IncomingMessage,token:string)=>VerifiedActor,annualBilling?:AnnualCommand) {
   const {gateway,credentials}=identity;
   const throttle=authThrottle();
   const multipartHandler=config?.multipartHttpEnabled===true&&multipartFactory?createMultipartHttpHandler(multipartFactory):undefined;
@@ -171,6 +172,15 @@ export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch, 
         if(admitted&&(current.principalId!==admitted.principalId||current.sessionId!==admitted.sessionId))throw new ApiError(403,'ACCESS_DENIED');
         return current;
       };
+      if(path==='/api/v1/private-owner-files'){
+        if(!config?.ownerFiles)throw new ApiError(503,'SERVICE_UNAVAILABLE');
+        if(method!=='POST')throw new ApiError(405,'METHOD_NOT_ALLOWED');
+        if(req.url!==path||!origin||origin!==config?.allowedOrigin||
+           req.headers['x-talaworks-contract']!=='2026-11-30.v1')throw new ApiError(400,'INVALID_REQUEST');
+        const actor=await verifyActor();
+        throttle('owner-files:'+actor.principalId);
+        return await config.ownerFiles(req,res);
+      }
       // The candidate bridge must prove actor continuity before application
       // parsing or caller RPCs; machine operations reverify the same binding.
       if(config?.dashboardReadsEnabled===true && (path==='/api/v1/action-center'||path==='/api/v1/group-dashboard')) {

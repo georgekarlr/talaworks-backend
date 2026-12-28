@@ -1,42 +1,11 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {randomUUID,randomBytes,createHash} from 'node:crypto';
-import {readFileSync} from 'node:fs';
-import {PGlite} from '@electric-sql/pglite';
-import {pgcrypto} from '@electric-sql/pglite/contrib/pgcrypto';
+import {randomUUID} from 'node:crypto';
+import {ownerDatabase} from './fixtures/owner-files.ts';
 import {privateOwnerFiles} from '../src/workers/private-owner-files.ts';
-const migration=readFileSync('docs/sql/private-owner-files.sql','utf8');
-test('private owner storage with real SQL, simulated identity and private B2',async()=>{
- const db=new PGlite({extensions:{pgcrypto}});
- const [org,otherOrg,owner,other,session]=Array.from({length:5},()=>randomUUID());
+test('private owner storage with real SQL, simulated identity and private B2',async t=>{
+ const {env,db,org,otherOrg,owner,other,session}=await ownerDatabase(t);
  let actor=owner,broken=false,corrupt=false,extra=false,offline=false,paid=true;
- const proof=randomBytes(32).toString('hex');
- const env:any={FRONTEND_ORIGIN:'https://app.test',TALAWORKS_B2_KEY_ID:'id',TALAWORKS_B2_APPLICATION_KEY:'x'.repeat(32),
-  TALAWORKS_B2_BUCKET_PIN:createHash('sha256').update('acct:bucket:talaworks-production').digest('hex'),
-  TALAWORKS_OWNER_FILE_PROOF:proof,SUPABASE_URL:'https://test.supabase.co',SUPABASE_PUBLISHABLE_KEY:'sb_publishable_test',
-  TALAWORKS_WORKER_PUBLIC_API_REVIEWED:'true',TALAWORKS_STORAGE_RATE_LIMITER:{limit:async()=>({success:true})}};
- try{
- await db.exec(`
- CREATE ROLE anon;CREATE ROLE authenticated;CREATE ROLE service_role;
- CREATE SCHEMA extensions;CREATE EXTENSION pgcrypto WITH SCHEMA extensions;
- CREATE SCHEMA tw_identity;CREATE SCHEMA tw_attachment_http_private;CREATE SCHEMA tw_billing_private;CREATE SCHEMA auth;
- CREATE TABLE tw_identity.organizations(id uuid PRIMARY KEY,owner_id uuid,status text);
- CREATE TABLE tw_identity.principals(id uuid PRIMARY KEY);
- CREATE TABLE tw_identity.memberships(org_id uuid,principal_id uuid,status text);
- CREATE TABLE tw_identity.organization_database_quota_v1(org_id uuid,additional_gb int);
- CREATE TABLE tw_identity.attachment_destinations(id uuid,org_id uuid,quota_bytes bigint,mode text);
- CREATE TABLE tw_attachment_http_private.managed_bucket_v1(account_id text,bucket_id text,bucket_name text,singleton boolean);
- INSERT INTO tw_attachment_http_private.managed_bucket_v1 VALUES('acct','bucket','talaworks-production',true);
- CREATE FUNCTION auth.jwt() RETURNS jsonb LANGUAGE sql AS $$ SELECT jsonb_build_object('session_id','${session}') $$;
- CREATE FUNCTION tw_identity.actor() RETURNS uuid LANGUAGE sql AS $$ SELECT current_setting('test.actor')::uuid $$;
- CREATE FUNCTION tw_billing_private.paid_managed_bytes_v3(uuid,int) RETURNS bigint LANGUAGE sql AS $$ SELECT CASE WHEN current_setting('test.paid')='true' THEN 12 END $$;
- INSERT INTO tw_identity.principals VALUES('${owner}'),('${other}');
- INSERT INTO tw_identity.organizations VALUES('${org}','${owner}','active'),('${otherOrg}','${other}','active');
- INSERT INTO tw_identity.memberships VALUES('${org}','${owner}','active'),('${org}','${other}','active'),('${otherOrg}','${other}','active');
- INSERT INTO tw_identity.organization_database_quota_v1 VALUES('${org}',0),('${otherOrg}',0);
- INSERT INTO tw_identity.attachment_destinations VALUES(gen_random_uuid(),'${org}',4,'talaworks_managed');
- ${migration}
- INSERT INTO tw_attachment_http_private.owner_file_key_v1 VALUES(true,decode('${proof}','hex'));`);
  const objects=new Map<string,{data:Buffer,name:string}>();
  let replay:any,provider=0,deletes=0;
  const dbcall=async(b:any)=>(await db.query('select public.tw_personal_storage($1,$2) as result',[b.p_body,b.p_mac])).rows[0].result;
@@ -110,9 +79,14 @@ test('private owner storage with real SQL, simulated identity and private B2',as
  for(const missing of [true,false]){
   broken=true;offline=missing;await run('upload',{},503);broken=offline=false;
   const entry=(await run('list')).files[0];
+  const attempts=provider;
+  const conflict=await run('upload',{},409);
+  assert.equal(conflict.error,'CONFLICT_REFRESH_AND_RETRY');
+  assert.equal(provider,attempts);
+  assert.equal((await run('list')).files.length,1);
   await run('recover',{id:entry.id},409);
   await db.exec("UPDATE tw_attachment_http_private.owner_files_v1 SET created_at=now()-interval '20 minutes' WHERE state='pending'");
   assert.equal((await run('recover',{id:entry.id})).status,missing?'removed':'stored');
  }
- }finally{await db.close();}
+
 });
