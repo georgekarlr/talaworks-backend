@@ -1,3 +1,4 @@
+import {dashboardRead} from './dashboard-reads.ts';
 import {closureProfile} from './received-closure.ts';
 import {projectOrganizationDetail} from './organization-detail.ts';
 import {STANDARD_PRICING_CATALOG} from '../domain/standard-pricing-catalog.ts';
@@ -172,7 +173,18 @@ export function createApp(config?: OnlineConfig, fetcher: typeof fetch = fetch, 
       };
       // The candidate bridge must prove actor continuity before application
       // parsing or caller RPCs; machine operations reverify the same binding.
-      if(admitted)await verifyActor();else await gateway.verify(token);
+      const verifiedPrincipal=admitted?(await verifyActor()).principalId:(await gateway.verify(token))?.id;
+      if(config?.dashboardReadsEnabled===true && (path==='/api/v1/action-center'||path==='/api/v1/group-dashboard')) {
+        if(!dataEnabled || config.dataProcessingEnabled!==true) throw new ApiError(503,'SERVICE_UNAVAILABLE');
+        if(method!=='POST') throw new ApiError(405,'METHOD_NOT_ALLOWED');
+        if(req.url!==path || !origin || origin!==config.allowedOrigin ||
+           req.headers['x-talaworks-contract']!=='2026-11-30.v1') throw new ApiError(400,'INVALID_REQUEST');
+        if(!verifiedPrincipal)throw new ApiError(401,'SIGN_IN_REQUIRED');
+        throttle('dashboard:'+verifiedPrincipal);
+        const input=await body(req);
+        if(input.action==='queue' && input.expectedActor!==verifiedPrincipal)throw new ApiError(403,'ACCESS_DENIED');
+        return json(res,200,await dashboardRead(path,input,gateway,token));
+      }
       if(path==='/api/v1/auth/sign-out' && method==='POST') {
         await gateway.signOut(token);return json(res,200,{status:'signed_out'});
       }

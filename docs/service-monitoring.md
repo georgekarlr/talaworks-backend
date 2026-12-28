@@ -26,3 +26,19 @@ The initial thresholds are operational choices. Review noise against real traffi
 The scoped feed and request-setting policies are installed in PostgreSQL. They require the existing TalaWorks schema and database roles. Neither needs a Cloudflare service. The SQL under `docs/sql` mirrors the two recorded migrations verbatim. Apply each only once, in its own transaction, and in version order. The guards intentionally reject a changed baseline. Run [the rollback-only regression](../tests/sql/service-performance.sql) with a database operator role. The D3 comparison requires the existing test group for nonempty coverage.
 
 PostgreSQL 17 checks matched 20 expected rows across two accounts before replacing the feed. The new helper remains private. Existing RPC checks still enforce membership and workspace, and legacy requests still use all authorized workspaces. No end-user setting or workflow changed.
+
+## Self-hosted dashboard reads
+
+The standalone Node server defaults to its previous route set. To enable the read adapter on a configured host, set `TALAWORKS_DASHBOARD_READS_ENABLED=true` alongside the existing group directory, group intake settings, data intake and data processing flags. Keep the exact frontend origin, verified identity gateway and the current TalaWorks RPC schema. The adapter reuses the server's existing database gateway. It needs no Cloudflare runtime or Cloudflare credentials.
+
+Only Action Center list and count, queue pages, daily agenda and group analytics are enabled. Requests require a verified session and the existing contract header. The service limits dashboard reads to 30 per verified account per minute per process. Preserve admission controls at the ingress. Mail readiness is false on this read-only path. Marking notices read, changing preferences, task detail, assignment and publishing are outside this adapter. Keep the current service for those workflows. Do not move live traffic until deployed identity, RLS, read and write behavior are tested together.
+
+## Local checks
+
+Use the existing Node environment and backend dependencies. These exercises use synthetic data, loopback or in-process requests and simulated database responses. They accept no production endpoint.
+
+- Run `node --experimental-strip-types --test tests/dashboard-reads.test.mjs tests/http.test.ts` for read permissions, scope checks, response filtering, throttling and existing HTTP behavior.
+- Run `node --experimental-strip-types scripts/check-local-api-capacity.mjs` for bursts at 1, 8, 32 and 64 clients. Add `--steady` for 9,000 requests across eight clients. The mix is session, capabilities and organization reads, with 20 ms simulated verification and 45 ms simulated database time for RPCs. It exercises the standalone request pipeline separately from dashboard reads.
+- Run `node --experimental-strip-types scripts/check-dashboard-capacity.mjs` for parallel queue, agenda, analytics and Action Center calls through the production Web Request handler. Only the request object uses the production host string. An injected transport checks the RPC, actor token and payload in memory. A separate drill checks four upstream timeouts, one access denial and four recovered responses.
+
+The drills verify application behavior and local alert classification. They cannot establish provider throughput, real browser rendering, service-level capacity or operator acknowledgement. For a live incident, confirm receipt, log the acknowledgement time, check the affected routes against upstream timings and verify recovery before closing.
