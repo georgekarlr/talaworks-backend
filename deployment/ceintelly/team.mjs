@@ -1,8 +1,9 @@
+import {alertSummary} from './billing-alerts.mjs';
 import {checkoutLink,withActivation} from './checkout-status.mjs';
 import {teamRpc,termRpc} from './activation.mjs';
 import {validate,profileFor} from './profile.mjs';
 
-function requireAccess(value){if(!value)throw Error('Refresh billing access')}
+function requireAccess(value){if(!value)throw Object.assign(Error('Refresh billing access'),{status:403})}
 const uuid=v=>typeof v==='string'&&/^[a-f0-9-]{36}$/.test(v);
 const spendOps=new Set(['submit','approve','reject','issue','resume']);
 const contactOps=new Set(['invite','staff','rights','convert','resend','revoke']);
@@ -16,9 +17,14 @@ export async function billingTeam(env,api,input,scope,hash){
  const {org,op,request}=input;
  const invoke=async p=>{
   const result=await teamRpc(env,{...p,org,actor});
+  if(op==='alerts'&&!result)throw Error('Missing billing summary');
   requireAccess(result&&!result.denied&&!result.conflict);
   return result;
  };
+ if(op==='alerts'){
+  requireAccess(org==='00000000-0000-0000-0000-000000000000');
+  return alertSummary(actor,await invoke({data:{op:'mine'}}));
+ }
  if(op==='mine')return invoke({data:{op}});
  const limit=async()=> (await env.ORDERS.teamRecords({org,op:'limit'})).slots;
  if(op==='acceptInbox'||op==='declineInbox'){

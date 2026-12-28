@@ -54,7 +54,7 @@ export default {
             ...(body?{'content-type':'application/json'}:{})},
           body:body?JSON.stringify(body):undefined,redirect:'manual',signal:AbortSignal.timeout(9000)}));
         if(res.status===429)throw new Limited();
-        if(res.redirected||!res.ok)throw Error('owner verification failed');
+        if(res.redirected||!res.ok)throw Object.assign(Error('owner verification failed'),{status:res.status});
         return res.json();
       };
       const scope=await hash(['tw-annual-v1',org]);
@@ -63,8 +63,13 @@ export default {
         catch(error){return failure(error)}
       }
       if(action==='team'){
-        try{return response(await billingTeam(env,api,JSON.parse(raw),scope,hash))}
-        catch(error){return failure(error)}
+        try{return response(await billingTeam(env,api,payload,scope,hash))}
+        catch(error){
+          if(payload.op!=='alerts')return failure(error);
+          if(error instanceof Limited||error?.status===429)return response({state:'limited'},429);
+          if([401,403].includes(error?.status))return response({state:'denied'},error.status);
+          return response({state:'unavailable'},503);
+        }
       }
       if(action==='admin'){
         const result=await api('/subscription-admin',{action:'list',search:org});

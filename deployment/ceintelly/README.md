@@ -17,3 +17,9 @@ Apply the annual collection schema followed by the identity migration before dep
 Apply the billing profile migration after the annual and identity migrations. The private collection credential gates the billing RPC and the organization API and database both verify the active owner. Only owner-originated billingRead and billingSave actions can access the profile. Creation requires revision zero. Updates compare the last saved revision. A conflict requires a reload.
 
 Enable BILLING_PROFILES=yes after the merchant Worker supports openWithBilling. Checkout sends a revision and reads the stored values server-side. A different profile revision cannot change a previously opened order. Preserve the existing collection schedule, origin, API handler and settlement procedure. Set the flag to no to pause profile reads and new snapshots while keeping the database and payment recovery in place.
+
+## Phase 20.6E · Workspace billing notices
+
+The read-only team operation `alerts` verifies the active session and expected principal, then reads the same actor-wide inbox as `mine`. The zero organization ID denotes the inbox. The response contains the actor, invitation count and grouped notices. It carries no approval, entitlement or checkout authority. The existing team board still verifies permissions for every action.
+
+Deploy the Worker before the client. Preserve the deployed intake and mail modules, bindings, compatibility flags, routing and schedules. Run `node --test deployment/ceintelly/*.test.mjs` from the repository root with mocked integrations. Check 401/403 for lost access, 429 for throttling, 503 for an invalid summary or temporarily failed read, and a successful zero count for a verified empty inbox. Roll back the client before the Worker if compatibility fails.

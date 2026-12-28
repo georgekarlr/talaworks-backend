@@ -14,6 +14,8 @@ async function call(env,rpc,p){
     headers:{'Content-Type':'application/json',apikey:env.SUPABASE_PUBLISHABLE_KEY,'x-tw-collection':env.TW_TOKEN},
     body:JSON.stringify({p})
   });
+  if(rpc==='tw_billing_team'&&[401,403,429].includes(res.status))
+    throw Object.assign(Error('Billing read unavailable'),{status:res.status});
   if(res.redirected||!res.ok)throw Error('Activation needs reconciliation');
   return res.json();
 }
