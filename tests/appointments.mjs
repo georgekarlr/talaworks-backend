@@ -1,9 +1,18 @@
+import {createHash,randomUUID as id} from 'node:crypto';
+import {dashboardPatches} from './fixtures/dashboard-patches.mjs';
 import assert from 'node:assert/strict';
-import {randomUUID as id} from 'node:crypto';
 
 export async function checkAppointments({db,read,query,actor,staff,viewer,citizen,waiting,o,g,inbox}){
- await db.exec('begin;'+read('docs/sql/group-analytics.sql')+read('docs/sql/appointments.sql'));
+ const preflight=async()=> (await db.query(read('docs/sql/queue-session-check.sql'))).rows[0];
+ const status=async()=> (await preflight()).queue_session;
+ await db.exec('begin;');
  try{
+  await db.exec(dashboardPatches(read('docs/sql/assignment-follow-up.sql'),'followup_patch','$b$);'));
+  await db.exec(read('docs/sql/group-analytics.sql'));
+  assert.equal(await status(),'review_required');
+  await db.exec(read('docs/sql/appointments.sql'));
+  assert.equal(await status(),'ready_to_apply');
+  await rehearseQueueMigration(db,read,preflight);
   const rev=await query('select revision v from tw_identity.groups');
   const header={organizationId:o,groupId:g};
   const board=patch=>query('select tw_identity.group_dashboard_v1($1) v',[{...header,action:'queue',...patch}]);
@@ -17,6 +26,9 @@ export async function checkAppointments({db,read,query,actor,staff,viewer,citize
   };
   await actor(viewer);await denies(()=>board(change),'42501');
   await actor(staff);
+  assert.equal('self' in await board({}),false);
+  assert.equal((await board({expectedActor:staff})).self,staff);
+  await denies(()=>board({expectedActor:viewer}),'42501');
   await denies(()=>board({...change,rule:{...rule,minutes:0}}),'22023');
   await denies(()=>board({...change,rule:{...rule,closed:['2026-02-30']}}));
   await board(change);
@@ -97,4 +109,40 @@ export async function checkAppointments({db,read,query,actor,staff,viewer,citize
   await board({...change,groupRevision:rev+1,rule:{kind:'off'}});
   assert.equal((await view(other)).kind,'inspection');
  }finally{await db.exec('rollback;');await actor(staff);}
+}
+
+// Run inside the appointments fixture transaction, never against hosted data.
+async function rehearseQueueMigration(db,read,preflight){
+ const status=async()=> (await preflight()).queue_session;
+ const install=read('docs/sql/queue-session.sql');
+ const inspect=async()=> (await db.query(`
+  select oid,proowner,proacl,prosecdef,proconfig,prosrc
+  from pg_proc where oid='tw_identity.group_dashboard_v1(jsonb)'::regprocedure
+ `)).rows[0];
+ const before=await inspect();
+ const {prosrc}=before;
+ // Before changing this baseline, reconcile every dashboard migration.
+ const digest=text=>createHash('sha256').update(text).digest('hex');
+ assert.equal((await preflight()).dashboard_sha256,digest(prosrc));
+ assert.equal(digest(prosrc),
+  '5d99b5e31c7f4b6166024d57964b274b40e4087d68fbcdeb8f6cf782fc137651');
+ await db.exec('savepoint queue_rehearsal');
+ await db.exec(install);
+ assert.equal(await status(),'installed');
+ const first=await inspect();
+ assert.notEqual(first.prosrc,prosrc);
+ assert.equal((await preflight()).dashboard_sha256,digest(first.prosrc));
+ assert.equal(digest(first.prosrc),
+  'a478e53dbb194d1592e70b132f13f3129496d9613d674fc0b46e684fcc1b763f');
+ assert.deepEqual({...first,prosrc},before);
+ await db.exec('rollback to queue_rehearsal; release queue_rehearsal');
+ assert.equal(await status(),'ready_to_apply');
+ assert.deepEqual(await inspect(),before);
+ await db.exec(install);
+ assert.equal(await status(),'installed');
+ assert.deepEqual(await inspect(),first);
+ await db.exec('savepoint duplicate_queue_migration');
+ await assert.rejects(db.exec(install),/Unexpected dashboard session dependency/);
+ await db.exec('rollback to duplicate_queue_migration; release duplicate_queue_migration');
+ assert.deepEqual(await inspect(),first);
 }

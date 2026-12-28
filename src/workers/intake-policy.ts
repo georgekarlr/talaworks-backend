@@ -61,6 +61,10 @@ export async function intakePolicy(request:Request,env:Env,http=fetch){
    if(!['count','list','read','read_all','settings'].includes(input.action)||
       Object.keys(input).some(k=>!['action','audience','filter','page','stamp','id','muted','mailPrefs','email','includeAuthors','includeApplicant'].includes(k)))return error(400,'INVALID_REQUEST');
   }else if(dashboard){
+   if('expectedActor' in input&&(!['queue','assign'].includes(input.action)||
+      typeof input.expectedActor!=='string'||!uuid.test(input.expectedActor)))return error(400,'INVALID_REQUEST');
+   if(input.action==='queue'&&'submissionId' in input&&
+      (typeof input.submissionId!=='string'||!uuid.test(input.submissionId)))return error(400,'INVALID_REQUEST');
    if(!['read','publish','storage','assign','takeover','stage_access','queue','queue_title','deadlines','routing','cover','end_cover','balance','analytics','agenda','appointment_rule'].includes(input.action)||
       (input.action!=='queue'&&!Number.isSafeInteger(input.groupRevision))||
       (!['read','queue','analytics','agenda'].includes(input.action)&&input.confirm!==true))return error(400,'INVALID_REQUEST');
@@ -138,10 +142,23 @@ export async function intakePolicy(request:Request,env:Env,http=fetch){
    }
    if(input.action==='queue'){
     const {action,page,minutes,role,version,matched,counts,loads,cases,fields,titleField,self,candidates,history}=result;
+    const task=input.submissionId!==undefined;
     if(!Array.isArray(cases)||cases.length>20||page!==(input.page??0)||
-       (input.submissionId&&(cases.length!==1||cases[0]?.id!==input.submissionId)))return unavailable();
-    return Response.json({organizationId,groupId,revision,action,page,minutes,role,version,matched,counts,loads,cases,
-      fields,titleField,self,candidates,history,...(['Owner','Manager'].includes(role)?{workload:result.workload}:{}),...(role==='Owner'?{targets:result.targets}:{})},{headers});
+       !['Owner','Manager','Processor','Approver','Viewer'].includes(role)||
+       (input.expectedActor&&self!==input.expectedActor)||
+       (task&&(cases.length!==1||cases[0]?.id!==input.submissionId||!uuid.test(self)))||
+       cases.some(row=>!row||!uuid.test(row.id)||typeof row.mine!=='boolean'||typeof row.readOnly!=='boolean'||
+         ((role==='Viewer'||row.mine)&&!row.readOnly)))return unavailable();
+    // Task history contains internal handoff reasons. Keep it out of page
+    // responses, read-only visits and the applicant's own staff view.
+    const process=task&&!cases[0].readOnly&&!cases[0].mine&&role!=='Viewer';
+    const manage=!task&&['Owner','Manager'].includes(role);
+    return Response.json({organizationId,groupId,revision,action,page,minutes,role,version,matched,counts,cases,self,
+      loads:manage?loads:[],
+      ...(manage?{workload:result.workload}:{}),
+      ...(manage&&role==='Owner'?{fields,titleField,targets:result.targets}:{}),
+      ...(task?{history:process?history:[],candidates:process&&['received','in_review'].includes(cases[0].state)?candidates:[]}:{}),
+    },{headers});
    }
    const {action,version,page,minutes,counts,cases,storage,draft,published,events,pending,audience}=result;
    return Response.json({organizationId,groupId,revision,action,version,page,minutes,counts,cases,storage,draft,published,events,pending,audience},{headers});

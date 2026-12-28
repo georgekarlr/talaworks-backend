@@ -1,56 +1,17 @@
 import {PGlite} from '@electric-sql/pglite';
-import {readFileSync} from 'node:fs';
+import {setupQueue} from './fixtures/queue-access.mjs';
 import {randomUUID as id} from 'node:crypto';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
+
 test('queue filters, role and stage boundaries, claims, handoffs, expired claims and history',async()=>{
  const db=new PGlite();
- const [o,g,owner,mgr,p1,p2,viewer,citizen,s,form,stage,item]=Array.from({length:12},()=>id());
- const dashboard=read('docs/sql/group-dashboard.sql'),limits=read('docs/sql/stage-permissions.sql');
- const queue=read('docs/sql/submission-workspace.sql');
- const section=(src,start,end)=>src.slice(src.indexOf(start),src.indexOf(end,src.indexOf(start)));
- const actor=a=>db.exec("set test.actor='"+a+"'");
- const run=async(input={})=>(await db.query('select tw_identity.group_dashboard_v1($1) as r',[JSON.stringify({
-  action:'queue',organizationId:o,groupId:g,groupRevision:2,...input})])).rows[0].r;
+ try{
+ const {o,g,owner,mgr,p1,p2,viewer,citizen,s,stage,item,actor,run}=await setupQueue(db);
  const task=()=>run({submissionId:s});
  const assign=(handler,sequence,reason,caseRevision=1)=>run({action:'assign',caseRevision,confirm:true,submissionId:s,handler,sequence,reason});
  const deny=p=>assert.rejects(p,e=>['42501','40001','22023'].includes(e.code));
- try{
- await db.exec(read('tests/fixtures/connected-outcomes.sql')+`
- create schema tw_attachment_http_private;create schema auth;create table auth.users(id uuid,email text);
- alter table tw_identity.data_submissions add interactive_state jsonb;
- alter table tw_identity.intake_rule_versions add interactive_definition jsonb;
- alter table tw_identity.audit add created_at timestamptz default clock_timestamp(),add subject_principal_id uuid,add group_revision int;
- create table tw_identity.case_messages_v1(submission_id uuid,author_id uuid,sent_at timestamptz);
- create function tw_identity.group_directory_summary(uuid,uuid,uuid) returns jsonb language sql as $$
-  select jsonb_build_object('myRole',tw_identity.data_staff_role($1,$2,$3),'revision',revision,'status',status) from tw_identity.groups where id=$2$$;
- create function tw_identity.data_case_state(uuid) returns jsonb language sql as $$select '{"state":"received"}'::jsonb$$;
- create function tw_identity.database_quota_scope_v1() returns void language plpgsql as $$begin perform 'stage_limits_v1','group_takeover_v1';end$$;
- create function tw_identity.account_database_quota_v1() returns trigger language plpgsql as $$begin perform 'stage_limits_v1','group_takeover_v1';return null;end$$;
- create function tw_identity.deny_unmetered_database_truncate_v1() returns trigger language plpgsql as $$begin return null;end$$;
- begin;
- ${section(dashboard,'create table tw_identity.live_revisions','create function pg_temp.tw_patch')}
- ${section(dashboard,'create function tw_identity.takeover_ready','create function public.tw_group_dashboard')}
- ${section(limits,'create table tw_identity.stage_limits','-- Traverse only')}
- ${section(limits,'create function pg_temp.restrict_stage','select pg_temp.restrict_stage(')}
- ${limits.slice(limits.indexOf("select pg_temp.restrict_stage('group_dashboard_v1'"))}
- ${queue}
- commit;
- insert into tw_identity.organizations values('${o}','active');
- insert into tw_identity.groups values('${o}','${g}','active','${owner}','Example');
- insert into tw_identity.group_grants values('${o}','${g}','${owner}','Owner'),('${o}','${g}','${mgr}','Manager'),
- ('${o}','${g}','${p1}','Processor'),('${o}','${g}','${p2}','Approver'),('${o}','${g}','${viewer}','Viewer'),('${o}','${g}','${citizen}','Processor');
- insert into auth.users select principal_id,left(principal_id::text,6)||'@example.test' from tw_identity.group_grants;
- insert into tw_identity.intake_rule_versions(org_id,group_id,version,interactive_definition) values
- ('${o}','${g}',1,'{"forms":[{"stage":"${id()}","id":"${id()}","title":"Earlier","items":[]},{"stage":"${stage}","id":"${form}","title":"Renewal","items":[{"kind":"short_text","id":"${item}","label":"Name"}]}]}');
- insert into tw_identity.data_submissions(id,org_id,group_id,applicant_id,rule_version,status,receipt_id,submitted_at,interactive_state)
- select case when i=1 then '${s}'::uuid else gen_random_uuid() end,'${o}','${g}','${citizen}',1,'submitted',gen_random_uuid(),
-  now()+make_interval(secs=>i),jsonb_build_object('path',jsonb_build_array('${form}'),'answers',jsonb_build_object('${item}','Company '||i))
- from generate_series(1,25) i;
- insert into tw_identity.group_takeover_v1 values('${o}','${g}',5);
- `);
  await actor(id());await deny(run());
  await actor(owner);assert.equal((await run({search:'Company'})).matched,0);
  const config={action:'queue_title',groupRevision:1,confirm:true,version:1,field:item};
@@ -89,12 +50,29 @@ test('worker validates queue scope, confirmation and response fields',async()=>{
   TALAWORKS_WORKER_API_REVIEWED:'true',TALAWORKS_WORKER_PUBLIC_API_REVIEWED:'true',TALAWORKS_WORKER_DATA_INTAKE_REVIEWED:'true',
   TALAWORKS_WORKER_GROUP_DIRECTORY_REVIEWED:'true',TALAWORKS_WORKER_GROUP_INTAKE_REVIEWED:'true',TALAWORKS_WORKER_DATA_PROCESSING_REVIEWED:'true',
   TALAWORKS_AUTH_RATE_LIMITER:{limit:async()=>({success:true})}};
- const req=(input={},rows=[{id:submissionId}])=>intakePolicy(new Request('https://talaworks-api.ceintelly.com/api/v1/group-dashboard',
+ const self=id(),row={id:submissionId,readOnly:false,mine:false,state:'received'};
+ const req=(input={},rows=[row],extra={})=>intakePolicy(new Request('https://talaworks-api.ceintelly.com/api/v1/group-dashboard',
   {method:'POST',body:JSON.stringify({action:'queue',organizationId,groupId,submissionId,...input}),
    headers:{origin,authorization:'Bearer '+id(),'x-talaworks-contract':'2026-11-30.v1','cf-connecting-ip':'192.0.2.1','content-type':'application/json'}}),
-   env,async()=>Response.json({action:input.action||'queue',organizationId,groupId,page:0,revision:3,cases:rows,privateMarker:'hidden'}));
+   env,async()=>Response.json({action:input.action||'queue',organizationId,groupId,page:0,revision:3,cases:rows,role:'Processor',self,privateMarker:'hidden',...extra}));
  assert.equal((await req({},[{id:id()}])).status,503);
  assert.equal((await req({action:'queue_title',groupRevision:2})).status,400);
- const response=await req();
+ const sensitive={history:[{reason:'internal'}],candidates:[{id:id()}],loads:[{count:4}],workload:{enabled:true},fields:[{label:'private'}]};
+ assert.equal((await req({expectedActor:'invalid'})).status,400);
+ assert.equal((await req({expectedActor:id()})).status,503);
+ assert.equal((await req({submissionId:null})).status,400);
+ assert.equal((await req({},[row],{role:'Viewer'})).status,503);
+ for(const restricted of [{readOnly:true,mine:true},{readOnly:true,mine:false}]){
+  const denied=await req({expectedActor:self},[{...row,...restricted}],sensitive);
+  assert.equal(denied.status,200);
+  const body=await denied.json();
+  assert.deepEqual(body.history,[]);assert.deepEqual(body.candidates,[]);
+  assert.deepEqual(body.loads,[]);assert.equal(body.workload,undefined);assert.equal(body.fields,undefined);
+ }
+ const list=await req({submissionId:undefined,expectedActor:self},[row],sensitive);
+ const page=await list.json();
+ assert.equal(page.self,self);assert.equal(page.history,undefined);assert.equal(page.candidates,undefined);
+ const response=await req({expectedActor:self},[row],sensitive);
+ assert.deepEqual((await response.clone().json()).history,sensitive.history);
  assert.equal(response.status,200);assert.equal((await response.json()).privateMarker,undefined);
 });

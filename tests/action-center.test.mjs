@@ -1,7 +1,8 @@
+import {dashboardPatches} from './fixtures/dashboard-patches.mjs';
 import {checkAppointments} from './appointments.mjs';
 import {checkAnalytics} from './group-analytics.mjs';
 import {checkWorkload} from './staff-workload.mjs';
-import {PGlite} from '@electric-sql/pglite';
+import {rehearsalDb} from './fixtures/rehearsal-db.mjs';
 import {readFileSync} from 'node:fs';
 import {pgcrypto} from '@electric-sql/pglite/contrib/pgcrypto';
 import {createHmac,randomUUID as id} from 'node:crypto';
@@ -9,7 +10,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
 test('Action center integrated with staged workflow',async()=>{
- const db=new PGlite({extensions:{pgcrypto}}),o=id(),g=id(),staff=id(),viewer=id(),citizen=id(),other=id(),waiting=id(),review=id(),complete=id();
+ const db=await rehearsalDb({extensions:{pgcrypto}}),o=id(),g=id(),staff=id(),viewer=id(),citizen=id(),other=id(),waiting=id(),review=id(),complete=id();
  const query=async(sql,args=[])=>(await db.query(sql,args)).rows[0]?.v;
  const actor=a=>db.exec("set test.actor='"+a+"'");
  try{
@@ -107,7 +108,6 @@ test('Action center integrated with staged workflow',async()=>{
   const key='ad'.repeat(32);
   await db.exec(`begin;
    create schema extensions;create extension pgcrypto with schema extensions;
-   create schema tw_attachment_http_private;
    create table tw_attachment_http_private.owner_file_key_v1(singleton boolean,material bytea);
    insert into tw_attachment_http_private.owner_file_key_v1 values(true,decode('${key}','hex'));
    create table tw_attachment_http_private.owner_file_nonce_v1(nonce uuid primary key,expires bigint);
@@ -194,10 +194,11 @@ test('Action center integrated with staged workflow',async()=>{
 async function checkDeadlines({db,query,actor,staff,viewer,citizen,waiting,o,g,inbox}){
  const dashboard=read('docs/sql/group-dashboard.sql'),queue=read('docs/sql/submission-workspace.sql');
  const base=dashboard.slice(dashboard.indexOf('create function tw_identity.group_dashboard_v1'),dashboard.indexOf('create function public.tw_group_dashboard_v1'))
-   .replace("'publish','takeover')","'publish','takeover','stage_access')")
-   .replace("if cmd='takeover' then","if cmd='stage_access' then null; elsif cmd='takeover' then");
- await db.exec('begin;'+queue.slice(0,queue.indexOf('do $$'))+base+
-  queue.slice(queue.indexOf('create function tw_identity.queue_fields'),queue.indexOf("select pg_temp.queue_patch('group_dashboard_v1',$o$if (p_input->>'sequence')"))+`
+   +dashboardPatches(read('docs/sql/stage-permissions.sql'),'restrict_stage');
+ await db.exec('begin; create schema tw_attachment_http_private;'+queue.slice(0,queue.indexOf('do $$'))+base+
+  queue.slice(queue.indexOf('create function tw_identity.queue_fields'))+
+  dashboardPatches(read('docs/sql/rejected-file-reuse.sql'),'tw_patch')+
+  dashboardPatches(read('docs/sql/form-resubmission.sql'),'tw_update_patch')+`
   alter table tw_identity.audit add group_revision int;
   create function tw_identity.database_quota_scope_v1() returns text[] language sql as $$select array['queue_titles_v1','stage_limits_v1']$$;
   create function tw_identity.account_database_quota_v1() returns trigger language plpgsql as $$begin perform array['queue_titles_v1','stage_limits_v1']; return null;end$$;

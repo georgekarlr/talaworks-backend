@@ -358,7 +358,7 @@ export async function checkWorkload({db,read,query,signed,actor,staff,viewer,cit
     select jsonb_agg(jsonb_build_object('groupName',q.name,'receiptId',q.receipt_id)) from
       (select s.id,s.receipt_id,'Group' name from tw_identity.data_submissions s where org_id=p_org and status='submitted') q
    $$;
-  `+read('docs/sql/applicant-identity.sql'));
+  `+read('docs/sql/applicant-identity.sql')+read('docs/sql/task-staff-labels.sql'));
   const applicant=patch=>query('select public.tw_citizen_profile_v1($1) v',[patch]);
   const setName=(revision,shareName,fullName='Kai Santos')=>applicant({action:'save',revision,shareName,personal:{fullName,email:'hidden@example.test'},businesses:[]});
   const applicantLabel=()=>query('select tw_identity.applicant_label_v1($1) v',[source]);
@@ -373,7 +373,30 @@ export async function checkWorkload({db,read,query,signed,actor,staff,viewer,cit
   const shared='Kai Santos · '+code;
   assert.equal(await applicantLabel(),shared);
   await actor(staff);
-  assert.equal((await board({submissionId:source})).cases[0].applicant,shared);
+  await db.exec(`insert into auth.users(id,email) values('${third}','private-login@example.test'),('${backup}','other-login@example.test')`);
+  const assignment=await board({submissionId:source});
+  const assigned=assignment.cases[0];
+  assert.equal(assigned.applicant,shared);
+  assert.match(assigned.handlerName,/^Ana Torres · [0-9A-F]{6}$/);
+  assert.match(assigned.coverName,/^Mika Reyes · [0-9A-F]{6}$/);
+  assert.equal(assignment.candidates.find(c=>c.id===third)?.name,assigned.coverName);
+  assert.ok(!assignment.candidates.some(c=>c.id===backup));
+  assert.doesNotMatch(JSON.stringify(assignment),/@|private-login|EMP-1/);
+  const firstChange=assignment.history.at(-1);
+  assert.equal(firstChange.toName,assigned.handlerName);
+  assert.equal(firstChange.fromName,null);
+  assert.equal(firstChange.actorName,assigned.handlerName);
+  await actor(viewer);
+  const restricted=await board({submissionId:source});
+  assert.deepEqual(restricted.history,[]);
+  assert.deepEqual(restricted.candidates,[]);
+  await actor(backup);
+  await refused(()=>board({submissionId:source}),'42501');
+  const own=await board({submissionId:owned});
+  assert.equal(own.cases[0].handlerName,'Permit Desk');
+  assert.deepEqual(own.history,[]);
+  assert.deepEqual(own.candidates,[]);
+  await actor(staff);
   assert.ok((await board({search:code})).cases.some(x=>x.id===source));
   assert.equal((await query('select tw_identity.data_staff_detail($1,$2,$3) v',[o,g,source])).applicant,shared);
   const notices=async audience=>{
@@ -458,8 +481,24 @@ export async function checkWorkload({db,read,query,signed,actor,staff,viewer,cit
   assert.equal(staffLog[0].author.details.employeeId,'EMP-17');
   assert.equal(staffLog[1].author.details.employeeId,'EMP-18');
   assert.equal(staffLog[1].author.mine,true);
+  // A processor receiving a reassignment can identify the previous handler
+  // and manager without seeing either person's login or contact fields.
+  await db.query("select tw_identity.route_write_v1($1,$2,$3,$4,1,$5,$6,'balance')",[o,g,claim,staff,backup,third]);
+  await actor(backup);
+  const handedOff=await board({submissionId:claim});
+  const latest=handedOff.history[0];
+  assert.equal(latest.actorName,assigned.coverName);
+  assert.equal(latest.fromName,assigned.handlerName);
+  assert.equal(latest.toName,handedOff.cases[0].handlerName);
+  assert.match(latest.toName,/^Processor · [0-9A-F]{6}$/);
+  assert.equal(handedOff.candidates.find(c=>c.id===third)?.name,assigned.coverName);
+  assert.doesNotMatch(JSON.stringify(handedOff),/private-login|staff · |@|EMP-1/);
   await actor(staff);
   await db.exec(`update tw_identity.memberships set status='revoked' where principal_id='${staff}'`);
   assert.equal((await identity(citizen,true)).details,undefined);
+  await actor(third);
+  const afterRevocation=await board({submissionId:source});
+  assert.match(afterRevocation.cases[0].handlerName,/^Staff · [0-9A-F]{6}$/);
+  assert.doesNotMatch(JSON.stringify(afterRevocation.history),/Ana Torres|Permit Desk/);
  }finally{await db.exec('rollback');}
 }
