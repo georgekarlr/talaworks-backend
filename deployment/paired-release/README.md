@@ -24,3 +24,16 @@ The runtime uses the top-level Worker, synthetic requests and intercepted outbou
 Install backend dependencies with `npm ci`. Run `node --test tests/action-center.test.mjs tests/queue-recovery.test.mjs` in a disposable checkout. The Action Center fixture reconstructs the dashboard body from the relevant SQL patches. It checks the approved body digests, migration, savepoint rollback, reinstallation, duplicate rejection, permissions, old clients and actor scope. The recovery test uses only synthetic data.
 
 The read-only SQL check returns a structural status and a SHA-256 digest of the UTF-8 procedure body. Compare both with the target's reviewed evidence. A different digest needs investigation before applying anything. Digest equality covers the procedure body only. Verify actual grants, dependencies, migration history and account behavior on the isolated target. Do not use the fixture against a hosted database.
+
+### Optional native PostgreSQL 17.12 check
+
+The default Action Center and queue session tests use PGlite. To repeat both against the reviewed PostgreSQL server version, install the backend dependencies and provide a trusted local PostgreSQL 17.12 distribution with pgcrypto. Use a non-root user. From the backend root run the following with the absolute bin directory for that installation.
+
+```bash
+TALAWORKS_TEST_PG_BIN=/absolute/path/to/pgsql/bin \
+  node --test tests/action-center.test.mjs tests/queue-session.test.mjs
+```
+
+The helper creates a new cluster per test in the local temporary directory, authenticates with a temporary random password and listens only on IPv4 loopback. It verifies the server version and address before running the synthetic fixtures. It stops and removes its cluster on normal completion or test failure. It takes no database URL, hosted account or existing data directory. The two suites independently check the dashboard migration and queue permissions. The backup archive test remains specific to PGlite.
+
+A pass does not validate hosted migration replay, real accounts, provider configuration, recovery times or production rollout.

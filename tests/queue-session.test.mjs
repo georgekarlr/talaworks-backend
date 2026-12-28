@@ -1,11 +1,11 @@
-import {PGlite} from '@electric-sql/pglite';
+import {rehearsalDb} from './fixtures/rehearsal-db.mjs';
 import {randomUUID} from 'node:crypto';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {setupQueue} from './fixtures/queue-access.mjs';
 
 test('a live grant cannot outlast its account, organization membership, paid seat or term',async()=>{
- const db=new PGlite();
+ const db=await rehearsalDb();
  try{
   const {o,g,p1,p2,owner,s,actor,run}=await setupQueue(db);
   const denied=promise=>assert.rejects(promise,{code:'42501'});

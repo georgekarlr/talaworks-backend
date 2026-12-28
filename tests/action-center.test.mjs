@@ -2,7 +2,7 @@ import {dashboardPatches} from './fixtures/dashboard-patches.mjs';
 import {checkAppointments} from './appointments.mjs';
 import {checkAnalytics} from './group-analytics.mjs';
 import {checkWorkload} from './staff-workload.mjs';
-import {PGlite} from '@electric-sql/pglite';
+import {rehearsalDb} from './fixtures/rehearsal-db.mjs';
 import {readFileSync} from 'node:fs';
 import {pgcrypto} from '@electric-sql/pglite/contrib/pgcrypto';
 import {createHmac,randomUUID as id} from 'node:crypto';
@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
 test('Action center integrated with staged workflow',async()=>{
- const db=new PGlite({extensions:{pgcrypto}}),o=id(),g=id(),staff=id(),viewer=id(),citizen=id(),other=id(),waiting=id(),review=id(),complete=id();
+ const db=await rehearsalDb({extensions:{pgcrypto}}),o=id(),g=id(),staff=id(),viewer=id(),citizen=id(),other=id(),waiting=id(),review=id(),complete=id();
  const query=async(sql,args=[])=>(await db.query(sql,args)).rows[0]?.v;
  const actor=a=>db.exec("set test.actor='"+a+"'");
  try{
