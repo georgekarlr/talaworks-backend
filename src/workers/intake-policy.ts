@@ -59,7 +59,7 @@ export async function intakePolicy(request:Request,env:Env,http=fetch){
   if(!input||(!center&&(!uuid.test(input.organizationId)||!uuid.test(input.groupId))))return error(400,'INVALID_REQUEST');
   if(center){
    if(!['count','list','read','read_all','settings'].includes(input.action)||
-      Object.keys(input).some(k=>!['action','audience','filter','page','stamp','id','muted','mailPrefs','email'].includes(k)))return error(400,'INVALID_REQUEST');
+      Object.keys(input).some(k=>!['action','audience','filter','page','stamp','id','muted','mailPrefs','email','includeAuthors'].includes(k)))return error(400,'INVALID_REQUEST');
   }else if(dashboard){
    if(!['read','publish','storage','assign','takeover','stage_access','queue','queue_title','deadlines','routing','cover','end_cover','balance','analytics','agenda','appointment_rule'].includes(input.action)||
       (input.action!=='queue'&&!Number.isSafeInteger(input.groupRevision))||
@@ -79,11 +79,12 @@ export async function intakePolicy(request:Request,env:Env,http=fetch){
   }else if(!['read','save'].includes(input.action)
     ||(input.action==='save'&&(!Number.isSafeInteger(input.expectedRevision)||!(design?input.definition:input.policy))))return error(400,'INVALID_REQUEST');
   if(design&&!Number.isSafeInteger(input.groupRevision))return error(400,'INVALID_REQUEST');
-  // Only clients that understand the extended timeline should receive names.
+  // Limit staff details to clients that understand the extended responses.
   const showAssignments=activity&&input.includeAssignees===true;
   const showProfiles=showAssignments&&input.includeStaffProfiles===true;
-  const showAuthors=activity&&input.includeAuthors===true;
-  if(activity){delete input.includeAuthors;delete input.includeAssignees;delete input.includeStaffProfiles;}
+  const showAuthors=(activity||center)&&input.includeAuthors===true;
+  if(activity||center)delete input.includeAuthors;
+  if(activity){delete input.includeAssignees;delete input.includeStaffProfiles;}
   const rpc=center?'tw_action_center_v1':dashboard?'tw_group_dashboard_v1':activity?'tw_case_activity_v1':outcome?'tw_connected_outcomes_v1':runtime?'tw_form_runtime_v1':design?'tw_form_design_v1':'tw_intake_policy_v1';
   const r=await http(env.SUPABASE_URL+'/rest/v1/rpc/'+rpc,{
    method:'POST',redirect:'manual',cache:'no-store',signal:AbortSignal.timeout(10000),
@@ -109,7 +110,10 @@ export async function intakePolicy(request:Request,env:Env,http=fetch){
    const preferences=input.mailPrefs===true?{email:result.email,mailReady:result.mailReady===true&&!!mailConfig(env)}:{};
    return Response.json({...preferences,unread,all,newCount,pending,matched,matchingUnread,page,stamp,muted,items:items.map((x:Record<string,unknown>)=>{
     const {id,organizationId,groupId,submissionId,kind,time,audience,group,stage,reference,action,expires,unread}=x;
-    return {id,organizationId,groupId,submissionId,kind,time,audience,group,stage,reference,action,expires,unread};
+    const identity=showAuthors?x.staff as Record<string,unknown>|undefined:undefined;
+    const person=receiptAuthor(identity?.person);
+    const staff=person?.kind==='staff'?{relation:identity?.relation,person}:undefined;
+    return {id,organizationId,groupId,submissionId,kind,time,audience,group,stage,reference,action,expires,unread,staff};
    })},{headers});
   }
   if(result?.organizationId!==input.organizationId||result?.groupId!==input.groupId||(!dashboard&&!activity&&!outcome&&!runtime&&!design&&!result.policy)||

@@ -53,6 +53,21 @@ test('TLS, STARTTLS and login deliver only the intended role link',async()=>{
  assert.ok(Buffer.from(citizen.split('\r\n\r\n')[1],'base64').toString().includes('/app/data-submissions/'+item.submissionId));
  assert.equal(formatNotice({...item,to:'x@example.test\r\nBcc: y@example.test'},config.from),undefined);
 });
+test('staff names stay in the body and never include employee IDs, email or private notes',()=>{
+ for(const audience of ['applicant','staff']){
+  const name=audience==='staff'?'Mika Reyes':'Permit Desk';
+  const staff={relation:audience==='staff'?'covering':'from',person:{kind:'staff',name,mine:true,
+   details:{position:'Licensing officer',department:'Permits',employeeId:'EMP-17',email:'mika@example.test'}}};
+  const [headers,data]=formatNotice({...item,audience,kind:'message',staff},config.from).split('\r\n\r\n');
+  const body=Buffer.from(data,'base64').toString();
+  assert.ok(!headers.includes(name));
+  assert.ok(body.includes(audience==='staff'?'Covering this stage Mika Reyes (you)':'From Permit Desk'));
+  assert.ok(body.includes('Licensing officer · Permits'));
+  assert.ok(body.includes(audience==='staff'?'/app/o/'+item.organizationId+'/action-center':'/app/action-center'));
+  assert.equal(body.includes('(you)'),audience==='staff');
+  assert.doesNotMatch(body,/EMP-17|mika@example|Private message/);
+ }
+});
 test('never downgrade, retry only known temporary failures, isolate ambiguous delivery',async()=>{
  const plain=server({tls:false});
  assert.equal(await deliver({...config,port:587},item,plain.connect),'failed');

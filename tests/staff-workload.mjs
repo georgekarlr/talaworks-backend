@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {randomUUID as id} from 'node:crypto';
 
 // Use the same workflow, queue and Action Center fixture as the deadline checks.
-export async function checkWorkload({db,read,query,actor,staff,viewer,citizen,waiting,o,g,inbox}){
+export async function checkWorkload({db,read,query,signed,actor,staff,viewer,citizen,waiting,o,g,inbox}){
  const backup=id(),third=id();
  await db.exec(`begin;
   alter table tw_identity.audit add subject_principal_id uuid;
@@ -345,7 +345,34 @@ export async function checkWorkload({db,read,query,actor,staff,viewer,citizen,wa
     ('${source}',101,'${third}','rejected','Missing information'),
     ('${source}',102,'${third}','closed','Closed automatically after rejection.');
   `);
+  await db.exec(`
+   alter table tw_identity.audit add created_at timestamptz default now(),add id bigint generated always as identity;
+   alter table tw_identity.approval_output_releases add released_by uuid;
+   create table tw_identity.appointment_events_v1(submission_id uuid,seq int,actor_id uuid);
+  `+read('docs/sql/notification-staff.sql'));
+  const notices=async audience=>{
+   const items=[];
+   for(let page=0;;page++){
+    const batch=await inbox({audience,page});
+    items.push(...batch.items);
+    if(items.length>=batch.matched)return items.filter(x=>x.submissionId===source);
+   }
+  };
   await actor(citizen);
+  const outsideNotices=await notices({role:'applicant'});
+  const byKind=(list,k)=>list.find(x=>x.kind===k)?.staff;
+  assert.equal(byKind(outsideNotices,'correction').person.name,'Permit Desk');
+  assert.equal(byKind(outsideNotices,'in_review').person.name,'Permit Desk');
+  assert.equal(byKind(outsideNotices,'message').person.details.email,'office@example.test');
+  assert.equal(byKind(outsideNotices,'message').relation,'from');
+  assert.equal(byKind(outsideNotices,'rejected').person.details.employeeId,undefined);
+  assert.equal(byKind(outsideNotices,'received').relation,'covering');
+  const emailIdentity=(who,n)=>query('select tw_identity.notice_staff_v1($1,$2,$3,$4,true) v',[who,source,n.kind,n.id]);
+  const mailIdentity=await emailIdentity(citizen,outsideNotices.find(x=>x.kind==='message'));
+  assert.equal(mailIdentity.person.details.email,undefined);
+  assert.equal(mailIdentity.person.details.employeeId,undefined);
+  assert.equal(mailIdentity.person.name,byKind(outsideNotices,'message').person.name);
+  assert.equal(await emailIdentity(id(),outsideNotices[0]),null);
   const visible=await messages(),lookup=(list,text)=>list.find(m=>m.text===text);
   assert.equal(lookup(visible,'Staff reply').author.details.email,'office@example.test');
   assert.equal(lookup(visible,'Staff reply').author.details.employeeId,undefined);
@@ -361,6 +388,31 @@ export async function checkWorkload({db,read,query,actor,staff,viewer,citizen,wa
   assert.equal(events.find(e=>e.state==='corrected').author,undefined);
   await actor(third);
   await refused(myHistory,'42501');
+  const insideNotices=await notices({role:'staff',organizationId:o});
+  assert.equal(byKind(insideNotices,'delegated').relation,'delegated_by');
+  assert.equal(byKind(insideNotices,'delegated').person.name,'Ana Torres');
+  assert.equal(byKind(insideNotices,'corrected').person.name,'Mika Reyes');
+  assert.equal(byKind(insideNotices,'corrected').person.mine,true);
+  const staffMail=await emailIdentity(third,insideNotices.find(x=>x.kind==='corrected'));
+  assert.equal(staffMail.person.details.employeeId,undefined);
+  assert.equal(staffMail.person.name,'Mika Reyes');
+  // The mail runner uses the job recipient, never the interactive account.
+  await db.exec(`
+   update tw_identity.case_messages_v1 set sent_at=now() where submission_id='${source}';
+   insert into tw_identity.notice_email_start_v1(singleton,since,verified_at) values(true,now(),now());
+   insert into tw_identity.notice_settings_v1(viewer) values('${citizen}'),('${staff}') on conflict do nothing;
+   insert into tw_identity.notice_email_choices_v1(viewer,topic,since) values
+    ('${citizen}','applicant.messages',now()),('${staff}','staff.applications',now());
+  `);
+  for(const [recipient,notice,label] of [[citizen,outsideNotices.find(x=>x.kind==='message'),mailIdentity.person.name],
+   [staff,(await query("select key_id as v from tw_identity.notice_feed_v1($1) where sid=$2 and kind='new'",[staff,source])),'Mika Reyes']]){
+   await db.query('insert into tw_identity.notice_email_jobs_v1(viewer,notice_id) values($1,$2)',[recipient,notice.id??notice]);
+   const delivery=await signed('claim');
+   assert.equal(delivery.status,'sending');
+   assert.equal(delivery.staff.person.name,label);
+   assert.equal(delivery.staff.person.details.email,undefined);
+   assert.equal(delivery.staff.person.details.employeeId,undefined);
+  }
   const internal=await messages();
   assert.equal(lookup(internal,'Staff reply').author.mine,true);
   assert.equal(lookup(internal,'Correction requested').author.name,'Ana Torres');

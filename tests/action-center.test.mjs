@@ -129,15 +129,15 @@ test('Action center integrated with staged workflow',async()=>{
   assert.ok(applicantInbox.items.every(row=>row.audience==='applicant'));
   await assert.rejects(inbox({audience:{role:'staff',organizationId:o}}));
   await actor(staff);
-  await checkWorkload({db,read,query,actor,staff,viewer,citizen,waiting,o,g,inbox});
-  await checkAnalytics({db,read,query,actor,staff,viewer,citizen,o,g});
-  await checkAppointments({db,read,query,actor,staff,viewer,citizen,waiting,o,g,inbox});
-  const preferences=email=>inbox({action:'settings',mailPrefs:true,muted:['messages'],email});
   const signed=async(action,patch={})=>{
    const body=JSON.stringify({action,expires:Math.floor(Date.now()/1000)+40,nonce:id(),...patch});
    const mac=createHmac('sha256',Buffer.from(key,'hex')).update('talaworks-mail-v1\n'+body).digest('hex');
    return query('select public.tw_notice_mail_v1($1,$2) v',[body,mac]);
   };
+  await checkWorkload({db,read,query,signed,actor,staff,viewer,citizen,waiting,o,g,inbox});
+  await checkAnalytics({db,read,query,actor,staff,viewer,citizen,o,g});
+  await checkAppointments({db,read,query,actor,staff,viewer,citizen,waiting,o,g,inbox});
+  const preferences=email=>inbox({action:'settings',mailPrefs:true,muted:['messages'],email});
   await assert.rejects(query("select public.tw_notice_mail_v1('{}',repeat('0',64)) v"));
   await assert.rejects(preferences(['staff.invalid']));
   assert.deepEqual((await preferences(['staff.messages'])).email,['staff.messages']);
