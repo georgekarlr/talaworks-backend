@@ -9,9 +9,10 @@ const org=crypto.randomUUID(),owner=crypto.randomUUID(),actor=crypto.randomUUID(
 const order={state:'ready',id,expires:Math.floor(Date.now()/1000)+600,ref:'bound',intent:'private',ticket:crypto.randomUUID()+crypto.randomUUID()};
 const publicLink={id,ticket:order.ticket};
 const organization={organizationId:org,ownerPrincipalId:owner,displayName:'Test'};
-const profile={revision:1,buyer:'Buyer',email:'test@example.com',tin:'',branch:'',address:''};
+const tax={revision:1,cash:100};
+const profile={kind:'individual',revision:1,buyer:'Buyer',email:'test@example.com',tin:'',branch:'',address:''};
 const env={BILLING_PROFILES:'yes',SUPABASE_PUBLISHABLE_KEY:'fixture',TW_TOKEN:'fixture',
-  ORDERS:{enabled:()=>true,status:()=>order,cartPrice:(_,items)=>items?{lines:items,totalMinor:100}:{days:7},
+  ORDERS:{buyerQuote:()=>tax,enabled:()=>true,status:()=>order,cartPrice:(_,items)=>items?{lines:items,totalMinor:100}:{days:7},
     openCart:()=>order,resumeTerm:()=>({ticket:order.ticket,retained:true}),
     teamRecords:()=>({current:true,days:7})}};
 const session=()=>({principal:{principalId:actor,accountState:'active'},session:{principalId:actor}});
@@ -22,7 +23,7 @@ function mockReads(t){
     if(p.action==='cartPreview')return Response.json({spans:p.plan.map(()=>({through:null}))});
     if(p.action==='cart')return Response.json({entries:[{sku:'TW_STAFF'},{sku:'TW_STORAGE'}],revision:0});
     if(p.data?.op==='context')return Response.json({owner,version:7,admin:false,rights:['pricing','details','qr'],refs:[]});
-    if(['reserve','inspect','resume'].includes(p.data?.op))return Response.json({snapshot:{ref:order.ref,price:{},buyer:profile,days:7}});
+    if(['reserve','inspect','resume'].includes(p.data?.op))return Response.json({snapshot:{ref:order.ref,price:{totalMinor:100},tax,buyer:profile,days:7}});
     throw Error('Unexpected RPC');
   });
 }

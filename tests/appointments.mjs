@@ -2,8 +2,15 @@ import assert from 'node:assert/strict';
 import {randomUUID as id} from 'node:crypto';
 
 export async function checkAppointments({db,read,query,actor,staff,viewer,citizen,waiting,o,g,inbox}){
- await db.exec('begin;'+read('docs/sql/group-analytics.sql')+read('docs/sql/appointments.sql')+read('docs/sql/queue-session.sql'));
+ const status=async()=> (await db.query(read('docs/sql/queue-session-check.sql'))).rows[0].queue_session;
+ await db.exec('begin;');
  try{
+  await db.exec(read('docs/sql/group-analytics.sql'));
+  assert.equal(await status(),'review_required');
+  await db.exec(read('docs/sql/appointments.sql'));
+  assert.equal(await status(),'ready_to_apply');
+  await db.exec(read('docs/sql/queue-session.sql'));
+  assert.equal(await status(),'installed');
   const rev=await query('select revision v from tw_identity.groups');
   const header={organizationId:o,groupId:g};
   const board=patch=>query('select tw_identity.group_dashboard_v1($1) v',[{...header,action:'queue',...patch}]);

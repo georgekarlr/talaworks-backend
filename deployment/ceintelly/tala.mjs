@@ -36,6 +36,8 @@ export default {
       const {action,org,revision,version,amount,profile,billingRevision}=payload;
       if(bytes>4096&&(action!=='lifecycle'||payload.op!=='cwt'||!payload.upload))return response({},413);
       const isTerm=['cart','terms','previewTerm','buyTerm','resumeTerm'].includes(action);
+      if(action==='terms'&&'orderId' in payload&&(typeof payload.orderId!=='string'||!uuid.test(payload.orderId)))
+        return response({},400);
       const isProfile=action==='billingRead'||action==='billingSave';
       if(!uuid.test(org)||(!isProfile&&!isTerm&&!['status','open','admin','team','lifecycle'].includes(action)))return response({},400);
       const billing=env.BILLING_PROFILES==='yes';
@@ -93,7 +95,8 @@ export default {
         }
         const result=await renewal(env,o,scope,JSON.parse(raw),current,hash);
         // One authenticated organization read covers the terms and initial owner cart.
-        if(action==='terms'&&enabled&&billing&&!current&&result?.units){
+        const settled=!result?.observation||['acknowledged','cancelled'].includes(result.observation.state);
+        if(action==='terms'&&enabled&&billing&&!current&&settled&&result?.units){
           try{
             const initialCart=await organizationCart(env,o,scope,{op:'read'},null,hash);
             return response({...result,initialCart});

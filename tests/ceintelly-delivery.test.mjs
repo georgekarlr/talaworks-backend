@@ -66,7 +66,7 @@ test('TalaWorks only acknowledges committed matching receipts, including a retry
 
 test('billing is owner-only and only the stored profile reaches a private order',async t=>{
   const org=crypto.randomUUID(),owner=crypto.randomUUID();
-  const profile={buyer:'Example',email:'a@example.test',address:'Cebu',tin:'123-456-789',branch:'00001',revision:1};
+  const profile={kind:'business',buyer:'Example',email:'a@example.test',address:'Cebu',tin:'123-456-789',branch:'00001',revision:1};
   let allowed=false,reads=0,opened=0;
   const original=globalThis.fetch;
   t.after(()=>{globalThis.fetch=original});
@@ -102,6 +102,7 @@ test('billing is owner-only and only the stored profile reaches a private order'
   assert.equal(reads,0);
   allowed=true;
   assert.equal((await send('billingSave',{profile:{...profile,email:'bad'}})).status,422);
+  assert.equal((await send('billingSave',{profile:{...profile,kind:undefined}})).status,422);
   assert.equal((await send('billingSave',{profile})).status,409);
   assert.equal((await send('billingSave',{profile:{...profile,revision:0}})).status,200);
   const payload={revision:2,version:1,amount:10000,profile:{buyer:'Injected'}};
