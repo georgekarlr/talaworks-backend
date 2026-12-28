@@ -71,3 +71,12 @@ Run [the read-only queue check](sql/workflow-health.sql) through an authorized o
 - `mail_verification` covers missing or stale verification, a reported failure or an overdue check. `mail_delayed` covers overdue queued messages and stalled sends. `mail_delivery_review` covers recent failed or uncertain outcomes. Check the provider result before considering any resend.
 
 Record the alert time, acknowledgement and recovery separately. The snapshot and synthetic fault tests do not demonstrate delivery to an operator.
+
+## Document retention and capacity
+
+Run [the aggregate reconciliation](sql/retention-capacity-health.sql) on an authorized operations connection after installing [the retention and pool guards](sql/retention-capacity.sql). The migration verifies the preceding function bodies and changes no retention settings. The snapshot reports database state only. It does not scan the provider, create cleanup jobs or send alerts.
+
+- Compare `charged_bytes` with `assigned_bytes`. Each open applicant or staff output reservation counts once, including uploads still in progress. Reused references add no bytes. Fixed group assignments can contain unused space. Pooled groups keep at least one byte and their attempt budget is capped by the global limit.
+- At organization level, assigned group space plus private owner bytes plus unassigned space should equal the allowance. Pending and deleting owner files count until removal. If `unknown_capacity` is positive, totals can be partial. Check entitlements and quota configuration before using them. Investigate any capacity alert, overdrawn destination, charge mismatch or pool mismatch. Never release a reservation or shrink a fixed allocation to make the totals agree.
+- `due_ready` counts candidates awaiting the scheduled check. `due_held` covers rejected files past their waiting period that lack a supported, confirmed target. Inspect the provider binding, transfer kind, commit and dispatch evidence. Multipart and standalone volumes require separate handling. A missing policy prevents new claims. Already started jobs can finish after the policy is disabled.
+- Review a growing queue, a claim older than 15 minutes or any release mismatch. Verify the original receipt, latest file use, pinned generation and removal evidence before recovery. Preserve all records and charges when verification is incomplete. A successful snapshot alone cannot certify a physical deletion.
