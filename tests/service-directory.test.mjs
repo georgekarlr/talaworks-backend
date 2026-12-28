@@ -11,7 +11,7 @@ test('anonymous access is limited to public listings',async()=>{
  const calls=[];
  const rpc=async(url,opts)=>{calls.push([url,opts]);return Response.json({categories:[],items:[]})};
  const run=(body,headers)=>directoryRequest(request(body,headers),env,rpc);
- for(const action of ['manage','service','profile','favorite'])assert.equal((await run({action})).status,401);
+ for(const action of ['manage','service','profile','favorite','brand','appearance'])assert.equal((await run({action})).status,401);
  assert.equal((await run({action:'browse'},{origin:'https://wrong.test'})).status,403);
  assert.equal((await run({action:'browse',query:'x'.repeat(17000)})).status,400);
  const r=await run({action:'browse'});
