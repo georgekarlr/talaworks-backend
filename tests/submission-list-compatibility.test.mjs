@@ -38,3 +38,19 @@ test('preserves failures, preflight, commands, detail and staff responses',async
     assert.equal(await submissionListResponse(request(path,'*/*',method),path,()=>original),original);
   }
 });
+
+test('receipt author fields require a matching client on both history paths and staff commands',async()=>{
+ const accept='application/json;profile=talaworks-receipt-authors-v1, application/json';
+ const staff='/api/v1/organizations/'+id+'/data-received/'+id+'/'+id;
+ const event={state:'approved',createdAt:'2026-12-27T15:02:00Z',reason:'OK'};
+ const author={kind:'staff',name:'License desk'};
+ for(const [path,method] of [[list+'/'+id+'/history','GET'],[staff,'GET'],[staff+'/commands','POST']]){
+  for(const header of [profile,'*/*',accept]){
+   const response=await submissionListResponse(request(path,header,method),path,()=>
+    Response.json({workflow:{history:[{...event,author}]}}));
+   assert.equal(response.headers.get('cache-control'),'no-store');
+   assert.match(response.headers.get('vary'),/Accept/);
+   assert.deepEqual((await response.json()).workflow.history,[header===accept?{...event,author}:event]);
+  }
+ }
+});

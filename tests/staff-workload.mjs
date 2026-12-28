@@ -311,6 +311,64 @@ export async function checkWorkload({db,read,query,actor,staff,viewer,citizen,wa
   assert.equal(covering.coverDetails.email,'office@example.test');
   assert.equal(covering.coverDetails.employeeId,undefined);
   assert.equal((await identity(third,false)).coverDetails.employeeId,'EMP-18');
+  // Exercise the production history boundaries with the test directory and workflow.
+  await db.exec(`
+   create function tw_identity.author_fixture(sid uuid) returns jsonb language sql stable as $$
+    select jsonb_build_object('history',jsonb_agg(jsonb_build_object('state',state,'reason',reason,'createdAt',created_at) order by revision))
+    from tw_identity.data_case_events where submission_id=sid
+   $$;
+   create function tw_identity.data_my_history(p_id uuid) returns jsonb language plpgsql stable as $$
+    begin
+     if not exists(select from tw_identity.data_submissions where id=p_id and applicant_id=tw_identity.actor()) then
+      raise exception 'Denied' using errcode='42501';end if;
+     return jsonb_build_object('submissionId',p_id,'workflow',tw_identity.author_fixture(p_id));
+    end $$;
+   create function public.tw_d1_my_history(p_id uuid) returns jsonb language sql as $$select tw_identity.data_my_history(p_id)$$;
+   create or replace function tw_identity.data_staff_detail(o uuid,g uuid,sid uuid) returns jsonb language plpgsql as $$
+   declare r tw_identity.data_submissions;st jsonb;
+   begin
+    select * into strict r from tw_identity.data_submissions where id=sid and org_id=o and group_id=g;
+    st:=tw_identity.author_fixture(sid);
+    return jsonb_build_object('workflow',st,'allowedCommands','[]'::jsonb);
+   end $$;
+  `+read('docs/sql/receipt-authors.sql'));
+  const messages=async()=> (await query('select tw_identity.case_activity_v1($1) v',[{
+    action:'read',organizationId:o,groupId:g,submissionId:source
+  }])).messages;
+  const myHistory=()=>query('select public.tw_d1_my_history($1) v',[source]);
+  await db.exec(`
+   insert into tw_identity.case_messages_v1(org_id,submission_id,author_id,audience,body,request_id) values
+    ('${o}','${source}','${third}','staff','Staff reply',gen_random_uuid()),
+    ('${o}','${source}','${staff}','correction','Correction requested',gen_random_uuid()),
+    ('${o}','${source}','${citizen}','corrected','Citizen reply',gen_random_uuid());
+   insert into tw_identity.data_case_events(submission_id,revision,actor_id,state,reason) values
+    ('${source}',101,'${third}','rejected','Missing information'),
+    ('${source}',102,'${third}','closed','Closed automatically after rejection.');
+  `);
+  await actor(citizen);
+  const visible=await messages(),lookup=(list,text)=>list.find(m=>m.text===text);
+  assert.equal(lookup(visible,'Staff reply').author.details.email,'office@example.test');
+  assert.equal(lookup(visible,'Staff reply').author.details.employeeId,undefined);
+  assert.equal(lookup(visible,'Correction requested').author.name,'Permit Desk');
+  assert.equal(lookup(visible,'Citizen reply').author,null);
+  const log=(await myHistory()).workflow.history;
+  assert.equal(log[0].author.name,'Permit Desk');
+  assert.equal(log[1].author.details.email,'office@example.test');
+  assert.deepEqual(log[2].author,{kind:'system'});
+  assert.equal((await query('select tw_identity.data_my_history($1) v',[source])).workflow.history[0].author,undefined);
+  const events=(await timeline(source,citizen,true)).find(t=>t.id===source).events;
+  assert.equal(events.find(e=>e.state==='correction').author.name,'Permit Desk');
+  assert.equal(events.find(e=>e.state==='corrected').author,undefined);
+  await actor(third);
+  await refused(myHistory,'42501');
+  const internal=await messages();
+  assert.equal(lookup(internal,'Staff reply').author.mine,true);
+  assert.equal(lookup(internal,'Correction requested').author.name,'Ana Torres');
+  const staffLog=(await query('select tw_identity.data_staff_detail($1,$2,$3) v',[o,g,source])).workflow.history;
+  assert.equal(staffLog[0].author.details.employeeId,'EMP-17');
+  assert.equal(staffLog[1].author.details.employeeId,'EMP-18');
+  assert.equal(staffLog[1].author.mine,true);
+  await actor(staff);
   await db.exec(`update tw_identity.memberships set status='revoked' where principal_id='${staff}'`);
   assert.equal((await identity(citizen,true)).details,undefined);
  }finally{await db.exec('rollback');}

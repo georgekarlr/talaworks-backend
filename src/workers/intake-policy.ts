@@ -15,6 +15,13 @@ function receiptIdentity(value:unknown){
  return {position,department,employeeId,email,role};
 }
 
+function receiptAuthor(value:unknown){
+ if(!value||typeof value!=='object')return;
+ const {kind,name,mine,details}=value as Record<string,unknown>;
+ if(kind==='system')return {kind};
+ if(kind==='staff'&&typeof name==='string')return {kind,name,mine,details:receiptIdentity(details)};
+}
+
 export async function intakePolicy(request:Request,env:Env,http=fetch){
  const url=new URL(request.url),origin=request.headers.get('origin');
  const dashboard=url.pathname==='/api/v1/group-dashboard';
@@ -75,7 +82,8 @@ export async function intakePolicy(request:Request,env:Env,http=fetch){
   // Only clients that understand the extended timeline should receive names.
   const showAssignments=activity&&input.includeAssignees===true;
   const showProfiles=showAssignments&&input.includeStaffProfiles===true;
-  if(activity){delete input.includeAssignees;delete input.includeStaffProfiles;}
+  const showAuthors=activity&&input.includeAuthors===true;
+  if(activity){delete input.includeAuthors;delete input.includeAssignees;delete input.includeStaffProfiles;}
   const rpc=center?'tw_action_center_v1':dashboard?'tw_group_dashboard_v1':activity?'tw_case_activity_v1':outcome?'tw_connected_outcomes_v1':runtime?'tw_form_runtime_v1':design?'tw_form_design_v1':'tw_intake_policy_v1';
   const r=await http(env.SUPABASE_URL+'/rest/v1/rpc/'+rpc,{
    method:'POST',redirect:'manual',cache:'no-store',signal:AbortSignal.timeout(10000),
@@ -147,11 +155,12 @@ export async function intakePolicy(request:Request,env:Env,http=fetch){
        ...(showProfiles?{details:receiptIdentity(assigned.details),coverDetails:assigned.cover?receiptIdentity(assigned.coverDetails):undefined}:{})}:
        assigned?.kind==='information'||assigned?.kind==='unassigned'?{kind:assigned.kind}:undefined;
       return {access,id,receipt,group,version,application,stage,attempt,kind,title,time,state,assignment,
-       events:Array.isArray(events)?events.map(({state,time})=>({state,time})):[]};
+       events:Array.isArray(events)?events.map(({state,time,author})=>({state,time,author:showAuthors?receiptAuthor(author):undefined})):[]};
      })
     }}:{}),
     visits:visits.map(({id,group,title,state,time}:Record<string,unknown>)=>({id,group,title,state,time})),
-    messages:messages.map(({id,submissionId,kind,own,text,time}:Record<string,unknown>)=>({id,submissionId,kind,own,text,time}))},{headers});
+    messages:messages.map(({id,submissionId,kind,own,text,time,author}:Record<string,unknown>)=>({id,submissionId,kind,own,text,time,
+     author:showAuthors&&(kind==='staff'||kind==='correction')?receiptAuthor(author):undefined}))},{headers});
   }
   if(outcome){
    if(['links','accept','revoke'].includes(input.action)){

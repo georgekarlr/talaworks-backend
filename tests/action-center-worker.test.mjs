@@ -103,10 +103,11 @@ test('appointment mutations require a verified session, fresh receipt and confir
    calls++;
    assert.equal(url,env.SUPABASE_URL+'/rest/v1/rpc/tw_case_activity_v1');
    assert.deepEqual(JSON.parse(options.body),{p_input:body});
-   return Response.json({organizationId,groupId,submissionId,revision:2,visits:[],messages:[],internal:'private',
+   const author={kind:'staff',name:'Ana Cruz',details:{position:'Officer',secret:true},principalId:id()};
+   return Response.json({organizationId,groupId,submissionId,revision:2,visits:[],messages:[{kind:'staff',author},{kind:'applicant',author}],internal:'private',
     appointment:{state:'scheduled',time:input.booking.time},
     timeline:{earlier:false,later:false,items:['read','none','read'].map((access,i)=>({
-     access,state:i===2?'draft':'received',assignment:{kind:'assigned',name:'Ana Cruz',details:{position:'Officer',staff:id(),private:'secret'},internal:'secret'},events:[]
+     access,state:i===2?'draft':'received',assignment:{kind:'assigned',name:'Ana Cruz',details:{position:'Officer',staff:id(),private:'secret'},internal:'secret'},events:[{state:'in_review',author}]
     }))}});
   });
  }
@@ -126,6 +127,13 @@ test('appointment mutations require a verified session, fresh receipt and confir
  assert.deepEqual(rich.items[0].assignment,{kind:'assigned',name:'Ana Cruz',details:{position:'Officer'}});
  assert.deepEqual(rich.items[1],{access:'none'});
  assert.equal(rich.items[2].assignment,undefined);
+ assert.equal(rich.items[0].events[0].author,undefined);
+ assert.equal(data.messages[0].author,undefined);
+ const named=await (await send({...body,includeAuthors:true})).json();
+ assert.deepEqual(named.messages[0].author,{kind:'staff',name:'Ana Cruz',details:{position:'Officer'}});
+ assert.equal(named.messages[1].author,undefined);
+ assert.deepEqual(named.timeline.items[0].events[0].author,named.messages[0].author);
+ assert.deepEqual(named.timeline.items[1],{access:'none'});
 });
 
 test('staff profile endpoint requires authentication and checks the returned member and organization',async()=>{
