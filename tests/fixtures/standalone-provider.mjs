@@ -9,7 +9,7 @@ import {setupQueue} from './queue-access.mjs';
 
 // Exercise the real HTTP gateway and caller-scoped SQL without remote requests.
 // Only the identity provider, one-time challenges and notice source are synthetic.
-export async function standaloneFixture(t) {
+export async function standaloneFixture(t,mailDeliveryConfigured=false) {
   const db=await rehearsalDb();
   t.after(()=>db.close());
   const q=await setupQueue(db);
@@ -101,7 +101,7 @@ export async function standaloneFixture(t) {
   };
   const app=createApp({url,publishableKey:'sb_publishable_fixture',allowedOrigin:origin,
     renewalEnabled:true,credentialConfig,groupDirectoryEnabled:true,groupIntakeSettingsEnabled:true,
-    dataIntakeEnabled:true,dataProcessingEnabled:true,dashboardReadsEnabled:true,dashboardWritesEnabled:true},provider);
+    dataIntakeEnabled:true,dataProcessingEnabled:true,dashboardReadsEnabled:true,dashboardWritesEnabled:true,mailDeliveryConfigured},provider);
   app.listen(0,'127.0.0.1');
   await once(app,'listening');
   t.after(()=>{app.close();app.closeAllConnections()});

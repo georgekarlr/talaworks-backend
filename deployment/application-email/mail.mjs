@@ -1,7 +1,7 @@
 import {createHmac,randomUUID} from 'node:crypto';
 import {mailbox,mailConfig} from '../../src/workers/notification-config.ts';
 
-const origin='https://talaworks.ceintelly.com';
+const productionOrigin='https://talaworks.ceintelly.com';
 const titles={
  appointment_needed:'Appointment scheduling is open',appointment_booked:'Appointment confirmed',
  appointment_reminder:'Appointment within 24 hours',appointment_proposed:'Appointment proposed',
@@ -30,7 +30,7 @@ function staffLines(identity,internal){
  return [staffLabels[identity.relation]+' '+name+(internal&&person.mine?' (you)':''),...(title?[title]:[])];
 }
 
-export function formatNotice({job,kind,to,audience,organizationId,groupId,submissionId,deadline,staff:identity,applicant},from){
+export function formatNotice({job,kind,to,audience,organizationId,groupId,submissionId,deadline,staff:identity,applicant},from,origin=productionOrigin){
  if(!mailbox(from)||!mailbox(to)||!Object.hasOwn(titles,kind)||!['staff','applicant'].includes(audience)||
     ![job,organizationId,groupId,submissionId].every(uuid))return;
  const staff=audience==='staff';
@@ -150,11 +150,28 @@ export async function deliver(config,notice,connect,timeout=18000,render=formatN
 
 // Only called by scheduled(). The signed command contains no user input.
 export async function runMail(env,connect,http=fetch){
+ if(env.FRONTEND_ORIGIN!==productionOrigin||
+    ['API','PUBLIC_API','DATA_INTAKE','DATA_PROCESSING'].some(k=>env['TALAWORKS_WORKER_'+k+'_REVIEWED']!=='true'))return;
+ return runQueue(env,connect,http,productionOrigin,false);
+}
+
+// Independent scheduled process. No HTTP trigger or Worker bindings.
+export async function runStandaloneMail(env,connect,http=fetch){
+ if(env.TALAWORKS_MAIL_DISPATCH_ENABLED!=='true')return;
+ const site=new URL(env.FRONTEND_ORIGIN);
+ if(site.protocol!=='https:'||site.origin!==env.FRONTEND_ORIGIN||env.TALAWORKS_MAIL_DISPATCH_REVIEWED!=='true')
+  throw Error('Notification configuration invalid');
+ return runQueue(env,connect,http,site.origin,true);
+}
+
+async function runQueue(env,connect,http,origin,strict){
  const config=mailConfig(env);
- if(!config||env.FRONTEND_ORIGIN!==origin||
-    ['API','PUBLIC_API','DATA_INTAKE','DATA_PROCESSING'].some(k=>env['TALAWORKS_WORKER_'+k+'_REVIEWED']!=='true')||
+ if(!config||
     !/^https:\/\/[a-z0-9]+\.supabase\.co$/.test(env.SUPABASE_URL)||
-    !env.SUPABASE_PUBLISHABLE_KEY?.startsWith('sb_publishable_')||!/^[0-9a-f]{64}$/.test(env.TALAWORKS_OWNER_FILE_PROOF))return;
+    !env.SUPABASE_PUBLISHABLE_KEY?.startsWith('sb_publishable_')||!/^[0-9a-f]{64}$/.test(env.TALAWORKS_OWNER_FILE_PROOF)){
+  if(strict)throw Error('Notification configuration invalid');
+  return;
+ }
  async function rpc(command){
   const p_body=JSON.stringify({...command,nonce:randomUUID(),expires:Math.floor(Date.now()/1000)+40});
   const p_mac=createHmac('sha256',Buffer.from(env.TALAWORKS_OWNER_FILE_PROOF,'hex'))
@@ -183,8 +200,9 @@ export async function runMail(env,connect,http=fetch){
   const item=await rpc({action:'claim'});
   if(item.status==='idle')return;
   if(item.status!=='sending'||!uuid(item.job)||!uuid(item.token))throw Error();
-  const result=await deliver(config,item,connect);
+  const result=await deliver(config,item,connect,18000,(notice,from)=>formatNotice(notice,from,origin));
   if((await rpc({action:'finish',job:item.job,token:item.token,result})).status!=='recorded')throw Error();
+  if(strict&&result!=='accepted')throw Error('Notification delivery '+result);
   if(result!=='accepted')console.warn('Notification delivery',result);
   if(result==='retry'||result==='uncertain')return;
  }

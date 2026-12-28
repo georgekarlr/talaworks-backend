@@ -36,7 +36,7 @@ function inboxFields(input: Fields, writes:boolean) {
   invalid();
 }
 
-async function inbox(input: Fields, gateway: Pick<OnlineGateway,'rpc'>, token: string, writes:boolean) {
+async function inbox(input: Fields, gateway: Pick<OnlineGateway,'rpc'>, token: string, writes:boolean, delivery:boolean) {
   inboxFields(input,writes);
   const {includeAuthors,includeApplicant,...command} = input;
   const audience = input.audience;
@@ -71,8 +71,8 @@ async function inbox(input: Fields, gateway: Pick<OnlineGateway,'rpc'>, token: s
     if (!Array.isArray(result.email) || result.email.some((k:unknown) =>
       typeof k!=='string' || !k.startsWith(audience.role+'.'))) unavailable();
     out.email=result.email;
-    // This adapter does not run the mail dispatcher.
-    out.mailReady=false;
+    // Only the independent dispatcher verifies SMTP, never an interactive request.
+    out.mailReady=writes && delivery && result.mailReady===true;
   }
   return {...out,items};
 }
@@ -86,8 +86,8 @@ function assignment(input:Fields, keys:string) {
   if (input.sequence!==0 && (typeof input.reason!=='string' || !input.reason.trim())) invalid();
 }
 
-export async function dashboardCommand(path:string, input:Fields, gateway:Pick<OnlineGateway,'rpc'>, token:string, writes:boolean) {
-  if (path==='/api/v1/action-center') return inbox(input,gateway,token,writes);
+export async function dashboardCommand(path:string, input:Fields, gateway:Pick<OnlineGateway,'rpc'>, token:string, writes:boolean, delivery=false) {
+  if (path==='/api/v1/action-center') return inbox(input,gateway,token,writes,delivery);
   const {action,organizationId,groupId}=input;
   if (path!=='/api/v1/group-dashboard' || !uuid(organizationId) || !uuid(groupId)) invalid();
   const keys='action organizationId groupId ';

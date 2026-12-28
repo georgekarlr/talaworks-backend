@@ -71,7 +71,7 @@ function authThrottle() {
 export type AnnualCommand=(gateway:OnlineGateway,token:string,organizationId:string,
  body:Record<string,unknown>,signal:AbortSignal)=>Promise<unknown>;
 
-export function createApp(config?: OnlineConfig & {ownerFiles?:OwnerHandler}, fetcher: typeof fetch = fetch, attachmentService?: AttachmentService, multipartFactory?: MultipartServiceFactory, identity:IdentityRuntime=createIdentityRuntime(config,fetcher),storageAdmission?:(req:IncomingMessage,token:string)=>VerifiedActor,annualBilling?:AnnualCommand) {
+export function createApp(config?: OnlineConfig & {ownerFiles?:OwnerHandler;mailDeliveryConfigured?:boolean}, fetcher: typeof fetch = fetch, attachmentService?: AttachmentService, multipartFactory?: MultipartServiceFactory, identity:IdentityRuntime=createIdentityRuntime(config,fetcher),storageAdmission?:(req:IncomingMessage,token:string)=>VerifiedActor,annualBilling?:AnnualCommand) {
   const {gateway,credentials}=identity;
   const throttle=authThrottle();
   const multipartHandler=config?.multipartHttpEnabled===true&&multipartFactory?createMultipartHttpHandler(multipartFactory):undefined;
@@ -196,7 +196,7 @@ export function createApp(config?: OnlineConfig & {ownerFiles?:OwnerHandler}, fe
         throttle('dashboard:'+verifiedPrincipal);
         const input=await body(req);
         if((input.action==='queue'||(writes&&input.action==='assign')) && input.expectedActor!==verifiedPrincipal)throw new ApiError(403,'ACCESS_DENIED');
-        return json(res,200,await dashboardCommand(path,input,gateway,token,writes));
+        return json(res,200,await dashboardCommand(path,input,gateway,token,writes,config.mailDeliveryConfigured===true));
       }
       if(admitted)await verifyActor();else await gateway.verify(token);
       if(path==='/api/v1/auth/sign-out' && method==='POST') {

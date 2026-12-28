@@ -4,7 +4,7 @@ import {randomUUID} from 'node:crypto';
 import {standaloneFixture} from './fixtures/standalone-provider.mjs';
 
 test('standalone encrypted sign-in, rotation, workspace writes, conflicts and revocation',async t=>{
-  const {db,q,state,send,envelope}=await standaloneFixture(t);
+  const {db,q,state,send,envelope}=await standaloneFixture(t,true);
   const sealed=await envelope();
   const login=await send('auth/sign-in',sealed,undefined,true);
   assert.equal(login.status,200);
@@ -34,6 +34,10 @@ test('standalone encrypted sign-in, rotation, workspace writes, conflicts and re
   assert.deepEqual(prefs.data.muted,['messages']);
   assert.deepEqual(prefs.data.email,['staff.messages']);
   assert.equal(prefs.data.mailReady,false);
+  await db.exec('insert into tw_identity.notice_email_start_v1 values(now())');
+  assert.equal((await center('list')).data.mailReady,true);
+  await db.exec("update tw_identity.notice_email_start_v1 set verified_at=now()-interval '26 hours'");
+  assert.equal((await center('list')).data.mailReady,false);
   const panel=payload=>send('group-dashboard',{organizationId:q.o,groupId:q.g,expectedActor:q.p1,...payload},access);
   const task=()=>panel({action:'queue',submissionId:q.s});
   const assign={action:'assign',submissionId:q.s,groupRevision:1,sequence:0,caseRevision:1,handler:q.p1,confirm:true};

@@ -4,8 +4,8 @@ import type {TransferPool,VerifiedActor} from './transfer-repository.ts';
 import {createB2Access,createB2PrivateStore} from './b2-private-store.ts';
 import {createB2MultipartStore} from './b2-multipart-store.ts';
 import {createMultipartRepository} from './multipart-repository.ts';
-import {createMultipartOrchestrator} from './multipart-orchestrator.ts';
-import {createMultipartCommitService} from './multipart-commit.ts';
+import {createMultipartOrchestrator,type MultipartStore} from './multipart-orchestrator.ts';
+import {createMultipartCommitService,type MultipartReadBinding} from './multipart-commit.ts';
 
 type Env=Record<string,string|undefined>;
 const fail=():never=>{throw Error('MULTIPART_RUNTIME_NOT_READY');};
@@ -35,6 +35,12 @@ export async function prepareMultipartService(pool:TransferPool,config:Pick<Runt
   if(store.destinationId!==b.destinationId)return fail();
   return {...b,store:{destinationId:store.destinationId,reader:store.reader}};
  });
+ return composeMultipartService(pool,bindings,uploads);
+}
+
+export function composeMultipartService(pool:TransferPool,bindings:readonly MultipartReadBinding[],uploads:ReadonlyMap<string,MultipartStore>){
+ const manifest=bindings.map(({destinationId,mode,fingerprint})=>({destinationId,mode,fingerprint}));
+ if(!manifest.length||manifest.length!==uploads.size||manifest.some(b=>uploads.get(b.destinationId)?.destinationId!==b.destinationId))return fail();
  // Per request: never share pinned actor/session state between requests.
  // No credentials, provider references, work projections or raw repositories
  // leave this server-only factory. Provider finish is not a canonical commit.

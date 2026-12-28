@@ -42,3 +42,11 @@ select state,count(*) from tw_identity.notice_email_jobs_v1 group by state;
 ```
 
 Removing the notification SMTP password pauses delivery independently of Auth.
+
+## Standalone scheduled sender
+
+The existing production schedule remains in place. Never run both schedulers against the same queue. For a future Node deployment, use the same protected sender configuration, publishable API key, Supabase URL, server proof and exact HTTPS frontend origin. The process uses the existing signed queue and does not need a Cloudflare binding. It supports implicit TLS on 465 and mandatory STARTTLS on 587. Keep the system certificate store current.
+
+After retiring the old schedule in a planned handover, set `TALAWORKS_MAIL_DISPATCH_ENABLED=true` and `TALAWORKS_MAIL_DISPATCH_REVIEWED=true` only on the dedicated sender. Run `node scripts/run-application-email-once.mjs` as a non-overlapping two-minute job. This is a real delivery command. An initial verification may be followed by actual queued messages in the same invocation. For isolated tests use `node --test tests/application-email.test.mjs tests/node-mail.test.mjs` with OpenSSL available for the temporary local certificate.
+
+Enable `TALAWORKS_MAIL_DELIVERY_CONFIGURED=true` on the Node API only once the sender operates independently. The Action Center also requires writes enabled and a current database verification. No SMTP password is needed on the interactive API. Disable the display switch and scheduled process together to pause. Route nonzero exits, absent scheduled runs and the aggregate `dispatch_failure` signal to the operator. Preserve uncertain deliveries for review. Do not replay an entire batch.

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHmac,randomUUID} from 'node:crypto';
-import {deliver,runMail,formatNotice} from '../deployment/application-email/mail.mjs';
+import {deliver,runMail,runStandaloneMail,formatNotice} from '../deployment/application-email/mail.mjs';
 
 const config={hostname:'smtp.example.test',port:465,user:'test',password:'fake',from:'notify@example.test'};
 const item={status:'sending',job:randomUUID(),token:randomUUID(),to:'viewer@example.test',kind:'assigned',audience:'staff',
@@ -100,4 +100,23 @@ test('scheduler requires configuration and verifies the connection before claimi
  await runMail(env,smtp.connect,http);
  assert.deepEqual(calls,['scan','verified','scan','claim','finish','claim']);
  assert.equal(smtp.sent.filter(x=>x==='DATA').length,1);
+});
+
+test('standalone notices use the configured origin and record lost acceptance once',async()=>{
+ const env={FRONTEND_ORIGIN:'https://docs.example.invalid',SUPABASE_URL:'https://fixture.supabase.co',
+  SUPABASE_PUBLISHABLE_KEY:'sb_publishable_fixture',TALAWORKS_OWNER_FILE_PROOF:'ab'.repeat(32),
+  TALAWORKS_MAIL_DISPATCH_ENABLED:'true',TALAWORKS_MAIL_DISPATCH_REVIEWED:'true',
+  SMTP_HOST:config.hostname,SMTP_PORT:'465',SMTP_USER:config.user,SMTP_PASSWORD:config.password,SMTP_FROM:config.from};
+ const smtp=server({final:''}),calls=[];
+ await assert.rejects(runStandaloneMail(env,smtp.connect,async(_url,init)=>{
+  const command=JSON.parse(JSON.parse(init.body).p_body);
+  calls.push(command.action);
+  if(command.action==='finish')assert.equal(command.result,'uncertain');
+  return Response.json([{status:'scanned'},item,{status:'recorded'}][calls.length-1]);
+ }),/uncertain/);
+ assert.deepEqual(calls,['scan','claim','finish']);
+ const body=Buffer.from(smtp.sent.at(-1).split('\r\n\r\n')[1],'base64').toString();
+ assert.ok(body.includes(env.FRONTEND_ORIGIN+'/app/o/'+item.organizationId));
+ assert.ok(!body.includes('talaworks.ceintelly.com'));
+ assert.equal(smtp.sent.filter(v=>v==='DATA').length,1);
 });
