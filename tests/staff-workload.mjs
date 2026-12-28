@@ -112,7 +112,7 @@ export async function checkWorkload({db,read,query,actor,staff,viewer,citizen,wa
  await db.exec(`begin;
   create table tw_identity.stage_limits_v1(org_id uuid,group_id uuid,principal_id uuid,stage_id uuid,permission text);
   update tw_identity.intake_rule_versions set interactive_definition='${JSON.stringify(definition)}' where version=2;
- `+read('docs/sql/stage-routing.sql')+read('docs/sql/stage-assignees.sql'));
+ `+read('docs/sql/stage-routing.sql')+read('docs/sql/stage-assignees.sql')+read('docs/sql/assignment-follow-up.sql'));
  try{
   const route=(stage,members,version=2)=>run({action:'routing',stage,members,version});
   const refused=async(fn,code)=>{
@@ -200,5 +200,59 @@ export async function checkWorkload({db,read,query,actor,staff,viewer,citizen,wa
   assert.equal((await board()).workload.stages[0].members,null);
   assert.equal(await current(await send()),third);
   assert.equal(await current(source),staff);
+  // This fixture has no intake eligibility directory for the next-stage reminder.
+  await db.exec(`create or replace function tw_identity.notice_next_v1(s tw_identity.data_submissions) returns boolean language sql stable as $$select false$$`);
+  // Cover disabled routing, starting a review, active work and stale proposals.
+  await pool([],false);
+  const claim=await submit(),old=await submit(),unowned=await submit(),legacy=await submit();
+  // Recreate an unassigned review from before automatic claiming existed.
+  await db.exec(`alter table tw_identity.data_case_events disable trigger claim_on_review_v1;
+   insert into tw_identity.data_case_workflow values('${legacy}','in_review',null,null);
+   insert into tw_identity.data_case_events(submission_id,revision,actor_id,state,reason) values('${legacy}',2,'${third}','in_review','');
+   alter table tw_identity.data_case_events enable trigger claim_on_review_v1;`);
+  const task=async id=>(await board({submissionId:id})).cases[0];
+  const start=async id=>query('select tw_identity.data_staff_command($1,$2,$3,(select revision from tw_identity.data_submissions where id=$3),$4,$5) v',[o,g,id,'start_review','']);
+  const pending=async()=>(await board({pendingOnly:true})).workload.pendingPreview;
+  const apply=moves=>run({action:'balance',pendingOnly:true,moves});
+  const alerts=async()=> (await inbox({audience:{role:'staff',organizationId:o,assignmentAlerts:true},filter:'action'})).items.filter(x=>x.kind==='unassigned');
+  assert.equal((await task(claim)).assignmentReason,'Auto-assignment is off');
+  assert.deepEqual(await pending(),[]);
+  assert.deepEqual(await alerts(),[]);
+  await start(claim);
+  assert.equal(await current(claim),staff);
+  assert.match((await board({submissionId:claim})).history[0].reason,/review started/);
+  await start(source);
+  assert.equal(await current(source),staff);
+  await pool([[staff,1]]);
+  const blocked=await submit();
+  assert.equal((await task(blocked)).assignmentReason,'Available staff are at capacity');
+  assert.ok((await alerts()).some(x=>x.submissionId===blocked&&x.action==='assign'));
+  assert.ok(!(await inbox({audience:{role:'staff',organizationId:o}})).items.some(x=>x.kind==='unassigned'));
+  await actor(viewer);
+  assert.deepEqual(await alerts(),[]);
+  await actor(backup);
+  assert.deepEqual(await alerts(),[]);
+  await refused(()=>apply([]),'42501');
+  await actor(staff);
+  await pool([[third,100],[staff,100]]);
+  assert.equal((await task(blocked)).assignmentReason,'Eligible staff now available');
+  const moves=await pending();
+  assert.ok(moves.some(m=>m.id===legacy&&m.to===third));
+  assert.ok(moves.length&&moves.every(m=>m.from===null&&m.sequence===0));
+  assert.ok(moves.some(m=>m.id===old)&&moves.some(m=>m.id===unowned));
+  assert.ok(!moves.some(m=>[source,claim,manual,review].includes(m.id)));
+  await refused(()=>apply(moves.map(m=>({...m,to:viewer}))),'40001');
+  await actor(third);
+  await start(unowned);
+  await actor(staff);
+  await refused(()=>apply(moves),'40001');
+  assert.equal(await current(old),undefined);
+  await apply(await pending());
+  assert.ok(await current(old));
+  assert.equal(await current(legacy),third);
+  assert.equal(await current(unowned),third);
+  assert.equal(await current(claim),staff);
+  assert.equal(await current(review),undefined);
+  assert.ok(!(await alerts()).some(x=>x.submissionId===blocked));
  }finally{await db.exec('rollback');}
 }
