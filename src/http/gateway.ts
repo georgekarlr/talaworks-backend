@@ -6,7 +6,7 @@ export class ApiError extends Error {
     super(code); this.status = status; this.code = code;
   }
 }
-export interface OnlineConfig { dashboardReadsEnabled?: boolean; approvalRulePublicationEnabled?: boolean; deviceSessionsEnabled?:boolean; organizationRoutesReviewed?: boolean; url: string; publishableKey: string; allowedOrigin?: string; credentialConfig?: import('./credentials.ts').CredentialConfig; registrationEnabled?: boolean; renewalEnabled?: boolean; recoveryEnabled?: boolean; groupDirectoryEnabled?: boolean; groupIntakeSettingsEnabled?: boolean; dataIntakeEnabled?: boolean; dataProcessingEnabled?: boolean; receivedPagesEnabled?: boolean; receivedClosureEnabled?: boolean; applicantPagesEnabled?: boolean; repeatStatusEnabled?: boolean; receiptLookupEnabled?: boolean; attachmentPlanningEnabled?: boolean; attachmentPagesEnabled?: boolean; draftAttachmentPagesEnabled?: boolean; multipartHttpEnabled?: boolean; staffMultipartHttpEnabled?: boolean }
+export interface OnlineConfig { dashboardReadsEnabled?: boolean; dashboardWritesEnabled?: boolean; approvalRulePublicationEnabled?: boolean; deviceSessionsEnabled?:boolean; organizationRoutesReviewed?: boolean; url: string; publishableKey: string; allowedOrigin?: string; credentialConfig?: import('./credentials.ts').CredentialConfig; registrationEnabled?: boolean; renewalEnabled?: boolean; recoveryEnabled?: boolean; groupDirectoryEnabled?: boolean; groupIntakeSettingsEnabled?: boolean; dataIntakeEnabled?: boolean; dataProcessingEnabled?: boolean; receivedPagesEnabled?: boolean; receivedClosureEnabled?: boolean; applicantPagesEnabled?: boolean; repeatStatusEnabled?: boolean; receiptLookupEnabled?: boolean; attachmentPlanningEnabled?: boolean; attachmentPagesEnabled?: boolean; draftAttachmentPagesEnabled?: boolean; multipartHttpEnabled?: boolean; staffMultipartHttpEnabled?: boolean }
 export interface SessionUser { id: string; email: string }
 type Fetch = typeof fetch;
 const validRefreshToken = (token: unknown): token is string =>
@@ -50,7 +50,7 @@ export function createGateway(config: OnlineConfig, fetcher: Fetch = fetch) {
     }
     return {user, principal:details.principal, session:details.session, identities:details.identities};
   }
-  function binding(details: Awaited<ReturnType<typeof canonical>>) {
+  function binding(details: Awaited<ReturnType<typeof canonical>>): CanonicalBinding {
     if (typeof details.session?.sessionId !== 'string' || !details.session.sessionId ||
         details.session.authMethod !== 'native_tala') throw new ApiError(503,'SERVICE_UNAVAILABLE');
     const {activeIdentityId, providerIssuer} = details.session;
@@ -67,29 +67,15 @@ export function createGateway(config: OnlineConfig, fetcher: Fetch = fetch) {
     return {principalId:details.user.id, sessionId:details.session.sessionId,
       identityId:activeIdentityId, issuer:providerIssuer};
   }
-  function renewalBinding(details: Awaited<ReturnType<typeof canonical>>): CanonicalBinding {
-    const actor = binding(details);
-    const {activeIdentityId, providerIssuer} = details.session;
-    const matches = details.identities.filter((i: unknown) =>
-      i && typeof i === 'object' && 'identityId' in i && i.identityId === activeIdentityId);
-    const identity = matches[0];
-    if (typeof activeIdentityId !== 'string' || !activeIdentityId ||
-        typeof providerIssuer !== 'string' || !providerIssuer ||
-        matches.length !== 1 || identity.principalId !== details.user.id ||
-        identity.issuer !== providerIssuer || identity.providerKind !== 'native_tala' ||
-        identity.status !== 'active' || details.principal.accountState !== 'active') {
-      throw new ApiError(503,'SERVICE_UNAVAILABLE');
-    }
-    return {...actor,identityId:activeIdentityId,issuer:providerIssuer};
-  }
   async function finishSession(value: any, renewal: boolean, expected?: CanonicalBinding, oldRefresh?: string) {
     const accessToken = value?.access_token;
     if (typeof accessToken !== 'string' || !accessToken) throw new ApiError(503,'SERVICE_UNAVAILABLE');
     try {
       const details = await canonical(accessToken);
       if (!Number.isFinite(value.expires_in) || value.expires_in <= 0) throw new ApiError(503,'SERVICE_UNAVAILABLE');
+      if (!renewal && config.dashboardWritesEnabled===true) binding(details);
       if (renewal) {
-        const next = renewalBinding(details);
+        const next = binding(details);
         if (expected && (next.principalId !== expected.principalId || next.sessionId !== expected.sessionId ||
             next.identityId !== expected.identityId || next.issuer !== expected.issuer)) {
           throw new ApiError(401,'SIGN_IN_REQUIRED');
@@ -144,7 +130,7 @@ export function createGateway(config: OnlineConfig, fetcher: Fetch = fetch) {
       if (!validRefreshToken(refreshToken)) throw new ApiError(400,'INVALID_REQUEST');
       // Derive binding from the still-valid old access token and authoritative database
       // session, not from client-supplied principal/session IDs or unverified JWT claims.
-      const expected = renewalBinding(await canonical(accessToken));
+      const expected = binding(await canonical(accessToken));
       return rotateBoundSession(expected,refreshToken);
     },
     async requestRecovery(email: string) {

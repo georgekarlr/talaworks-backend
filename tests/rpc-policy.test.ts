@@ -11,7 +11,7 @@ test('public challenge and version calls require the intended identity class',()
  assert.equal(allowedRpcPath(path('tw_c2_version'),'caller'),true);
 });
 test('authenticated RPCs require caller identity and exact reviewed names',()=>{
- for(const n of ['tw_c2_session','tw_c3_group_directory_list','tw_d1_create_draft','tw_d2_received_closure','tw_d2_my_attachment_status','tw_d2_request_attachment_removal','tw_d2_acknowledge_output']){
+ for(const n of ['tw_action_center_v1','tw_group_dashboard_v1','tw_c2_session','tw_c3_group_directory_list','tw_d1_create_draft','tw_d2_received_closure','tw_d2_my_attachment_status','tw_d2_request_attachment_removal','tw_d2_acknowledge_output']){
   assert.equal(allowedRpcPath(path(n),'caller'),true);
   assert.equal(allowedRpcPath(path(n),undefined),false);
  }
