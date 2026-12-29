@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {withNavigationPreflight} from './navigation-preflight.mjs';
+import {serveDevice} from '../../src/workers/device-session.mjs';
 import {directoryRequest} from './service-directory.mjs';
 
 const origin = 'https://talaworks.ceintelly.com';
@@ -40,7 +41,7 @@ test('only the accepted navigation preflight gets a two-minute lifetime', async 
   }
 });
 
-test('auth, attachment, administration, command, other origins and queries pass through unchanged', async () => {
+test('unapproved auth, attachment, administration, command, other origins and queries pass through unchanged', async () => {
   const result = reply('GET, POST');
   const handle = withNavigationPreflight(() => result);
   for (const request of [
@@ -102,4 +103,68 @@ test('directory still checks the client and denies a missing contract on POST', 
   const actual = await handle(new Request(root + path, {method:'POST',headers:{origin}}),env);
   assert.equal(actual.status,400);
   assert.equal(actual.headers.has(maxAge),false);
+});
+
+const device='auth/device/refresh';
+const fields='content-type,x-talaworks-contract,x-talaworks-device';
+function handshake(changes={}){
+  return options(device,'POST',{'access-control-request-headers':fields,...changes});
+}
+const acceptDevice=(changes={})=>reply('POST',{
+  'access-control-allow-credentials':'true','access-control-allow-headers':fields,...changes
+});
+
+test('only successful refresh OPTIONS can reuse the approved method and exact headers',async()=>{
+  const result=acceptDevice();
+  const handle=withNavigationPreflight(()=>result);
+  const pre=await handle(handshake({'access-control-request-headers':'X-TalaWorks-Device, Content-Type, X-TalaWorks-Contract'}),env);
+  const expected=new Headers(result.headers);expected.set(maxAge,'120');
+  assert.equal(pre.status,204);
+  assert.deepEqual([...pre.headers],[...expected]);
+  assert.equal(result.headers.has(maxAge),false);
+  for(const path of ['auth/device/sign-in','auth/device/sign-out','auth/refresh',device+'/',device+'?q=1',device+'?']){
+    assert.equal(await handle(options(path,'POST',{'access-control-request-headers':fields}),env),result);
+  }
+  for(const h of ['content-type',fields+',authorization',fields+',x-other','',fields+',content-type']){
+    assert.equal(await handle(handshake({'access-control-request-headers':h}),env),result);
+  }
+  for(const changes of [{origin:'https://other.invalid'},{cookie:'fixture'},{authorization:'fixture'},
+     {'access-control-request-method':'GET'}]){
+    assert.equal(await handle(handshake(changes),env),result);
+  }
+});
+
+test('an incomplete or broadened refresh preflight receives no lifetime override',async()=>{
+  for(const change of [{'access-control-allow-credentials':'false'},{'cache-control':'public'},
+    {'access-control-allow-methods':'POST, PUT'},{'access-control-allow-headers':fields+',authorization'},
+    {'access-control-allow-headers':'*'},{'set-cookie':'fixture'},{'access-control-allow-origin':'*'},
+    {'access-control-max-age':'0'}]){
+    const response=acceptDevice(change);
+    assert.equal(await withNavigationPreflight(()=>response)(handshake(),env),response);
+  }
+});
+
+test('the deployed device handler still enforces origin, rate limit and cookie on every POST',async()=>{
+  const config={...env,TALAWORKS_WORKER_SESSION_REVIEWED:'true',TALAWORKS_DEVICE_KEY:'a'.repeat(64)};
+  let limits=0,provider=0;
+  const identity={credentials:{},gateway:{rotateBoundSession:async()=>{provider++;throw Error('not reached');}}};
+  const handle=withNavigationPreflight((req,e)=>serveDevice(req,e,origin,identity,'refresh',
+    async()=>++limits===1?'allowed':'limited',async request=>({request})));
+  const pre=await handle(handshake(),config);
+  assert.equal(pre.status,204);assert.equal(pre.headers.get(maxAge),'120');
+  assert.equal(pre.headers.has('set-cookie'),false);assert.equal(limits,0);
+  const denied=await handle(handshake({origin:'https://other.invalid'}),config);
+  assert.equal(denied.status,403);assert.equal(denied.headers.has(maxAge),false);
+  const off=await handle(handshake(),env);
+  assert.equal(off.status,503);assert.equal(off.headers.has(maxAge),false);
+  for(const status of [401,429,403]){
+    const actual=await handle(new Request(root+device,{method:'POST',body:'{}',headers:{
+      origin:status===403?'https://other.invalid':origin,'content-type':'application/json',
+      'x-talaworks-contract':'2026-11-30.v1','x-talaworks-device':crypto.randomUUID()
+    }}),config);
+    assert.equal(actual.status,status);
+    assert.equal(actual.headers.get('cache-control'),'no-store');
+    assert.equal(actual.headers.has(maxAge),false);
+  }
+  assert.equal(provider,0);assert.equal(limits,2);
 });

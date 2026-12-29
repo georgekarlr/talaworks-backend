@@ -5,12 +5,28 @@ const postPaths = new Set(['/api/v1/action-center', '/api/v1/case-activity', '/a
 const received = /^\/api\/v1\/organizations\/[0-9a-f-]{36}\/data-received(?:\/[0-9a-f-]{36}\/[0-9a-f-]{36})?$/;
 const origin = 'https://talaworks.ceintelly.com';
 
+const refresh = '/api/v1/auth/device/refresh';
+const refreshHeaders = ['content-type','x-talaworks-contract','x-talaworks-device'];
+const exactHeaders = values => values?.length === refreshHeaders.length &&
+  refreshHeaders.every(h => values.includes(h));
+
+// Extend only the exact handshake already approved by serveDevice. Never
+// add a method, header, origin or credential permission to its response.
+function approvedRefresh(request, response, requested, allowed) {
+  return request.headers.get('access-control-request-method') === 'POST' &&
+    response.headers.get('access-control-allow-methods') === 'POST' &&
+    response.headers.get('access-control-allow-credentials') === 'true' &&
+    response.headers.get('cache-control')?.toLowerCase() === 'no-store' &&
+    !response.headers.has('set-cookie') && !request.headers.has('authorization') &&
+    !request.headers.has('cookie') && exactHeaders(requested) && exactHeaders(allowed);
+}
+
 function navigationRequest(request) {
   const url = new URL(request.url);
   if (url.origin !== 'https://talaworks-api.ceintelly.com' || url.search) return false;
   const method = request.headers.get('access-control-request-method');
   if (method === 'GET') return readPaths.has(url.pathname) || received.test(url.pathname);
-  return method === 'POST' && postPaths.has(url.pathname);
+  return method === 'POST' && (postPaths.has(url.pathname) || url.href === url.origin + refresh);
 }
 
 async function preflight(request, result) {
@@ -20,8 +36,9 @@ async function preflight(request, result) {
   const methods = response.headers.get('access-control-allow-methods')?.split(',').map(m => m.trim());
   if (!methods?.includes(request.headers.get('access-control-request-method'))) return response;
   const allowed = response.headers.get('access-control-allow-headers')?.toLowerCase().split(',').map(h => h.trim());
-  const requested = request.headers.get('access-control-request-headers')?.toLowerCase().split(',') ?? [];
-  if (!requested.length || requested.some(h => !allowed?.includes(h.trim()))) return response;
+  const requested = request.headers.get('access-control-request-headers')?.toLowerCase().split(',').map(h => h.trim()) ?? [];
+  if (!requested.length || requested.some(h => !allowed?.includes(h))) return response;
+  if (new URL(request.url).pathname === refresh && !approvedRefresh(request,response,requested,allowed)) return response;
   const headers = new Headers(response.headers);
   // Listing organizations can share a URL with a write. Limit the reuse to the requested method.
   headers.set('access-control-allow-methods', request.headers.get('access-control-request-method'));
