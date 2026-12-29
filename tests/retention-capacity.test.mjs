@@ -4,6 +4,7 @@ import {createHmac,randomBytes,randomUUID} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import {retentionScheduler} from './fixtures/retention-scheduler.mjs';
 
 const read = path => readFileSync(new URL('../'+path, import.meta.url), 'utf8');
 function section(file, start, end) {
@@ -20,7 +21,7 @@ test('retention claims, verified releases and pooled capacity', async t => {
   const exec = sql=>db.exec(sql);
   const value = async sql=>(await db.query(sql)).rows[0].v;
   async function signed(action, fields={}) {
-    const body=JSON.stringify({action,...fields,nonce:randomUUID(),expires:Math.floor(Date.now()/1000)+45});
+    const body=JSON.stringify({action,nonce:randomUUID(),expires:Math.floor(Date.now()/1000)+45,...fields});
     const mac=createHmac('sha256',key).update('rejected-retention-v1\n'+body).digest('hex');
     return (await db.query('select public.tw_rejected_cleanup_v1($1,$2) v',[body,mac])).rows[0].v;
   }
@@ -90,6 +91,47 @@ test('retention claims, verified releases and pooled capacity', async t => {
      create trigger attempt_guard before update on storage_attempts_v2 for each row execute function storage_guard_attempt_v2()`);
   });
   assert.equal(+(await health()).due_ready,1);
+  await t.test('unsigned, expired and replayed scheduler commands cannot start cleanup',async()=>{
+    await assert.rejects(db.query('select public.tw_rejected_cleanup_v1($1,$2)',['{}','0'.repeat(64)]),/Access denied/);
+    await assert.rejects(signed('claim',{expires:0}),/Access denied/);
+    const nonce=randomUUID();
+    await exec('begin');
+    try {
+      assert.equal((await signed('claim',{nonce})).status,'pending');
+      await assert.rejects(signed('claim',{nonce}),e=>e.code==='23505');
+    } finally {await exec('rollback');}
+    assert.equal(+(await health()).pending,0);
+  });
+  await t.test('scheduled retry after a lost provider response verifies absence and releases exactly once',async()=>{
+    const name=await value("select 'org-'||org_id||'/'||destination_id||'/'||object_id v from attachment_reservations");
+    const {calls,run}=retentionScheduler(db,key,name);
+    await exec('begin');
+    try {
+      await run();
+      const claim=calls.claims[0];
+      assert.equal(claim.status,'pending');
+      assert.deepEqual(calls.deletes,[{fileName:name,fileId:'version'}]);
+      assert.equal(+(await health()).pending,1);
+      assert.equal(await capacity(),150);
+      await run();
+      assert.equal(calls.claims[1].status,'idle');
+      assert.equal(calls.finishes.length,0);
+      await exec(age);
+      await run();
+      assert.deepEqual(calls.claims[2],claim);
+      assert.equal(calls.claims[3].status,'idle');
+      assert.deepEqual(calls.finishes,[claim.job]);
+      assert.equal(calls.deletes.length,1);
+      assert.deepEqual(calls.versions,[name,name,name]);
+      assert.deepEqual(calls.unfinished,calls.versions);
+      assert.equal(await capacity(),50);
+      const h=await health();
+      assert.equal(+h.pending,0);
+      assert.equal(+h.release_mismatches,0);
+      assert.equal(+h.pool_mismatches,0);
+      assert.equal(+h.charged_bytes,50);
+    } finally {await exec('rollback');}
+  });
   const {job,digest,status}=await signed('claim');
   assert.equal(status,'pending');
   await t.test('a claim, timeout or mismatched observation cannot free bytes',async()=>{
