@@ -43,7 +43,11 @@ CREATE TABLE tw_attachment_http_private.owner_files_v1(org_id uuid,state text,by
 
 -- External gates and billing use local stand-ins. No provider access.
 CREATE FUNCTION require_attachment_planning() RETURNS void LANGUAGE sql AS $$ SELECT NULL::void $$;
-CREATE FUNCTION storage_lock_budget_v2() RETURNS void LANGUAGE sql AS $$ SELECT NULL::void $$;
+CREATE FUNCTION storage_lock_budget_v2() RETURNS void LANGUAGE plpgsql SET search_path='' AS $$
+begin
+ perform 1 from tw_identity.storage_attempt_budget_v2 where singleton for update;
+ if not found then raise exception 'Storage admission unavailable' using errcode='42501';end if;
+end $$;
 CREATE FUNCTION physical_binding_matches(uuid,text,text) RETURNS boolean LANGUAGE sql AS $$ SELECT $3='bound' $$;
 CREATE FUNCTION removal_reservation_finalization_allowed_v3(uuid,jsonb,jsonb) RETURNS boolean LANGUAGE sql AS $$ SELECT false $$;
 CREATE FUNCTION tw_billing_private.paid_managed_bytes_v3(uuid,int) RETURNS bigint LANGUAGE sql AS $$ SELECT $2::bigint $$;
