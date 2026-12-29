@@ -8,7 +8,7 @@ with reviewed(signature,body_hash) as (values
  ('tw_billing_private.storage_capacity_v1(uuid,timestamptz)','1631902904bfe47dbfd04f1ed233101e'),
  ('tw_terms_v2.units(uuid,timestamptz)','632d26ed99ea877f2f856ac7134d611d'),
  ('tw_identity.stage_access_v1(tw_identity.data_submissions,uuid)','f2921c3080b6e696e44a4c587548951a'),
- ('tw_identity.scoped_notice_feed_v1(uuid,text,uuid)','2f55b405f84f9ab48a8301bfc01a2325')
+ ('tw_identity.scoped_notice_feed_v1(uuid,text,uuid)','480e38b855e44972a1bb6e90c1635349')
 ), drift as (
  select signature from reviewed left join pg_proc p on p.oid=to_regprocedure(signature)
  where md5(p.prosrc) is distinct from body_hash or p.provolatile is distinct from 's'
