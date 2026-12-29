@@ -7,7 +7,7 @@ const review=new RegExp('^/api/v1/organizations/'+uuid+'/annual-review$');
 const organizationWrite=new RegExp('^/api/v1/organizations/'+uuid+'/(?:invitations|seat-priority)$');
 const accept=new RegExp('^/api/v1/invitations/'+uuid+'/accept$');
 const revoke=new RegExp('^/api/v1/organizations/'+uuid+'/members/'+uuid+'$');
-const read=['GET'] as const,write=['POST'] as const,remove=['DELETE'] as const,readWrite=['GET','POST'] as const;
+const read=['GET'] as const,write=['POST'] as const,remove=['DELETE','POST'] as const,readWrite=['GET','POST'] as const;
 export function organizationMethods(path:string):readonly string[]|undefined{
  if(path==='/api/v1/pricing/annual'||payment.test(path))return read;
  if(path==='/api/v1/organizations'||review.test(path))return readWrite;

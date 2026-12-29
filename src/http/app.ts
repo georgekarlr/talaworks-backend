@@ -22,6 +22,7 @@ import {draftPageRequest,draftPageProjection} from './draft-attachment-page.ts';
 import {attachmentPageRequest,attachmentPageProjection} from './attachment-page.ts';
 import {parseOutputReservation,parseOutputReceipt} from '../storage/output-transfer-repository.ts';
 import {reserveInput,transferHeaders,type AttachmentService} from './attachment-service.ts';
+import {revocationNote} from './member-revocation.ts';
 import {createMultipartHttpHandler,multipartRoute,type MultipartServiceFactory} from './multipart.ts';
 
 function json(res: ServerResponse, status: number, body: unknown) {
@@ -556,6 +557,10 @@ export function createApp(config?: OnlineConfig & {ownerFiles?:OwnerHandler;mail
           const b=await body(req);
           if(Object.keys(b).some(k=>!['email','createGroups'].includes(k)) || (b.createGroups!==undefined && typeof b.createGroups!=='boolean')) throw new ApiError(400,'INVALID_REQUEST');
           return json(res,201,await gateway.rpc('tw_c2_invite',token,{p_org:oid,p_email:str(b.email,254),p_create:b.createGroups===true}));
+        }
+        if(org[2]==='members' && org[3] && method==='POST'){
+          const note=revocationNote(await body(req));
+          return json(res,200,await gateway.rpc('tw_c2_revoke_member',token,{p_org:oid,p_target:id(org[3]),p_note:note}));
         }
         if(org[2]==='members' && org[3] && method==='DELETE') return json(res,200,await gateway.rpc('tw_c2_revoke_member',token,{p_org:oid,p_target:id(org[3])}));
       }
