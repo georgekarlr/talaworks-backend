@@ -33,6 +33,8 @@ For the hosted service, run the [read-only dashboard query](../ops/dashboard-lat
 
 Node measures HTTP response completion. Gateway timings cover upstream work only. A request rejected before an RPC can appear only in the API totals. Neither measurement includes rendering. Keep the two series separate and record sample size, deployment boundaries and gaps alongside any comparison. The query creates no monitor or database objects.
 
+For a long response, run the [RPC delay check](../ops/rpc-delays.clickhouse.sql) over the same window. It shows minutes with a POST RPC taking at least one second or returning a 5xx. Compare the delayed dashboard calls with the count of other delayed requests and distinct routes in that minute. Other route names stay out of the results. The three-second count is included in the one-second count. Missing timings do not count as fast responses. An empty result can mean no traffic or missing measurements, so check the dashboard totals first. A shared minute alone cannot identify a cause or establish that an API alert fired.
+
 ## Production database revisions
 
 The scoped feed and request-setting policies are installed in PostgreSQL. They require the existing TalaWorks schema and database roles. Neither needs a Cloudflare service. The SQL under `docs/sql` mirrors the two recorded migrations verbatim. Apply each only once, in its own transaction, and in version order. The guards intentionally reject a changed baseline. Run [the rollback-only regression](../tests/sql/service-performance.sql) with a database operator role. The D3 comparison requires the existing test group for nonempty coverage.
