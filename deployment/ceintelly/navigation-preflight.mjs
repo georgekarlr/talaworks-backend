@@ -1,0 +1,39 @@
+// Only the browser's CORS preflight may be reused. Every actual request
+// still goes through the original handler and all of its access checks.
+const readPaths = new Set(['/api/v1/capabilities', '/api/v1/organizations']);
+const postPaths = new Set(['/api/v1/action-center', '/api/v1/case-activity', '/api/v1/service-directory']);
+const received = /^\/api\/v1\/organizations\/[0-9a-f-]{36}\/data-received(?:\/[0-9a-f-]{36}\/[0-9a-f-]{36})?$/;
+const origin = 'https://talaworks.ceintelly.com';
+
+function navigationRequest(request) {
+  const url = new URL(request.url);
+  if (url.origin !== 'https://talaworks-api.ceintelly.com' || url.search) return false;
+  const method = request.headers.get('access-control-request-method');
+  if (method === 'GET') return readPaths.has(url.pathname) || received.test(url.pathname);
+  return method === 'POST' && postPaths.has(url.pathname);
+}
+
+async function preflight(request, result) {
+  const response = await result;
+  if (response.status !== 204 || response.headers.get('access-control-allow-origin') !== origin ||
+      response.headers.has('access-control-max-age')) return response;
+  const methods = response.headers.get('access-control-allow-methods')?.split(',').map(m => m.trim());
+  if (!methods?.includes(request.headers.get('access-control-request-method'))) return response;
+  const allowed = response.headers.get('access-control-allow-headers')?.toLowerCase().split(',').map(h => h.trim());
+  const requested = request.headers.get('access-control-request-headers')?.toLowerCase().split(',') ?? [];
+  if (!requested.length || requested.some(h => !allowed?.includes(h.trim()))) return response;
+  const headers = new Headers(response.headers);
+  // Listing organizations can share a URL with a write. Limit the reuse to the requested method.
+  headers.set('access-control-allow-methods', request.headers.get('access-control-request-method'));
+  headers.set('access-control-max-age', '120');
+  return new Response(null, {status: 204, statusText: response.statusText, headers});
+}
+
+export function withNavigationPreflight(dispatch) {
+  return (request, env, ctx) => {
+    const result = dispatch(request, env, ctx);
+    if (request.method !== 'OPTIONS' || env.FRONTEND_ORIGIN !== origin ||
+        request.headers.get('origin') !== origin || !navigationRequest(request)) return result;
+    return preflight(request, result);
+  };
+}

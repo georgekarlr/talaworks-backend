@@ -1,4 +1,5 @@
 import {profileRequest,staffProfileRequest} from './account-request.mjs';
+import {withNavigationPreflight} from './navigation-preflight.mjs';
 import {directoryRequest} from './service-directory.mjs';
 import {submissionListResponse} from './submission-list.mjs';
 import {transport} from './subscription-transport.mjs';
@@ -22,7 +23,7 @@ const scoped = env => ({
 });
 
 export default {
-  fetch(request, env, ctx) {
+  fetch: withNavigationPreflight((request, env, ctx) => {
     const url = new URL(request.url);
     if (url.pathname === '/api/v1/organization-staff') return staffProfileRequest(request,env);
     if (url.pathname === '/api/v1/citizen-profile') return profileRequest(request,env);
@@ -35,7 +36,7 @@ export default {
       ...scoped(env),
       API: {fetch: localRequest => api.fetch(localRequest, env, ctx)}
     });
-  },
+  }),
   scheduled(controller, env, ctx) {
     ctx.waitUntil(runMail(env,connect).catch(()=>console.error('Mail delivery unavailable')));
     ctx.waitUntil(runRetention(env, retentionStorage).catch(() => console.error('Retention check failed')));
