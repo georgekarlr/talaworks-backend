@@ -10,6 +10,6 @@ The benchmark warms each configuration twice and reports the median of 11 scoped
 
 ## Deployment checks
 
-Apply [the guarded migration](sql/action-center-membership.sql) after the earlier scoped Action Center change. It stops if the previous feed or membership definition has changed. Check that the deployed body matches, the owner and privileges remain unchanged, and the private feed cannot be called directly by client roles. Review the Action Center error rate and upstream latency separately from end-user page load time.
+Apply [the guarded migration](sql/action-center-membership.sql) after the earlier scoped Action Center change. It stops if the previous feed or membership definition has changed. Check that the deployed body matches, the owner and privileges remain unchanged, and the private feed cannot be called directly by client roles. Review the [Action Center error rate and upstream latency](service-monitoring.md#dashboard-response-times) separately from end-user page load time.
 
 The queue and feed checks cover Viewer restrictions, read-only and hidden stages, switch of user, revoked membership or group grant, loss of seat, term expiry, organization separation and applicant access. The queue uses the existing isolated workflow fixture. The feed uses the deployed seat and stage rules with synthetic subscription periods and no legacy purchases. Live multi-account sign-off remains separate.
