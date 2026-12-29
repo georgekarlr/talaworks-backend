@@ -1,4 +1,5 @@
 import {profileRequest,staffProfileRequest} from './account-request.mjs';
+import {deviceReceipt} from './receipt-stream.mjs';
 import {withNavigationPreflight} from './navigation-preflight.mjs';
 import {directoryRequest} from './service-directory.mjs';
 import {submissionListResponse} from './submission-list.mjs';
@@ -29,7 +30,11 @@ export default {
     if (url.pathname === '/api/v1/citizen-profile') return profileRequest(request,env);
     if (url.pathname === '/api/v1/service-directory') return directoryRequest(request,env);
     if (url.hostname !== 'talaworks.ceintelly.com') {
-      return submissionListResponse(request, url.pathname, (forward=request) => api.fetch(forward, env, ctx));
+      const dispatch=read=>submissionListResponse(read, new URL(read.url).pathname,
+        (forward=read) => api.fetch(forward, env, ctx));
+      if (request.method === 'POST' && url.pathname === '/api/v1/auth/device/refresh')
+        return deviceReceipt(request,env,dispatch);
+      return dispatch(request);
     }
     if (url.pathname !== '/ceintelly-qrph') return new Response(null, {status:404});
     return checkout.fetch(request, {
