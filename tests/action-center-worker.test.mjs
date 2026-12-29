@@ -11,7 +11,7 @@ test('only authenticated Action Center commands and public notice fields cross t
  for(const k of ['API','PUBLIC_API','GROUP_DIRECTORY','GROUP_INTAKE','DATA_INTAKE','DATA_PROCESSING'])env['TALAWORKS_WORKER_'+k+'_REVIEWED']='true';
  const body={action:'list',filter:'all',audience:'staff',page:0};
  let calls=0;
- async function send(input,token=true){
+ async function send(input,token=true,extra=[]){
   const request=new Request('https://talaworks-api.ceintelly.com/api/v1/action-center',{method:'POST',
    headers:{origin,'cf-connecting-ip':'192.0.2.4','content-type':'application/json','x-talaworks-contract':'2026-11-30.v1',
     ...(token?{authorization:'Bearer '+id()}:{})},body:JSON.stringify(input)});
@@ -21,7 +21,7 @@ test('only authenticated Action Center commands and public notice fields cross t
    const {includeAuthors,includeApplicant,...command}=input;
    assert.deepEqual(JSON.parse(options.body),{p_input:command});
    const staff={relation:'assigned_to',person:{kind:'staff',name:'Ana Torres',private:'secret',details:{position:'Officer',private:'secret'}}};
-   return Response.json({unread:1,mailReady:true,email:['staff.messages'],privateData:'secret',items:[{kind:'message',submissionId:sid,body:'secret',author_id:id(),staff,...(includeApplicant?{applicant:'Kai Santos · 1234567890',audience:input.audience}:{})}]});
+   return Response.json({unread:1,mailReady:true,email:['staff.messages'],privateData:'secret',items:[{kind:'message',submissionId:sid,body:'secret',author_id:id(),staff,...(typeof input.audience==='object'?{audience:input.audience.role,organizationId:org}:includeApplicant?{applicant:'Kai Santos · 1234567890',audience:input.audience}:{})},...extra]});
   });
  }
  assert.equal((await send(body,false)).status,401);
@@ -37,6 +37,16 @@ test('only authenticated Action Center commands and public notice fields cross t
   assert.equal((await send({...body,audience})).status,200);
   assert.equal((await send({action:'count',audience})).status,200);
  }
+ const scoped={...body,audience:{role:'staff',organizationId:org},includeApplicant:true};
+ for(const extra of [{audience:'staff',organizationId:id()},{audience:'applicant',organizationId:org},
+   {audience:'staff'},null]){
+  const mixed=await send(scoped,true,[extra]);
+  assert.equal(mixed.status,503);
+  assert.equal(mixed.headers.get('cache-control'),'no-store');
+  assert.doesNotMatch(await mixed.text(),/items|unread|submissionId/);
+ }
+ const applicant={...body,audience:{role:'applicant'}};
+ assert.equal((await send(applicant,true,[{audience:'staff',organizationId:org}])).status,503);
  const prefs={...body,mailPrefs:true};
  assert.equal((await (await send(prefs)).json()).mailReady,false);
  Object.assign(env,{SMTP_HOST:'smtp.example.test',SMTP_FROM:'notify@example.test',SMTP_PORT:'465',SMTP_USER:'user',SMTP_PASSWORD:'secret'});
@@ -162,4 +172,45 @@ test('staff profile endpoint requires authentication and checks the returned mem
  assert.equal((await send({organizationId:id()})).status,503);
  assert.equal((await send({details:{personal:{}}})).status,503);
  assert.equal((await send()).status,200);
+});
+
+test('same Viewer session rechecks task access on denial and recovery',async()=>{
+ const origin='https://talaworks.ceintelly.com',authorization='Bearer '+id();
+ const env={FRONTEND_ORIGIN:origin,SUPABASE_URL:'https://fixture.supabase.co',
+  SUPABASE_PUBLISHABLE_KEY:'sb_publishable_fixture',TALAWORKS_AUTH_RATE_LIMITER:{limit:async()=>({success:true})}};
+ for(const k of ['API','PUBLIC_API','GROUP_DIRECTORY','GROUP_INTAKE','DATA_INTAKE','DATA_PROCESSING'])env['TALAWORKS_WORKER_'+k+'_REVIEWED']='true';
+ const self=id(),submissionId=id(),scope={organizationId:id(),groupId:id()};
+ const input={...scope,action:'queue',expectedActor:self,submissionId};
+ const allowed={...scope,action:'queue',self,revision:1,page:0,role:'Viewer',
+  cases:[{id:submissionId,state:'received',mine:false,readOnly:true}],
+  history:['internal'],candidates:['internal'],fields:['internal'],loads:['internal']};
+ async function request(row,status=200,command=input){
+  const req=new Request('https://talaworks-api.ceintelly.com/api/v1/group-dashboard',{method:'POST',
+   headers:{origin,authorization,'cf-connecting-ip':'192.0.2.4','content-type':'application/json',
+     'x-talaworks-contract':'2026-11-30.v1'},body:JSON.stringify(command)});
+  const calls=[];
+  const response=await intakePolicy(req,env,async(url,options)=>{
+   calls.push([url,options.headers.authorization,JSON.parse(options.body)]);
+   return Response.json(row,{status});
+  });
+  assert.deepEqual(calls,[[env.SUPABASE_URL+'/rest/v1/rpc/tw_group_dashboard_v1',authorization,{p_input:command}]]);
+  assert.equal(response.headers.get('cache-control'),'no-store');
+  const body=await response.json();
+  assert.doesNotMatch(JSON.stringify(body),/internal/);
+  if(!response.ok) assert.ok(!JSON.stringify(body).includes(submissionId));
+  return {status:response.status,body};
+ }
+ const first=await request(allowed);
+ assert.equal(first.status,200);
+ assert.deepEqual(first.body.cases,allowed.cases);
+ assert.deepEqual(first.body.history,[]);
+ assert.deepEqual(first.body.candidates,[]);
+ const refused={code:'42501',message:'internal'};
+ for(const status of [403,400]){
+  assert.equal((await request(refused,status)).status,403);
+  assert.deepEqual(await request(allowed),first);
+ }
+ assert.equal((await request(refused,403,{...input,action:'assign',groupRevision:1,confirm:true})).status,403);
+ assert.equal((await request({...allowed,self:id()})).status,503);
+ assert.equal((await request({...allowed,cases:[{...allowed.cases[0],readOnly:false}]})).status,503);
 });
