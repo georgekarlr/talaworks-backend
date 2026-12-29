@@ -51,8 +51,8 @@ async function proofMatches(actual:string|null,expected:unknown){
  const candidate=await crypto.subtle.importKey('raw',enc.encode(actual),{name:'HMAC',hash:'SHA-256'},false,['sign']);
  return crypto.subtle.verify('HMAC',key,await crypto.subtle.sign('HMAC',candidate,msg),msg);
 }
-// An empty HTTP POST can be represented by an empty stream rather than null.
-async function emptyProbeBody(request:Request):Promise<boolean>{
+// Some runtimes represent a bodyless POST or DELETE as an empty stream.
+async function emptyRequestBody(request:Request):Promise<boolean>{
  const length=request.headers.get('content-length');
  if(length!==null&&length!=='0')return false;
  if(!request.body)return true;
@@ -90,7 +90,7 @@ export async function dispatchDirectApi(request:Request,env:Bindings,frontend:st
    // Details are available only after the independently configured proof is verified.
    const checks:Record<string,number>={};
    const result=()=>{const ready=Object.keys(checks).length===4&&Object.values(checks).every(s=>s===200);return Response.json({ready,checks},{status:ready?200:503,headers:headers(request,frontend)});};
-   if(!await emptyProbeBody(request)){checks.requestBody=400;return result();}
+   if(!await emptyRequestBody(request)){checks.requestBody=400;return result();}
    const allowed=await limit(request,env,'operator');
    if(allowed!=='allowed'){checks.rateLimiter=allowed==='limited'?429:503;return result();}
    for(const [name,route] of [['health','/health'],['readiness','/ready'],['options','/api/v1/auth/options'],['challenge','/api/v1/auth/encryption-key']]){
@@ -146,7 +146,8 @@ export async function dispatchDirectApi(request:Request,env:Bindings,frontend:st
   }
   if(acceptanceOn||scoped){
    // Bodyless GET/DELETE requests never forward proof or arbitrary headers.
-   if(request.body||request.headers.has('transfer-encoding')||request.headers.get('content-length')&&request.headers.get('content-length')!=='0')return error(request,frontend,400,'INVALID_REQUEST');
+   const memberDelete=organization&&method==='DELETE';
+   if(request.headers.has('transfer-encoding')||(!memberDelete&&request.body)||!await emptyRequestBody(request))return error(request,frontend,400,'INVALID_REQUEST');
    const clean=new Headers();
    for(const name of ['authorization','x-talaworks-contract','origin']){const value=request.headers.get(name);if(value!==null)clean.set(name,value);}
    const list=data?.feature==='receivedPages'||(data?.feature==='processing'&&path.endsWith('/data-received'));

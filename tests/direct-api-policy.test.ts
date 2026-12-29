@@ -115,6 +115,32 @@ test('acceptance is CLI-only, time-bounded, proof-gated and strips proof before 
  assert.equal((await dispatchDirectApi(get('/api/v1/auth/session'),{...env,TALAWORKS_AUTH_RATE_LIMITER:undefined},frontend,f.dispatch)).status,503);
 });
 
+test('member revocation verifies empty DELETE streams before forwarding a bodyless request',async()=>{
+ const f=fixture(),env={TALAWORKS_WORKER_PUBLIC_API_REVIEWED:'true',TALAWORKS_WORKER_ORGANIZATION_REVIEWED:'true',TALAWORKS_AUTH_RATE_LIMITER:f.binding};
+ const path='/api/v1/organizations/10000000-0000-4000-8000-000000000001/members/10000000-0000-4000-8000-000000000002';
+ const headers={'cf-connecting-ip':ip,origin:frontend,authorization:'Bearer fixture.token.value','x-talaworks-contract':'fixture','x-talaworks-operator-proof':proof};
+ const remove=(body:BodyInit|null,extra:Record<string,string>={})=>request(path,{method:'DELETE',headers:{...headers,...extra},body});
+ for(const req of [remove(new Uint8Array(0)),remove('',{'content-length':'0'})]){
+  assert.ok(req.body);
+  assert.equal((await dispatchDirectApi(req,env,frontend,f.dispatch)).status,200);
+ }
+ assert.deepEqual(f.keys,Array(2).fill('organization:'+ip));
+ assert.equal(f.calls.length,2);
+ for(const call of f.calls){
+  assert.equal(call.method,'DELETE');
+  assert.equal(call.url,API_ORIGIN+path);
+  assert.equal(call.body,null);
+  assert.deepEqual(Object.fromEntries(call.headers),{authorization:headers.authorization,origin:frontend,'x-talaworks-contract':'fixture'});
+ }
+ for(const req of [remove('x'),remove('x',{'content-length':'0'}),remove('',{'content-length':'1'}),remove(null,{'content-length':'1'}),remove('',{'transfer-encoding':'chunked'})]){
+  assert.equal((await dispatchDirectApi(req,env,frontend,f.dispatch)).status,400);
+ }
+ assert.equal((await dispatchDirectApi(remove(''),{...env,TALAWORKS_WORKER_ORGANIZATION_REVIEWED:'false'},frontend,f.dispatch)).status,503);
+ assert.equal((await dispatchDirectApi(remove('',{origin:'https://other.invalid'}),env,frontend,f.dispatch)).status,403);
+ assert.equal((await dispatchDirectApi(remove(''),{...env,TALAWORKS_AUTH_RATE_LIMITER:fixture(false).binding},frontend,f.dispatch)).status,429);
+ assert.equal(f.calls.length,2);
+});
+
 test('organization gate admits only existing C2 method and UUID combinations',async()=>{
  const f=fixture(),pub={TALAWORKS_WORKER_PUBLIC_API_REVIEWED:'true',TALAWORKS_AUTH_RATE_LIMITER:f.binding},env={...pub,TALAWORKS_WORKER_ORGANIZATION_REVIEWED:'true'};
  const oid='10000000-0000-4000-8000-000000000001',mid='10000000-0000-4000-8000-000000000002',org='/api/v1/organizations',inv='/api/v1/invitations';
