@@ -47,3 +47,40 @@ test('a live grant cannot outlast its account, organization membership, paid sea
   await blocked();
  }finally{await db.close()}
 });
+
+test('viewer and restricted processor cannot assign, reopen hidden cases or reuse a revoked grant',async t=>{
+ const db=await rehearsalDb();
+ t.after(()=>db.close());
+ const {o,g,owner,p1,viewer,s,stage,actor,run}=await setupQueue(db);
+ const denied=promise=>assert.rejects(promise,{code:'42501'});
+ const task=who=>run({expectedActor:who,submissionId:s});
+ const assign=(who,handler)=>run({action:'assign',expectedActor:who,groupRevision:1,caseRevision:1,
+  confirm:true,submissionId:s,handler,sequence:0});
+ await actor(viewer);
+ const view=await task(viewer);
+ assert.equal(view.role,'Viewer');
+ assert.equal(view.cases[0].readOnly,true);
+ assert.deepEqual(view.candidates,[]);
+ await denied(assign(viewer,viewer));
+ await denied(assign(viewer,p1));
+ await denied(assign(owner,p1));
+ await actor(owner);
+ assert.ok(!(await task(owner)).candidates.some(x=>x.id===viewer));
+ await denied(assign(owner,viewer));
+ await actor(p1);
+ assert.equal((await task(p1)).cases[0].readOnly,false);
+ await db.query("insert into tw_identity.stage_limits_v1 values($1,$2,$3,$4,'read')",[o,g,p1,stage]);
+ assert.equal((await task(p1)).cases[0].readOnly,true);
+ await denied(assign(p1,p1));
+ await db.query("update tw_identity.stage_limits_v1 set permission='none' where principal_id=$1",[p1]);
+ assert.equal((await run({expectedActor:p1})).matched,0);
+ await denied(task(p1));
+ await denied(assign(p1,p1));
+ await actor(viewer);
+ await db.query('delete from tw_identity.group_grants where org_id=$1 and group_id=$2 and principal_id=$3',[o,g,viewer]);
+ await denied(run({expectedActor:viewer}));
+ await denied(task(viewer));
+ await denied(assign(viewer,p1));
+ assert.deepEqual((await db.query('select * from tw_identity.group_assignments_v1')).rows,[]);
+ assert.deepEqual((await db.query('select * from tw_identity.task_history_v1')).rows,[]);
+});

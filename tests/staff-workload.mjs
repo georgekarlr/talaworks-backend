@@ -1,3 +1,4 @@
+import {checkStaffFeed} from './staff-feed.mjs';
 import assert from 'node:assert/strict';
 import {randomUUID as id} from 'node:crypto';
 
@@ -500,5 +501,6 @@ export async function checkWorkload({db,read,query,signed,actor,staff,viewer,cit
   const afterRevocation=await board({submissionId:source});
   assert.match(afterRevocation.cases[0].handlerName,/^Staff · [0-9A-F]{6}$/);
   assert.doesNotMatch(JSON.stringify(afterRevocation.history),/Ana Torres|Permit Desk/);
+  await checkStaffFeed({db,read,actor,viewer,citizen,staff,inbox});
  }finally{await db.exec('rollback');}
 }
