@@ -6,6 +6,12 @@ export class ApiError extends Error {
     super(code); this.status = status; this.code = code;
   }
 }
+function requireNewPassword(password: string) {
+  if (Array.from(password).length < 8 || Buffer.byteLength(password,'utf8') > 72) {
+    throw new ApiError(400,'PASSWORD_POLICY');
+  }
+}
+
 export interface OnlineConfig { dashboardReadsEnabled?: boolean; dashboardWritesEnabled?: boolean; approvalRulePublicationEnabled?: boolean; deviceSessionsEnabled?:boolean; organizationRoutesReviewed?: boolean; url: string; publishableKey: string; allowedOrigin?: string; credentialConfig?: import('./credentials.ts').CredentialConfig; registrationEnabled?: boolean; renewalEnabled?: boolean; recoveryEnabled?: boolean; groupDirectoryEnabled?: boolean; groupIntakeSettingsEnabled?: boolean; dataIntakeEnabled?: boolean; dataProcessingEnabled?: boolean; receivedPagesEnabled?: boolean; receivedClosureEnabled?: boolean; applicantPagesEnabled?: boolean; repeatStatusEnabled?: boolean; receiptLookupEnabled?: boolean; attachmentPlanningEnabled?: boolean; attachmentPagesEnabled?: boolean; draftAttachmentPagesEnabled?: boolean; multipartHttpEnabled?: boolean; staffMultipartHttpEnabled?: boolean }
 export interface SessionUser { id: string; email: string }
 type Fetch = typeof fetch;
@@ -141,7 +147,7 @@ export function createGateway(config: OnlineConfig, fetcher: Fetch = fetch) {
     },
     async resetPassword(email: string, code: string, password: string) {
       if (config.recoveryEnabled !== true) throw new ApiError(503,'SERVICE_UNAVAILABLE');
-      if (password.length < 12 || Buffer.byteLength(password,'utf8') > 72) throw new ApiError(400,'PASSWORD_POLICY');
+      requireNewPassword(password);
       if (!/^\d{6,10}$/.test(code)) throw new ApiError(400,'RECOVERY_FAILED');
       let result: any;
       try { result = await request('/auth/v1/verify', undefined, {type:'recovery',email,token:code}); }
@@ -182,7 +188,7 @@ export function createGateway(config: OnlineConfig, fetcher: Fetch = fetch) {
     },
     async register(email: string, password: string) {
       if (!config.registrationEnabled) throw new ApiError(503,'SERVICE_UNAVAILABLE');
-      if (password.length < 12 || Buffer.byteLength(password,'utf8') > 72) throw new ApiError(400,'PASSWORD_POLICY');
+      requireNewPassword(password);
       const result = await request('/auth/v1/signup', undefined, { email, password });
       // Auto-confirm must be disabled: never expose a signup session or claim verification.
       if (result?.access_token || result?.session?.access_token) {
