@@ -69,6 +69,7 @@ export async function intakePolicy(request:Request,env:Env,http=fetch){
       (input.action!=='queue'&&!Number.isSafeInteger(input.groupRevision))||
       (!['read','queue','analytics','agenda'].includes(input.action)&&input.confirm!==true))return error(400,'INVALID_REQUEST');
   }else if(activity){
+   if('includeOutputPolicy' in input&&(input.includeOutputPolicy!==true||input.timeline!=='staff'||input.action==='continue'))return error(400,'INVALID_REQUEST');
    if(!uuid.test(input.submissionId)||!['read','send','continue','appointment'].includes(input.action)||
     (input.action!=='read'&&(!Number.isSafeInteger(input.expectedRevision)||!uuid.test(input.requestId)))||
     (['continue','appointment'].includes(input.action)&&input.confirm!==true))return error(400,'INVALID_REQUEST');
@@ -164,9 +165,12 @@ export async function intakePolicy(request:Request,env:Env,http=fetch){
    return Response.json({organizationId,groupId,revision,action,version,page,minutes,counts,cases,storage,draft,published,events,pending,audience},{headers});
   }
   if(activity){
+   const wantsPolicy=input.includeOutputPolicy===true&&input.timeline==='staff';
+   if(wantsPolicy&&typeof result.hasApprovalFiles!=='boolean')return unavailable();
    const {submissionId,canSend,activeId,group,messages,visits,before,success,message,next,childId,childStatus,ready}=result;
    if(submissionId!==input.submissionId||!Array.isArray(messages)||messages.length>25||!Array.isArray(visits)||visits.length>24)return unavailable();
    return Response.json({organizationId,groupId,submissionId,revision,canSend,activeId,group,before,success,message,next,childId,childStatus,ready,
+    ...(wantsPolicy?{hasApprovalFiles:result.hasApprovalFiles}:{}),
     ...(input.timeline && result.appointment ? {appointment:result.appointment}:{}),
     ...(input.timeline && result.deadline ? {deadline:result.deadline}:{}),
     ...(input.timeline && result.timeline ? {timeline:{
