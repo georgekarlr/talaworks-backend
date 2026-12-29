@@ -9,6 +9,18 @@ type Env=MailSettings&{
  TALAWORKS_AUTH_RATE_LIMITER:{limit:(arg:{key:string})=>Promise<{success:boolean}>};
 };
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+// A scoped inbox must never forward a partial page or counts for a different workspace.
+function matchesWorkspace(audience:unknown,items:unknown[]){
+ if(!audience||typeof audience!=='object')return true; // Legacy role strings use the RPC's combined feed.
+ const {role,organizationId}=audience as Record<string,unknown>;
+ if(role!=='applicant'&&(role!=='staff'||typeof organizationId!=='string'||!uuid.test(organizationId)))return false;
+ return items.every(item=>{
+  if(!item||typeof item!=='object')return false;
+  const notice=item as Record<string,unknown>;
+  return notice.audience===role&&(role!=='staff'||notice.organizationId===organizationId);
+ });
+}
+
 function receiptIdentity(value:unknown){
  if(!value||typeof value!=='object')return;
  const {position,department,employeeId,email,role}=value as Record<string,unknown>;
@@ -112,7 +124,8 @@ export async function intakePolicy(request:Request,env:Env,http=fetch){
    return unavailable();
   }
   if(center){
-   if(!Number.isSafeInteger(result?.unread)||!Array.isArray(result.items)||result.items.length>20)return unavailable();
+   if(!Number.isSafeInteger(result?.unread)||!Array.isArray(result.items)||result.items.length>20||
+      !matchesWorkspace(input.audience,result.items))return unavailable();
    const {unread,all,newCount,pending,matched,matchingUnread,page,stamp,muted,items}=result;
    const preferences=input.mailPrefs===true?{email:result.email,mailReady:result.mailReady===true&&!!mailConfig(env)}:{};
    return Response.json({...preferences,unread,all,newCount,pending,matched,matchingUnread,page,stamp,muted,items:items.map((x:Record<string,unknown>)=>{

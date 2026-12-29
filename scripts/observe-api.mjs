@@ -1,7 +1,7 @@
 // Optional preload for a dedicated TalaWorks Node HTTP server.
 import {channel} from 'node:diagnostics_channel';
 import {writeSync} from 'node:fs';
-import {createMonitor, windowMs} from '../src/ops/service-monitor.mjs';
+import {createMonitor, dashboardRoute, windowMs} from '../src/ops/service-monitor.mjs';
 
 const monitor = createMonitor({
   emit(row) {
@@ -9,7 +9,8 @@ const monitor = createMonitor({
     try { writeSync(2, JSON.stringify(row) + '\n'); } catch { /* monitor missing heartbeats externally */ }
   },
 });
-channel('http.server.request.start').subscribe(({response}) => monitor.observe(response));
+channel('http.server.request.start').subscribe(({request, response}) =>
+  monitor.observe(response, dashboardRoute(request)));
 // Observing an uncaught exception does not intercept the default exit.
 process.on('uncaughtExceptionMonitor', () => monitor.fatal());
 function tick() {

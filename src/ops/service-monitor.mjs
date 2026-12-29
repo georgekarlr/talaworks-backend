@@ -13,25 +13,53 @@ export function classify({serverErrors, slowRequests, failures}) {
 
 const zero = () => ({requests: 0, serverErrors: 0, slowRequests: 0, failures: 0, disconnected: 0});
 
+// Only pass a fixed label to the completion listener. Never keep a URL or request.
+export function dashboardRoute({method, url}) {
+  if (method !== 'POST') return;
+  if (url === '/api/v1/action-center') return 'actionCenter';
+  if (url === '/api/v1/group-dashboard') return 'groupDashboard';
+}
+
+const emptyRoute = () => ({
+  requests: 0, clientErrors: 0, serverErrors: 0, disconnected: 0,
+  under100Ms: 0, under250Ms: 0, under500Ms: 0, under1000Ms: 0, slowRequests: 0, maxMs: null,
+});
+const emptyDashboard = () => ({actionCenter: emptyRoute(), groupDashboard: emptyRoute()});
+
+function recordRoute(row, status, ms) {
+  row.requests++;
+  if (status >= 400 && status < 500) row.clientErrors++;
+  if (status >= 500 && status < 600) row.serverErrors++;
+  // Cumulative counts can be summed across minutes and replicas.
+  if (ms < 100) row.under100Ms++;
+  if (ms < 250) row.under250Ms++;
+  if (ms < 500) row.under500Ms++;
+  if (ms < 1000) row.under1000Ms++;
+  if (ms >= slowMs) row.slowRequests++;
+  row.maxMs = Math.max(row.maxMs ?? 0, Math.floor(ms));
+}
+
 export function createMonitor({emit, now = Date.now, elapsed = () => performance.now()}) {
   let started = minuteOf(now());
   let counters = zero();
+  let dashboard = emptyDashboard();
 
   function roll() {
     const current = minuteOf(now());
     if (current <= started) return;
     const row = {
       service: 'talaworks-api', event: 'minute', startMs: started,
-      ...counters, alerts: classify(counters),
+      ...counters, dashboard, alerts: classify(counters),
     };
     // A delayed timer is not evidence of healthy intervening minutes.
     if (current - started > windowMs) row.alerts.push('telemetry_gap');
     counters = zero();
+    dashboard = emptyDashboard();
     started = current;
     emit(row);
   }
 
-  function observe(response) {
+  function observe(response, route) {
     const begin = elapsed();
     let complete = false;
     function finish(outcome) {
@@ -40,13 +68,17 @@ export function createMonitor({emit, now = Date.now, elapsed = () => performance
       response.off('finish', sent);
       response.off('close', closed);
       roll();
+      const panel = route === 'actionCenter' || route === 'groupDashboard' ? dashboard[route] : undefined;
       if (outcome === 'disconnected') {
         counters.disconnected++;
+        if (panel) panel.disconnected++;
         return;
       }
+      const duration = elapsed() - begin;
       counters.requests++;
       if (response.statusCode >= 500 && response.statusCode < 600) counters.serverErrors++;
-      if (elapsed() - begin >= slowMs) counters.slowRequests++;
+      if (duration >= slowMs) counters.slowRequests++;
+      if (panel) recordRoute(panel, response.statusCode, duration);
     }
     const sent = () => finish('sent');
     const closed = () => finish(response.writableFinished ? 'sent' : 'disconnected');
