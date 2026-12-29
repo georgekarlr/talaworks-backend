@@ -45,6 +45,7 @@ test('session streams first while all three normal, scoped GETs are outstanding'
   assert.deepEqual(calls.map(r=>r.url),['/organizations','/capabilities',path].map(s=>api+s));
   for(const req of calls){
     assert.equal(req.method,'GET');
+    assert.equal(req.redirect,'manual');
     assert.equal(req.headers.get('authorization'),'Bearer '+session.accessToken);
     assert.equal(req.headers.get('cf-connecting-ip'),headers['cf-connecting-ip']);
     assert.equal(req.headers.get('origin'),origin);
@@ -83,6 +84,7 @@ test('failed or unapproved renewal never starts a read',async()=>{
 test('each read keeps a denial or failure and cannot expose an unapproved body or retry',async()=>{
   for(const [response,status] of [
     ...[401,403,404,429,503].map(code=>[Response.json({private:true},{status:code,headers:approved}),code]),
+    [Response.redirect('https://example.invalid/'),502],
     [reply({private:true},{'cache-control':'public'}),502],[reply({private:true},{'set-cookie':'other=1'}),502],
     [reply({private:true},{'access-control-allow-origin':'*'}),502],[null,503]
   ]){

@@ -41,7 +41,9 @@ async function read(dispatch,request,token,path,signal,detail=false) {
     const headers={origin,authorization:'Bearer '+token,'x-talaworks-contract':contract,
       'cf-connecting-ip':request.headers.get('cf-connecting-ip')};
     if(detail)headers.accept='application/json;profile=talaworks-applicants-v1, application/json';
-    const response=await dispatch(new Request(api+path,{headers,signal,redirect:'error'}));
+    // The deployed runtime accepts manual mode. The dispatch is in process
+    // and a redirect is rejected below, never followed with the bearer.
+    const response=await dispatch(new Request(api+path,{headers,signal,redirect:'manual'}));
     if(response.status!==200 || !approved(response) || response.headers.has('set-cookie')){
       void response.body?.cancel().catch(()=>{});
       return {status:response.status>=400 && response.status<600?response.status:502};
