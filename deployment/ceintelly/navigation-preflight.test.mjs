@@ -118,7 +118,7 @@ test('only successful refresh OPTIONS can reuse the approved method and exact he
   const result=acceptDevice();
   const handle=withNavigationPreflight(()=>result);
   const pre=await handle(handshake({'access-control-request-headers':'X-TalaWorks-Device, Content-Type, X-TalaWorks-Contract'}),env);
-  const expected=new Headers(result.headers);expected.set(maxAge,'120');
+  const expected=new Headers(result.headers);expected.set(maxAge,'600');
   assert.equal(pre.status,204);
   assert.deepEqual([...pre.headers],[...expected]);
   assert.equal(result.headers.has(maxAge),false);
@@ -132,6 +132,26 @@ test('only successful refresh OPTIONS can reuse the approved method and exact he
      {'access-control-request-method':'GET'}]){
     assert.equal(await handle(handshake(changes),env),result);
   }
+});
+
+test('only the exact refresh preflight can outlast the two-minute navigation window',async()=>{
+  const dispatch=withNavigationPreflight(request=>request.method==='POST'
+    ? new Response(null,{status:401,headers:{'cache-control':'no-store'}})
+    : acceptDevice());
+  for(const path of [device,'case-activity','service-directory','action-center']){
+    const response=await dispatch(options(path,'POST',{'access-control-request-headers':fields}),env);
+    assert.equal(response.headers.get(maxAge),path===device?'600':'120');
+  }
+  for(const path of [device+'?other=1',device+'/',device+'?', 'auth/device/sign-in','auth/device/sign-out','auth/reset-password']){
+    const response=await dispatch(options(path,'POST',{'access-control-request-headers':fields}),env);
+    assert.equal(response.headers.has(maxAge),false);
+  }
+  for(const change of [{cookie:'test'},{authorization:'Bearer fixture'},{origin:'https://other.invalid'}])
+    assert.equal((await dispatch(handshake(change),env)).headers.has(maxAge),false);
+  const denied=await dispatch(new Request(root+device,{method:'POST',headers:{origin}}),env);
+  assert.equal(denied.status,401);
+  assert.equal(denied.headers.has(maxAge),false);
+  assert.equal(denied.headers.get('cache-control'),'no-store');
 });
 
 test('an incomplete or broadened refresh preflight receives no lifetime override',async()=>{
@@ -151,7 +171,7 @@ test('the deployed device handler still enforces origin, rate limit and cookie o
   const handle=withNavigationPreflight((req,e)=>serveDevice(req,e,origin,identity,'refresh',
     async()=>++limits===1?'allowed':'limited',async request=>({request})));
   const pre=await handle(handshake(),config);
-  assert.equal(pre.status,204);assert.equal(pre.headers.get(maxAge),'120');
+  assert.equal(pre.status,204);assert.equal(pre.headers.get(maxAge),'600');
   assert.equal(pre.headers.has('set-cookie'),false);assert.equal(limits,0);
   const denied=await handle(handshake({origin:'https://other.invalid'}),config);
   assert.equal(denied.status,403);assert.equal(denied.headers.has(maxAge),false);

@@ -38,11 +38,14 @@ async function preflight(request, result) {
   const allowed = response.headers.get('access-control-allow-headers')?.toLowerCase().split(',').map(h => h.trim());
   const requested = request.headers.get('access-control-request-headers')?.toLowerCase().split(',').map(h => h.trim()) ?? [];
   if (!requested.length || requested.some(h => !allowed?.includes(h))) return response;
-  if (new URL(request.url).pathname === refresh && !approvedRefresh(request,response,requested,allowed)) return response;
+  const deviceRefresh = new URL(request.url).pathname === refresh;
+  if (deviceRefresh && !approvedRefresh(request,response,requested,allowed)) return response;
   const headers = new Headers(response.headers);
   // Listing organizations can share a URL with a write. Limit the reuse to the requested method.
   headers.set('access-control-allow-methods', request.headers.get('access-control-request-method'));
-  headers.set('access-control-max-age', '120');
+  // Keep only this exact, credential-free OPTIONS handshake across short
+  // idle periods. The server still verifies every refresh POST independently.
+  headers.set('access-control-max-age', deviceRefresh ? '600' : '120');
   return new Response(null, {status: 204, statusText: response.statusText, headers});
 }
 
