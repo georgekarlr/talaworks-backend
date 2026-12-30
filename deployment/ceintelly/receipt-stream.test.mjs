@@ -59,6 +59,22 @@ test('session streams first while all three normal, scoped GETs are outstanding'
   assert.equal((await reader.read()).done,true);
 });
 
+test('only the approved session frame exposes a bounded first-response duration',async t=>{
+  let clock=100;
+  t.mock.method(Date,'now',()=>clock);
+  for(const elapsed of [0,372,60000,-1,60001]){
+    const r=await deviceReceipt(request(),env,async req=>{
+      if(req.method!=='POST'){clock+=55;return reply({});}
+      clock+=elapsed;
+      return Response.json(session,{headers:{...credentials,'Access-Control-Expose-Headers':'X-Existing'}});
+    });
+    const valid=elapsed>=0&&elapsed<=60000;
+    assert.equal(r.headers.get('X-TalaWorks-Restore-Ms'),valid?String(elapsed):null);
+    assert.equal(r.headers.get('Access-Control-Expose-Headers'),valid?'X-Existing, X-TalaWorks-Restore-Ms':'X-Existing');
+    assert.deepEqual((await frames(r))[0],session);
+  }
+});
+
 test('noncanonical, wrong host, other origin, sign-in and old clients keep one ordinary request',async()=>{
   for(const req of [request({accept:'*/*'}),request({accept:accept+'/commands'}),request({accept:accept.toUpperCase()}),
     request({accept:accept.slice(0,-1)}),request({origin:'https://other.invalid'}),request({authorization:'fixture'}),
@@ -67,6 +83,7 @@ test('noncanonical, wrong host, other origin, sign-in and old clients keep one o
     let calls=0;
     const result=renewed();
     assert.equal(await deviceReceipt(req,env,()=>{calls++;return result;}),result);
+    assert.equal(result.headers.has('X-TalaWorks-Restore-Ms'),false);
     assert.equal(calls,1);
   }
 });
@@ -77,6 +94,7 @@ test('failed or unapproved renewal never starts a read',async()=>{
      Response.json(session,{headers:{...credentials,'access-control-allow-origin':'*'}})])){
     let calls=0;
     assert.equal(await deviceReceipt(request(),env,()=>{calls++;return response;}),response);
+    assert.equal(response.headers.has('X-TalaWorks-Restore-Ms'),false);
     assert.equal(calls,1);
   }
 });

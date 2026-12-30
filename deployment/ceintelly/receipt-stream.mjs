@@ -54,6 +54,7 @@ async function read(dispatch,request,token,path,signal,detail=false) {
 
 export async function deviceReceipt(request,env,dispatch) {
   // The original handler owns the body, session binding, cookie and errors.
+  const started=Date.now();
   const response=await dispatch(request);
   if(request.method!=='POST'||request.url!==api+'/auth/device/refresh'||
      env.FRONTEND_ORIGIN!==origin||request.headers.get('origin')!==origin||
@@ -74,12 +75,20 @@ export async function deviceReceipt(request,env,dispatch) {
   headers.set('content-type','application/x-ndjson');
   headers.set('cache-control','no-store, no-transform');
   headers.append('vary','Accept');
+  // Measure only the existing rotation through serialization of the first
+  // frame. Never expose session data or the duration on an error response.
+  const sessionFrame=frame(session);
+  const elapsed=Date.now()-started;
+  if(Number.isSafeInteger(elapsed)&&elapsed>=0&&elapsed<=60000){
+    headers.set('X-TalaWorks-Restore-Ms',String(elapsed));
+    headers.append('Access-Control-Expose-Headers','X-TalaWorks-Restore-Ms');
+  }
   const cancel=new AbortController();
   const stream=new ReadableStream({
     start(controller){
       // Send the unmodified session immediately. Reads cannot delay its
       // validation or hold the browser's cross-tab lock.
-      controller.enqueue(frame(session));
+      controller.enqueue(sessionFrame);
     },
     async pull(controller){
       const get=(p,detail)=>read(dispatch,request,token,p,cancel.signal,detail);
