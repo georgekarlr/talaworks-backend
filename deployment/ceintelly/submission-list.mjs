@@ -6,16 +6,56 @@ const staffDetail=/^\/api\/v1\/organizations\/[0-9a-f-]{36}\/data-received\/[0-9
 const titleProfile='application/json;profile=talaworks-submission-titles-v1, application/json';
 const listPath=/^\/api\/v1\/(?:data-submissions|data-submission-pages(?:\/[0-9a-f-]{36})?)$/i;
 
+const api='https://talaworks-api.ceintelly.com';
+const origin='https://talaworks.ceintelly.com';
+const id='[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+const queue=new RegExp('^/api/v1/organizations/'+id+'/data-received$');
+const selection=new RegExp('^application/json;tw-receipt-v1=('+id+')\\.('+id+')$');
+const receiptHeader='X-TalaWorks-Receipt';
+
+// Reuse the list's approved GET preflight only. Every selected case still
+// goes through the normal detail handler with the original authorization.
+function eligible(request,path){
+  const h=request.headers;
+  return queue.test(path)&&request.url===api+path&&h.get('origin')===origin&&
+    h.get('x-talaworks-contract')==='2026-11-30.v1'&&h.has('cf-connecting-ip')&&
+    h.get('authorization')?.startsWith('Bearer ')&&!h.has('cookie')&&!h.has('x-talaworks-device');
+}
+
+async function negotiated(result,started){
+  const response=await result;
+  if(response.status!==200||!response.body||response.headers.get('access-control-allow-origin')!==origin||
+     response.headers.has('set-cookie'))return response;
+  const headers=new Headers(response.headers);
+  headers.set(receiptHeader,started===undefined?'select-v1':'detail-v1;ms='+Math.max(0,Date.now()-started));
+  headers.append('Access-Control-Expose-Headers',receiptHeader);
+  return new Response(response.body,{status:200,headers});
+}
+
+function selectedReceipt(request,path,accept,dispatch){
+  const match=selection.exec(accept);
+  if(!match||!eligible(request,path)){
+    return new Response(null,{status:400,headers:{'cache-control':'no-store'}});
+  }
+  const started=Date.now();
+  const headers=new Headers(request.headers);
+  headers.set('Accept',applicantProfile);
+  const detail=new Request(api+path+'/'+match[1]+'/'+match[2],{headers,signal:request.signal,redirect:'manual'});
+  return negotiated(compatibleResponse(true,()=>dispatch(detail)),started);
+}
+
 // Adapt successful list and receipt responses. Keep the original request
 // and its access checks, status, CORS headers and pagination boundaries.
 export function submissionListResponse(request, path, dispatch) {
   const staff=staffDetail.exec(path);
   const accept=request.headers.get('Accept');
   if(request.method==='GET'&&received.test(path)){
+    if(accept?.includes('tw-receipt-v1'))return selectedReceipt(request,path,accept,dispatch);
     if(accept!==applicantProfile)return compatibleResponse(false,dispatch,false,true);
     const headers=new Headers(request.headers);
     headers.set('Accept','application/json;profile=talaworks-closure-v1, application/json');
-    return compatibleResponse(true,()=>dispatch(new Request(request,{headers})));
+    const result=compatibleResponse(true,()=>dispatch(new Request(request,{headers})));
+    return eligible(request,path)?negotiated(result):result;
   }
   if(staff&&accept===applicantProfile)return compatibleResponse(true,dispatch);
   if ((request.method==='GET'&&applicantHistory.test(path))||
