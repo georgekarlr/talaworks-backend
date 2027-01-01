@@ -7,12 +7,12 @@ import {connectPartner} from '../src/bridge/partner.ts';
 
 // Isolated authorization server. The injected transport maps only this exact
 // test origin to loopback. Production clients use normal HTTPS and pinned URLs.
-export async function providerFixture(registry,scope,role,permissions,subject,partnerTransport=registry.api){
+export async function providerFixture(registry,scope,role,permissions,subject,partnerTransport=registry.api,managed=false){
   const clientId=randomUUID(),password=randomUUID(),integrationId=randomUUID();
   const issuer='https://issuer.invalid/'+integrationId;
   const redirectUri='https://portal.invalid/complete';
   const endpoints={authorization:issuer+'/authorize',token:issuer+'/token',jwks:issuer+'/keys'};
-  const broker=await generateKeyPair('ES256'),client=await generateKeyPair('ES256');
+  const broker=await generateKeyPair('ES256',{extractable:managed}),client=await generateKeyPair('ES256');
   const tenant='office';
   const authority={keys:await generateKeyPair('ES256'),kid:randomUUID(),claims:{},metadata:{},exchanges:0};
   const {db,access,now,seconds}=registry;
@@ -70,7 +70,7 @@ export async function providerFixture(registry,scope,role,permissions,subject,pa
       permissions,clientKey:await exportJWK(client.publicKey),
       ...(permissions.includes('events')?{webhook:'https://partner.invalid/events'}:{})}};
   const provider=await openProvider(config);
-  await provider.register();
+  if(!managed)await provider.register();
   const callback=async(binding,principalId)=>{
     const url=await provider.begin(binding,principalId);
     const response=await send(new Request(url,{redirect:'manual'}));
@@ -94,7 +94,10 @@ export async function providerFixture(registry,scope,role,permissions,subject,pa
     return connectPartner({base:access.base,integrationId,redirectUri,signingKey:client.privateKey,
       ...proof,now,send:partnerTransport});
   }
-  return {authority,provider,config,callback,finish,enroll,connect,close(){
+  return {authority,provider,config,callback,finish,enroll,connect,
+    ...(managed?{send,exchange:proof=>connectPartner({base:access.base,integrationId,redirectUri,
+      handoff:proof.handoff,nonce:proof.nonce,signingKey:client.privateKey,now,send:partnerTransport})}:{}),
+    close(){
     server.closeAllConnections();
     return new Promise(resolve=>server.close(resolve));
   }};

@@ -1,5 +1,5 @@
 import {commitNative,confirm,resume,selectIntent,type NativeTransactions,type Intent} from './recovery.ts';
-import {allows,BridgeError,conflict,deny,digest,exact,invalid,object,one,uuid,
+import {allows,canonical,BridgeError,conflict,deny,digest,exact,invalid,object,one,uuid,
   type Database,type Delegation,type Role} from './policy.ts';
 
 type Document={attachmentId:string;slotId:string;label:string;bytes:number;mime:string;available:boolean};
@@ -73,12 +73,6 @@ export async function openCase(d:Delegation,id:string,resolve:ResolveNative,sign
 }
 
 type Session={db:Database;atomic?:NativeTransactions;d:Delegation;now:()=>number;recheck:()=>Promise<void>;signal:AbortSignal;reload:()=>ReturnType<typeof openCase>};
-function canonical(value:unknown):string{
-  if(Array.isArray(value))return '['+value.map(canonical).join(',')+']';
-  if(object(value))return '{'+Object.keys(value).sort().map(k=>JSON.stringify(k)+':'+canonical(value[k])).join(',')+'}';
-  return JSON.stringify(value);
-}
-
 export async function execute(session:Session,opened:Awaited<ReturnType<typeof openCase>>,key:string|null,input:unknown){
   const {db,d,now,recheck,signal}=session;
   const {original}=opened;

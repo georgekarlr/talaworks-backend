@@ -17,7 +17,7 @@ export async function connectPartner(options:{
   const clientAssertion=await new SignJWT({nonce}).setProtectedHeader({alg:'ES256',typ:'talabridge-client+jwt'})
     .setIssuer(integrationId).setSubject(integrationId).setAudience(base+'/exchange').setJti(randomUUID())
     .setIssuedAt(now).setExpirationTime(now+60).sign(signingKey);
-  const response=await send(new Request(base+'/exchange',{method:'POST',redirect:'error',signal,
+  const response=await send(new Request(base+'/exchange',{method:'POST',redirect:'manual',signal,
     cache:'no-store',credentials:'omit',headers:{'content-type':'application/json'},
     body:JSON.stringify({integrationId,redirectUri,clientAssertion,handoff})}));
   if(!response.ok||response.redirected)unauthenticated();
@@ -30,7 +30,7 @@ export async function connectPartner(options:{
     const headers=new Headers({authorization:'Bearer '+token});
     if(body!==undefined)headers.set('content-type','application/json');
     if(key)headers.set('idempotency-key',key);
-    return send(new Request(base+path,{method,signal:cancel,cache:'no-store',redirect:'error',credentials:'omit',headers,body}));
+    return send(new Request(base+path,{method,signal:cancel,cache:'no-store',redirect:'manual',credentials:'omit',headers,body}));
   }
   async function request(path:string,init:{signal:AbortSignal;body?:string;key?:string}){
     if(!token)unauthenticated();
@@ -45,7 +45,7 @@ export async function connectPartner(options:{
     active.throwIfAborted();
     const res=await call(path,write?'POST':'GET',active,init.body,init.key);
     active.throwIfAborted();
-    if(res.redirected)unauthenticated();
+    if(res.redirected||res.status>=300&&res.status<400)unauthenticated();
     return res;
   }
   async function close(){

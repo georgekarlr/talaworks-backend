@@ -144,7 +144,7 @@ test('webhook leases retry, verify, deduplicate, reject forgeries and discard st
   const deliveries:string[]=[];
   let available=false,refresh=0;
   const send=async(req:Request)=>{
-    assert.equal(req.redirect,'error');
+    assert.equal(req.redirect,'manual');
     assert.equal(req.url,p.c.webhook);
     deliveries.push(await req.text());
     return new Response(null,{status:available?204:503});

@@ -10,8 +10,7 @@ import type {ResolveNative} from '../src/bridge/applications.ts';
 
 export const base='https://bridge.invalid/bridge/v1';
 export const keypair=()=>generateKeyPair('ES256');
-export async function partnerFixture(resolve:ResolveNative){
-  const db=new PGlite();
+export async function partnerFixture(resolve:ResolveNative,db=new PGlite()){
   await db.exec(await readFile(new URL('../src/bridge/schema.sql',import.meta.url),'utf8'));
   const state={time:Date.UTC(2027,0,1),consent:true,authAge:0,admit:true};
   const now=()=>state.time;

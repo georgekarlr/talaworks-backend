@@ -1,7 +1,7 @@
 import {createHash,randomBytes,randomUUID} from 'node:crypto';
 import {createLocalJWKSet,exportJWK,jwtVerify,SignJWT} from 'jose';
 import {digest,https,issuerUrl,invalid,label,object,one,unauthenticated,uuid,
-  type Database,type Registration,type PublicKey} from './policy.ts';
+  type Database,type Query,type Registration,type PublicKey} from './policy.ts';
 import type {Transport} from './partner.ts';
 import type {Access} from './access.ts';
 
@@ -20,7 +20,7 @@ const supports=(list:unknown,s:string)=>Array.isArray(list)&&list.includes(s);
 
 async function json(send:Transport,url:string,init:RequestInit={}){
   try{
-    const response=await send(new Request(url,{...init,credentials:'omit',redirect:'error',
+    const response=await send(new Request(url,{...init,credentials:'omit',redirect:'manual',
       signal:AbortSignal.timeout(8000),cache:'no-store'}));
     if(!response.ok||response.redirected||!response.body)unauthenticated();
     const reader=response.body.getReader();
@@ -41,8 +41,8 @@ async function json(send:Transport,url:string,init:RequestInit={}){
 // A confidential OIDC broker translates a verified ID token into the existing
 // proof format. Its scoped signing key never leaves this trusted host. Provision
 // only from reviewed operator configuration, never from a callback or discovery.
-export async function openProvider(options:ProviderOptions){
-  const {db,access,clientId,secret,tenantClaim,algorithm,send=fetch}=options;
+export async function providerRegistration(options:ProviderOptions){
+  const {access,clientId,tenantClaim,algorithm}=options;
   const {publicKey,privateKey}=options.broker;
   const c=structuredClone(options.client);
   const {issuer,integrationId,redirectUri}=c;
@@ -53,7 +53,16 @@ export async function openProvider(options:ProviderOptions){
        !https(url).search&&!url.includes('?'))||new Set([authorization,token,jwks]).size!==3)invalid();
   const issuerKey=await exportJWK(publicKey) as PublicKey;
   if(issuerKey.kty!=='EC'||issuerKey.crv!=='P-256'||publicKey.type!=='public'||privateKey.type!=='private')invalid();
-  const registration={...c,issuerKey};
+  return {...c,issuerKey};
+}
+
+export async function openProvider(options:ProviderOptions){
+  const {db,access,clientId,secret,tenantClaim,algorithm,send=fetch}=options;
+  const {privateKey}=options.broker;
+  const {authorization,token,jwks}=options.endpoints;
+  const registration=await providerRegistration(options);
+  const c=registration;
+  const {issuer,integrationId,redirectUri}=c;
   const profile=digest(JSON.stringify([issuer,integrationId,clientId,tenantClaim,algorithm,authorization,token,jwks,redirectUri]));
   const metadata=await json(send,issuer.replace(/\/$/,'')+'/.well-known/openid-configuration');
   if(metadata.issuer!==issuer||metadata.authorization_endpoint!==authorization||
@@ -90,7 +99,7 @@ export async function openProvider(options:ProviderOptions){
       code_challenge_method:'S256',max_age:linkPrincipal?'60':'300',...(linkPrincipal?{prompt:'login'}:{})}).toString();
     return url.href;
   }
-  async function finish(binding:string,callback:string){
+  async function finish(binding:string,callback:string,requestGrant=false){
     if(!label(binding)||binding.length<32||callback.length>8192)unauthenticated();
     const target=https(callback);
     const params=target.searchParams;
@@ -128,8 +137,8 @@ export async function openProvider(options:ProviderOptions){
       .setProtectedHeader({alg:'ES256',typ:flow.principal?'talabridge-link+jwt':'talabridge-handoff+jwt'})
       .setIssuer(issuer).setSubject(p.sub).setAudience(c.audience).setJti(nonce).setIssuedAt(now)
       .setExpirationTime(Math.min(now+60,p.exp!)).sign(privateKey);
-    if(flow.principal)return {kind:'linked' as const,identityId:await access.admin.link(integrationId,flow.principal,handoff)};
+    if(flow.principal)return {kind:'linked' as const,identityId:await access.admin.link(integrationId,flow.principal,handoff,requestGrant)};
     return {kind:'handoff' as const,handoff,nonce};
   }
-  return {register:()=>access.admin.register(registration),begin,finish};
+  return {registration:()=>structuredClone(registration),register:(tx?:Query)=>access.admin.register(registration,tx),begin,finish};
 }

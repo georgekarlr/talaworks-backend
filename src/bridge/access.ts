@@ -1,7 +1,7 @@
 import {importJWK,jwtVerify,type JWTPayload} from 'jose';
 import {randomBytes,randomUUID} from 'node:crypto';
 import {redeemBridgeHandoff,type VerifiedHandoff} from '../domain/bridge-handoff.ts';
-import {deny,digest,exact,https,issuerUrl,invalid,label,one,permissions,unauthenticated,uuid,
+import {conflict,deny,digest,exact,https,issuerUrl,invalid,label,one,permissions,unauthenticated,uuid,
   type Database,type Delegation,type PublicKey,type Query,type Registration} from './policy.ts';
 
 type Identity=Pick<VerifiedHandoff,'issuer'|'tenant'|'subject'>;
@@ -56,7 +56,7 @@ const maxSessionSeconds=300;
 // confirmNative must reauthenticate an independent native sign-in method and
 // collect consent for this exact identity and operation on a trusted surface.
 export function createAccess(db:Database,base:string,confirmNative:(
-  identity:Identity,operation:'link'|'unlink',principalId:string
+  identity:Identity,operation:'link'|'unlink',principalId:string,client?:Readonly<Registration>
 )=>Promise<LinkConfirmation>,clock:()=>number=Date.now){
   const origin=https(base);
   if(origin.pathname!=='/bridge/v1'||base.includes('?'))invalid();
@@ -68,14 +68,14 @@ export function createAccess(db:Database,base:string,confirmNative:(
     if(!row)unauthenticated();
     return row.registration;
   }
-  async function confirm({issuer,tenant,subject}:Identity,op:'link'|'unlink',id:string){
-    const auth=await confirmNative({issuer,tenant,subject},op,id);
+  async function confirm({issuer,tenant,subject}:Identity,op:'link'|'unlink',id:string,registration?:Registration){
+    const auth=await confirmNative({issuer,tenant,subject},op,id,registration);
     const age=now()-auth.authenticatedAt;
     if(!uuid(id)||auth.principalId!==id||auth.consented!==true||
        !Number.isSafeInteger(auth.authenticatedAt)||age<0||age>60000)deny();
   }
   const admin={
-    async register(input:Registration){
+    async register(input:Registration,tx:Query=db){
       const c=structuredClone(input);
       if(!exact(c,['issuer','tenant','audience','integrationId','organizationId','groupId','role',
         'redirectUri','clientKey','issuerKey','permissions',...(c.webhook?['webhook']:[])])||
@@ -87,21 +87,30 @@ export function createAccess(db:Database,base:string,confirmNative:(
       if(c.permissions.includes('events')!==!!c.webhook)invalid();
       await key(c.clientKey);await key(c.issuerKey);
       if(c.clientKey.x===c.issuerKey.x&&c.clientKey.y===c.issuerKey.y)invalid();
-      await db.query('INSERT INTO talabridge.clients(id,registration) VALUES($1,$2)',[c.integrationId,JSON.stringify(c)]);
+      const added=await one(tx,'INSERT INTO talabridge.clients(id,registration) VALUES($1,$2) ON CONFLICT DO NOTHING RETURNING id',[c.integrationId,JSON.stringify(c)]);
+      if(!added)conflict();
     },
-    async link(integrationId:string,principalId:string,token:string){
+    async link(integrationId:string,principalId:string,token:string,requestGrant=false){
       const c=await client(integrationId);
       const p=await proofFor(c,token,'talabridge-link+jwt',now(),principalId);
-      await confirm(p,'link',principalId);
-      const id=randomUUID();
-      await db.transaction(async tx=>{
+      await confirm(p,'link',principalId,c);
+      return db.transaction(async tx=>{
         await client(integrationId,tx);
         await useProof(tx,p,now());
-        const added=await one(tx,`INSERT INTO talabridge.links(id,issuer,tenant,subject,principal,linked_at)
-          VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING RETURNING id`,[id,p.issuer,p.tenant,p.subject,principalId,now()]);
-        if(!added)deny();
+        const added=await one<{id:string}>(tx,`INSERT INTO talabridge.links(id,issuer,tenant,subject,principal,linked_at)
+          VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING RETURNING id`,[randomUUID(),p.issuer,p.tenant,p.subject,principalId,now()]);
+        if(!requestGrant)return added?.id??deny();
+        // Reuse only the same independently confirmed principal. Each client needs its own consent.
+        const identity=added??await one<{id:string}>(tx,`SELECT id FROM talabridge.links WHERE issuer=$1 AND tenant=$2
+          AND subject=$3 AND principal=$4 AND NOT revoked FOR UPDATE`,[p.issuer,p.tenant,p.subject,principalId]);
+        if(!identity)deny();
+        const pending=await one(tx,`INSERT INTO talabridge.enrollments(client,identity_id,requested_at) VALUES($1,$2,$3)
+          ON CONFLICT (client,identity_id) DO UPDATE SET id=gen_random_uuid(),requested_at=excluded.requested_at,grant_id=NULL
+          WHERE NOT EXISTS (SELECT 1 FROM talabridge.grants g WHERE g.client=$1 AND g.identity_id=$2
+            AND NOT g.revoked AND g.expires_at>$3) RETURNING id`,[integrationId,identity.id,now()]);
+        if(!pending)conflict();
+        return identity.id;
       });
-      return id;
     },
     async unlink(id:string){
       const entry=await one<Identity&{principal:string}>(db,`SELECT issuer,tenant,subject,principal
@@ -110,13 +119,13 @@ export function createAccess(db:Database,base:string,confirmNative:(
       await confirm(entry,'unlink',entry.principal);
       await db.query('UPDATE talabridge.links SET revoked=true WHERE id=$1',[id]);
     },
-    async grant(integrationId:string,identityId:string,names:string[],expiresAt:number){
+    async grant(integrationId:string,identityId:string,names:string[],expiresAt:number,tx:Query=db){
       const granted=[...names];
-      const c=await client(integrationId);
+      const c=await client(integrationId,tx);
       permissions(c.role,granted);
       if(!granted.every(n=>c.permissions.includes(n))||!Number.isSafeInteger(expiresAt)||expiresAt<=now())deny();
       const id=randomUUID();
-      const row=await one(db,`INSERT INTO talabridge.grants(id,client,identity_id,permissions,expires_at)
+      const row=await one(tx,`INSERT INTO talabridge.grants(id,client,identity_id,permissions,expires_at)
         SELECT $1,$2,id,$3,$4 FROM talabridge.links WHERE id=$5 AND NOT revoked AND issuer=$6 AND tenant=$7
         RETURNING id`,[id,c.integrationId,granted,expiresAt,identityId,c.issuer,c.tenant]);
       if(!row)deny();

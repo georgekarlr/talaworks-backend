@@ -7,7 +7,7 @@ const headers={'cache-control':'private, no-store','x-content-type-options':'nos
 const json=(v:unknown,status=200)=>Response.json(v,{status,headers});
 const hidden=()=>json({error:'hidden'},404);
 const limit=65536;
-async function body(request:Request){
+export async function readBridgeBody(request:Request){
   if(request.headers.get('content-type')?.split(';')[0].trim()!=='application/json'||!request.body)invalid();
   const reader=request.body.getReader();
   const decoder=new TextDecoder('utf-8',{fatal:true});
@@ -23,7 +23,7 @@ async function body(request:Request){
   }catch(e){if(e instanceof BridgeError)throw e;return invalid();}
 }
 
-function failure(e:unknown){
+export function bridgeFailure(e:unknown){
   if(e instanceof BridgeError)return json({error:e.message},e.status);
   const code=object(e)?e.code:null;
   if(code==='denied')return hidden();
@@ -46,7 +46,7 @@ export function createPartnerApi({db,access,resolve,admit,atomic}:{
       if(url.search||url.hash||!request.url.startsWith(access.base+'/'))return hidden();
       if(!await admit(request))return json({error:'limited'},429);
       const path=request.url.slice(access.base.length);
-      if(path==='/exchange'&&method==='POST')return json(await access.exchange(await body(request) as Exchange));
+      if(path==='/exchange'&&method==='POST')return json(await access.exchange(await readBridgeBody(request) as Exchange));
       const token=request.headers.get('authorization')?.match(/^Bearer ([a-zA-Z0-9_-]{43})$/)?.[1];
       if(!token)unauthenticated();
       const d=await access.resolve(token);
@@ -68,7 +68,7 @@ export function createPartnerApi({db,access,resolve,admit,atomic}:{
       const write=method==='POST'&&op==='commands'&&attachment===undefined;
       const download=method==='GET'&&op==='results'&&uuid(attachment);
       if(!read&&!write&&!download)return hidden();
-      const input=write?await body(request):undefined;
+      const input=write?await readBridgeBody(request):undefined;
       const reload=()=>openCase(d,id,resolve,signal);
       const opened=await reload();
       if(download){
@@ -84,6 +84,6 @@ export function createPartnerApi({db,access,resolve,admit,atomic}:{
         request.headers.get('idempotency-key'),input):opened.record;
       await recheck();
       return json(result);
-    }catch(e){return failure(e);}
+    }catch(e){return bridgeFailure(e);}
   };
 }

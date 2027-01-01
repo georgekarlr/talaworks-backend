@@ -15,8 +15,7 @@ function functions(file,...names){
   return text.slice(start,end+3);
  }).join('\n');
 }
-export async function approvalFixture(required=true,documentCount=1){
- const db=new PGlite();
+export async function approvalFixture(required=true,documentCount=1,db=new PGlite()){
  const owner=randomUUID(),manager=randomUUID();
  let id,receipt;
  const [org,group,field,applicant,approver,processor,other,slot,destination]=Array.from({length:9},()=>randomUUID());

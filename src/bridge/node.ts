@@ -32,11 +32,13 @@ export function partnerListener(base:string,handle:Transport):RequestListener{
     const active=new AbortController();
     res.once('close',()=>{if(!res.writableFinished)active.abort();});
     try{
-      if(!req.url?.startsWith('/bridge/v1/')||!['POST','GET','DELETE'].includes(req.method??'')){
+      const route=req.url;
+      if(!route||!(route.startsWith('/bridge/v1/')||/^\/api\/v1\/organizations\/[0-9a-f-]+\/talabridge$/.test(route))||
+         !['POST','GET','DELETE'].includes(req.method??'')||req.headers.cookie||new URL(origin+route).href!==origin+route){
         res.writeHead(404).end();return;
       }
       const headers=new Headers();
-      for(const name of ['content-type','authorization','idempotency-key']){
+      for(const name of ['content-type','authorization','idempotency-key','x-talaworks-contract','origin']){
         const values=req.headersDistinct[name];
         if(values&&values.length!==1){res.writeHead(400).end();return;}
         if(values)headers.set(name,values[0]);

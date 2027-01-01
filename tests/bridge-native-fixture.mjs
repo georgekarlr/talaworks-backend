@@ -11,8 +11,8 @@ function section(name,start,end){
   return text.slice(i,j);
 }
 
-export async function nativeFixture(){
-  const f=await approvalFixture(null);
+export async function nativeFixture(database){
+  const f=await approvalFixture(null,1,database);
   const {db,org,group,processor,approver,applicant,owner}=f;
   try{
     await db.exec(`begin;

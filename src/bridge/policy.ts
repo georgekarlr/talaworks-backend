@@ -57,3 +57,10 @@ export function issuerUrl(value:string){
 export async function one<T extends Record<string,unknown>>(db:Query,sql:string,params:unknown[]){
   return (await db.query<T>(sql,params)).rows[0];
 }
+
+// The same reviewed profile can be served by different runtimes. Object key order is immaterial.
+export function canonical(value:unknown):string{
+  if(Array.isArray(value))return '['+value.map(canonical).join(',')+']';
+  if(object(value))return '{'+Object.keys(value).sort().map(k=>JSON.stringify(k)+':'+canonical(value[k])).join(',')+'}';
+  return JSON.stringify(value);
+}

@@ -38,7 +38,7 @@ export async function deliverNext({db,access,resolve,signingKey,send}:{
     if(!current||!allows(current,'events')||!allows(current,row.action)||current.registration.webhook!==webhook)
       return finish('denied');
     signal.throwIfAborted();
-    const result=await send(new Request(webhook,{method:'POST',redirect:'error',credentials:'omit',signal,
+    const result=await send(new Request(webhook,{method:'POST',redirect:'manual',credentials:'omit',signal,
       headers:{'content-type':'application/jwt'},body:token}));
     if(result.ok&&!result.redirected)return finish('sent');
   }catch(e){

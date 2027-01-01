@@ -4,6 +4,56 @@
 
 Use these instructions for the server-side OpenID Connect profile. The partner backend retains its existing skin, SDK controls and navigation. The user authenticates on the provider's hosted page. Linking needs a separate native account confirmation and explicit consent for the displayed issuer, tenant and group.
 
+## Managed registration
+
+Use this path for an owner-managed connection. It replaces the one-time manual register and grant calls below. The public partner API stays at v1. The owner command lives on the authenticated native API. The default application keeps the controls unavailable until the gateway advertises support.
+
+1. Review the provider settings below. Register the exact HTTPS callback on the portal, store secrets and the broker key on the trusted host, and approve one organization, group, role and permission ceiling. Require a separate registration for each role. The owner can neither change destinations nor submit key material.
+2. Install [the schema](../src/bridge/schema.sql) in a fresh private registry. An existing registry with recovery support needs [the management upgrade](../src/bridge/upgrade-management.sql) once. Apply the recovery upgrade first if the registry predates provider support. Use separate database roles and pools for native and registry operations.
+3. Prepare an [approved partner](../src/bridge/management.ts) from the operator configuration. Choose a unique integration UUID and keep the reviewed registration immutable. Retain its public description until the owner revokes it. Discovery runs at registration and sign-in. An unavailable identity provider does not prevent revocation.
+4. Mount [the portal login handlers](../src/bridge/host.ts) at POST `/bridge/v1/onboarding/{integrationId}/link`, POST `/bridge/v1/onboarding/{integrationId}/sign-in` and the exact registered GET callback. Route each callback to its approved profile. Keep the binding in a protected server session. Validate CSRF and the session in `session`, including ownership of the initiated profile. Bind `confirmNative` to that request and verify fresh native authentication, a usable independent sign-in method and specific consent for the identity and registration. Deliver sign-in proofs only to the confidential client through `signedIn`. The final redirect is fixed and carries no code or proof. Do not log query strings or sensitive headers.
+5. Serve [the bridge host](../src/bridge/host.ts) behind admission controls. In Node, pass it to `partnerListener`. For Workers, use [bridgeWorker](../src/bridge/worker.ts) with request-local resources, Node compatibility and private PostgreSQL bindings. Use separate native and registry pools. Close both after each request. A portal login handler needs its own trusted session host. Never use the cookie-free partner listener as the browser's login host.
+6. Wrap the native API transport with [withPartnerManagement](../src/bridge/gateway.ts) after native capability projection. Set the exact API and frontend origins and bind the private bridge service. Keep this wrapper unconfigured until the deployment passes the checklist. Use `nativeOwner` with the trusted native organization endpoint. The directory callback must resolve a display name and current eligibility from native account, group, membership, seat and subscription rules. Never use browser-supplied identities, email matches or fixture authorization.
+7. Register from **Integrations**. Complete a consented portal link and review the request in the intended organization. Confirm a minimal grant, a denied command, a permission change and a revoked session. Verify callback delivery and denial after revocation. Confirm all roles against the deployment's billing, storage and membership policies before admitting users.
+
+```ts
+import {approvedPartner, nativeOwner} from '../src/bridge/management.ts'
+import {createBridgeHost, createLoginRoutes} from '../src/bridge/host.ts'
+import {partnerListener} from '../src/bridge/node.ts'
+import {withPartnerManagement} from '../src/bridge/gateway.ts'
+
+const partner = await approvedPartner(displayName, groupName, providerOptions)
+const management = {
+  partners: [partner],
+  owner: nativeOwner(apiOrigin, trustedNativeFetch),
+  person: readNativeDirectory
+}
+const options = {db, access, ...nativeTransactions, admit, management}
+const bridge = createBridgeHost(options)
+const privateListener = partnerListener(access.base, bridge)
+const portal = createLoginRoutes({partner, session, signedIn, returnUrl})
+const api = withPartnerManagement(trustedNativeFetch, {
+  origin: apiOrigin, site: frontendOrigin, service: bridge
+})
+```
+
+### Owner commands
+
+POST `/api/v1/organizations/{organizationId}/talabridge` with native bearer authentication, JSON and `X-TalaWorks-Contract: 2026-11-30.v1`. The body always contains `expectedActor`. Mutations also need `client`, the current profile `revision` and `confirm: true`. An authenticated owner must match the selected organization. No partner proof authorizes management.
+
+| Action | Additional input | Effect |
+| --- | --- | --- |
+| `list` | None | Show reviewed registrations and consented accounts for this organization. |
+| `register` | None | Check provider metadata and keys and create one immutable registration. |
+| `grant` | `enrollment`, `permissions`, `minutes` | Approve a request within 24 hours for 60, 1440, 10080 or 43200 minutes. |
+| `replace` | `enrollment`, `grantId`, `permissions` | Retire existing sessions and issue a new grant with the same expiry. |
+| `revoke_grant` | `enrollment`, `grantId` | End this account's access. A new request requires fresh consent. |
+| `revoke_client` | None | Revoke the registration and all grants permanently. |
+
+Management changes and audit records commit together. Verify the returned organization and actor. Refresh after a conflict or an uncertain result before issuing another command. A grant always includes `read`. Sending messages needs conversation access and acknowledgment needs result access. The enrollment reference identifies a specific request. Revocation does not remove the user's native identity or delete a case.
+
+To stop new onboarding, withdraw the gateway capability and disable portal starts. To end existing access, revoke the grant or client first, then verify session and event denial. Keep the journal, confirmations and audit history for reconciliation.
+
 ## Connect an approved provider
 
 1. Obtain the approved HTTPS issuer, exact authorization, token and JWKS endpoints, client ID, redirect URI, tenant claim and expected value. Register a confidential authorization-code client at the provider. This profile requires S256, `client_secret_basic`, an ID token signed with ES256 or RS256, a key ID, a single audience, `nonce` and `auth_time`. Check that discovery advertises the required methods. Keep secrets in the host's secret manager.
@@ -94,4 +144,4 @@ do {
 
 ## Verification scope
 
-Run `node --experimental-strip-types --test tests/bridge-*.test.ts`, then the [paired SDK checks](https://github.com/georgekarlr/talaworks/blob/main/src/sdk/README.md#run-the-paired-checks). The issuer and partner listener use loopback. The two databases are separate disposable PostgreSQL instances. Native business functions run against fictional accounts, fixture billing and a temporary document store. The tests do not install a live provider, deploy a public endpoint or write production records.
+Run `node --experimental-strip-types --test tests/bridge-*.test.ts`, then the [paired SDK checks](https://github.com/georgekarlr/talaworks/blob/main/src/sdk/README.md#run-the-paired-checks). The issuer and partner listener use loopback. The paired runtime tests use two disposable databases inside a temporary PostgreSQL cluster. Native business functions run against fictional accounts, fixture billing and a temporary document store. The tests do not install a live provider, deploy a public endpoint or write production records.
