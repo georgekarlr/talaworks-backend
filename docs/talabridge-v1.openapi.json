@@ -201,7 +201,7 @@
     "/applications/{id}/commands": {
       "post": {
         "summary": "Apply one command",
-        "description": "Requires read and an explicit action grant. Use the current validator. Retry the same logical request with the same key and body. A completed retry returns the fresh authorized view. An uncertain write stays blocked for reconciliation.",
+        "description": "Requires read and an explicit action grant. Use the current validator. Retry the same logical request with the same key and body. A completed retry returns the fresh authorized view. The transactional profile checks durable confirmation before retrying. Ambiguous writes through the HTTP-only adapter stay blocked for manual reconciliation.",
         "requestBody": {
           "required": true,
           "content": {

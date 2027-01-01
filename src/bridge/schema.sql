@@ -5,6 +5,17 @@ REVOKE ALL ON SCHEMA talabridge FROM PUBLIC;
 CREATE TABLE talabridge.clients (
   id uuid PRIMARY KEY, registration jsonb NOT NULL, revoked boolean NOT NULL DEFAULT false
 );
+CREATE TABLE talabridge.oidc_flows (
+  state_digest text PRIMARY KEY,
+  binding_digest text NOT NULL,
+  profile text NOT NULL,
+  client uuid NOT NULL REFERENCES talabridge.clients,
+  nonce text NOT NULL,
+  verifier text NOT NULL,
+  principal uuid,
+  expires_at bigint NOT NULL
+);
+CREATE INDEX oidc_expiry ON talabridge.oidc_flows(expires_at);
 CREATE TABLE talabridge.links (
   id uuid PRIMARY KEY, issuer text NOT NULL, tenant text NOT NULL, subject text NOT NULL,
   principal uuid NOT NULL, linked_at bigint NOT NULL, revoked boolean NOT NULL DEFAULT false
@@ -29,8 +40,12 @@ CREATE TABLE talabridge.commands (
   client uuid NOT NULL REFERENCES talabridge.clients, principal uuid NOT NULL,
   intent uuid NOT NULL, fingerprint text NOT NULL, application uuid NOT NULL,
   action text NOT NULL, started_at bigint NOT NULL, completed_at bigint, receipt uuid,
+  operation uuid UNIQUE NOT NULL DEFAULT gen_random_uuid(),
+  native_atomic boolean NOT NULL DEFAULT false, grant_id uuid REFERENCES talabridge.grants,
   PRIMARY KEY(client,principal,intent)
 );
+CREATE INDEX pending_confirmations ON talabridge.commands(operation)
+  WHERE completed_at IS NULL AND native_atomic;
 CREATE TABLE talabridge.events (
   id uuid PRIMARY KEY, sequence bigint GENERATED ALWAYS AS IDENTITY UNIQUE,
   grant_id uuid NOT NULL REFERENCES talabridge.grants, application uuid NOT NULL,

@@ -1,6 +1,6 @@
 # TalaBridge v1 partner integration
 
-[OpenAPI contract](talabridge-v1.openapi.json) · [Isolated tests](../tests/bridge-partner.test.ts) · [Partner example](../tests/partner-fixture.ts)
+[Provider onboarding and recovery](talabridge-onboarding.md) · [OpenAPI contract](talabridge-v1.openapi.json) · [Isolated tests](../tests/bridge-partner.test.ts) · [Partner example](../tests/partner-fixture.ts)
 
 This development profile resumes existing interactive applications. It uses the native application lifecycle for every read and write. Importing it does not mount an endpoint, run a migration, create a client or enable registration on Pages or Workers. The SDK and the partner backend must use the same contract.
 
@@ -65,9 +65,9 @@ await session.close()
 
 Every grant requires `read`. Applicant actions are `advance`, `submit`, `resubmit`, `continue`, `decline` and `acknowledge`. Applicant `results` permits available released documents and is required for acknowledgment. Staff actions are `start_review`, `request_correction`, `handover`, `approve`, `approve_release`, `reject` and `close`. Both roles may receive `messages` for the current conversation, `message` to send with that permission, and `events` for their own confirmed commands. Record ownership, current task, independent review, visibility, eligibility and document checks still apply. Service discovery, new drafts, upload and output preparation stay in the native application.
 
-Use the returned `validator` and one UUID `Idempotency-Key` per confirmed command. The validator covers revision, current permissions, assignment and output changes. Retry with the same key, validator and JSON values. A confirmed duplicate returns a fresh authorized read. A changed intent returns 409. Refresh after any conflict. A pending or ambiguous result requires reconciliation. Never blindly repeat a write with a new key. No answers, messages or file bytes are stored in the request journal.
+Use the returned `validator` and one UUID `Idempotency-Key` per confirmed command. The validator covers revision, current permissions, assignment and output changes. Retry with the same key, validator and JSON values. A confirmed duplicate returns a fresh authorized read. A changed intent returns 409. Refresh after any conflict. A pending result requires a confirmation lookup or manual review, depending on the configured adapter. Never blindly repeat a write with a new key. No answers, messages or file bytes are stored in the request journal.
 
-The journal reserves an intent before invoking the native API. The confirmation and event are committed together in the bridge database. The native write uses a separate transaction. A crash between native commit and confirmation leaves a pending intent. Review the native receipt and history before recovering that row. Atomic publication with the native business transaction and automated recovery of pending intents remain live deployment prerequisites.
+The journal reserves an intent before invoking the native API. The [two-database adapter](talabridge-onboarding.md#recover-across-two-databases) commits a confirmation with the native change. The bridge uses it to finish the journal and queue an event together. Recovery sweeps read confirmations without resubmitting commands. The HTTP-only path has no native confirmation record. Review ambiguous writes from that path against the native receipt and history.
 
 ## Delivery
 

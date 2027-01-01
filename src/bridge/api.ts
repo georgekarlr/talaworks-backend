@@ -1,3 +1,4 @@
+import type {NativeTransactions} from './recovery.ts';
 import type {Access,Exchange} from './access.ts';
 import {openCase,execute,type ResolveNative} from './applications.ts';
 import {allows,BridgeError,deny,invalid,object,unauthenticated,uuid,type Database} from './policy.ts';
@@ -34,7 +35,8 @@ function failure(e:unknown){
 
 // This factory is opt-in. It never forwards native tokens or accepts browser cookies.
 // The trusted host supplies ingress limits, PostgreSQL and the native principal resolver.
-export function createPartnerApi({db,access,resolve,admit}:{
+export function createPartnerApi({db,access,resolve,admit,atomic}:{
+  atomic?:NativeTransactions;
   db:Database;access:Access;resolve:ResolveNative;admit:(request:Request)=>Promise<boolean>
 }){
   return async(request:Request):Promise<Response>=>{
@@ -78,7 +80,7 @@ export function createPartnerApi({db,access,resolve,admit}:{
         await recheck();
         return new Response(blob,{headers:{...headers,'content-type':'application/octet-stream','content-disposition':'attachment'}});
       }
-      const result=write?await execute({db,d,now:access.now,recheck,signal,reload},opened,
+      const result=write?await execute({db,d,atomic,now:access.now,recheck,signal,reload},opened,
         request.headers.get('idempotency-key'),input):opened.record;
       await recheck();
       return json(result);

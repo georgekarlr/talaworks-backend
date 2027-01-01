@@ -48,6 +48,12 @@ export function https(value:string){
   if(url.protocol!=='https:'||url.href!==value||url.username||url.password||value.includes('#'))invalid();
   return url;
 }
+// OIDC root issuers may omit the final slash. Preserve the exact issuer claim.
+export function issuerUrl(value:string){
+  if(!label(value)||value.includes('?'))invalid();
+  const url=https(/^https:\/\/[^/]+$/.test(value)?value+'/':value);
+  return url;
+}
 export async function one<T extends Record<string,unknown>>(db:Query,sql:string,params:unknown[]){
   return (await db.query<T>(sql,params)).rows[0];
 }

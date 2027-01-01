@@ -1,7 +1,7 @@
 import {importJWK,jwtVerify,type JWTPayload} from 'jose';
 import {randomBytes,randomUUID} from 'node:crypto';
 import {redeemBridgeHandoff,type VerifiedHandoff} from '../domain/bridge-handoff.ts';
-import {deny,digest,exact,https,invalid,label,one,permissions,unauthenticated,uuid,
+import {deny,digest,exact,https,issuerUrl,invalid,label,one,permissions,unauthenticated,uuid,
   type Database,type Delegation,type PublicKey,type Query,type Registration} from './policy.ts';
 
 type Identity=Pick<VerifiedHandoff,'issuer'|'tenant'|'subject'>;
@@ -81,7 +81,7 @@ export function createAccess(db:Database,base:string,confirmNative:(
         'redirectUri','clientKey','issuerKey','permissions',...(c.webhook?['webhook']:[])])||
         ![c.integrationId,c.organizationId,c.groupId].every(uuid)||!label(c.tenant)||
         c.audience!==base||!['applicant','staff'].includes(c.role))invalid();
-      https(c.issuer);https(c.redirectUri);
+      issuerUrl(c.issuer);https(c.redirectUri);
       permissions(c.role,c.permissions);
       if(c.webhook)https(c.webhook);
       if(c.permissions.includes('events')!==!!c.webhook)invalid();
@@ -125,6 +125,7 @@ export function createAccess(db:Database,base:string,confirmNative:(
     async revokeGrant(id:string){await db.query('UPDATE talabridge.grants SET revoked=true WHERE id=$1',[id]);},
     async revokeClient(id:string){await db.query('UPDATE talabridge.clients SET revoked=true WHERE id=$1',[id]);},
     async prune(){
+      await db.query('DELETE FROM talabridge.oidc_flows WHERE expires_at<=$1',[now()]);
       await db.query('DELETE FROM talabridge.proofs WHERE expires_at<=$1',[now()]);
       await db.query('DELETE FROM talabridge.sessions WHERE expires_at<=$1',[now()]);
     }

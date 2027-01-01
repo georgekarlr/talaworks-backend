@@ -1,4 +1,4 @@
-import {randomUUID} from 'node:crypto';
+import {commitNative,confirm,resume,selectIntent,type NativeTransactions,type Intent} from './recovery.ts';
 import {allows,BridgeError,conflict,deny,digest,exact,invalid,object,one,uuid,
   type Database,type Delegation,type Role} from './policy.ts';
 
@@ -72,8 +72,7 @@ export async function openCase(d:Delegation,id:string,resolve:ResolveNative,sign
   return {native,original,record:project(d,id,original)};
 }
 
-type Session={db:Database;d:Delegation;now:()=>number;recheck:()=>Promise<void>;signal:AbortSignal;reload:()=>ReturnType<typeof openCase>};
-type Entry={fingerprint:string;completed_at:string|null;receipt:string|null};
+type Session={db:Database;atomic?:NativeTransactions;d:Delegation;now:()=>number;recheck:()=>Promise<void>;signal:AbortSignal;reload:()=>ReturnType<typeof openCase>};
 function canonical(value:unknown):string{
   if(Array.isArray(value))return '['+value.map(canonical).join(',')+']';
   if(object(value))return '{'+Object.keys(value).sort().map(k=>JSON.stringify(k)+':'+canonical(value[k])).join(',')+'}';
@@ -82,7 +81,7 @@ function canonical(value:unknown):string{
 
 export async function execute(session:Session,opened:Awaited<ReturnType<typeof openCase>>,key:string|null,input:unknown){
   const {db,d,now,recheck,signal}=session;
-  const {native,original,record}=opened;
+  const {original}=opened;
   const id=original.submissionId;
   if(!uuid(key)||!exact(input,['validator','command'])||typeof input.validator!=='string'||
      !/^[a-f0-9]{64}$/.test(input.validator)||!object(input.command)||typeof input.command.action!=='string')invalid();
@@ -90,35 +89,53 @@ export async function execute(session:Session,opened:Awaited<ReturnType<typeof o
   if(!commands.includes(action)||!allows(d,action))deny();
   const identity=[d.registration.integrationId,d.principalId,key];
   const fingerprint=digest(canonical([id,d.grantId,input]));
-  const find=()=>one<Entry>(db,`SELECT fingerprint,completed_at,receipt FROM talabridge.commands
+  const find=()=>one<Intent>(db,'SELECT '+selectIntent+` FROM talabridge.commands
     WHERE client=$1 AND principal=$2 AND intent=$3`,identity);
-  async function replay(entry:Entry){
-    if(!entry||entry.fingerprint!==fingerprint)conflict();
-    if(!entry.completed_at)throw new BridgeError(503,'unconfirmed');
-    const latest=(await session.reload()).record;
-    if(entry.receipt&&latest.view.receiptId!==entry.receipt)conflict();
-    return latest;
-  }
-  const existing=await find();
-  if(existing)return replay(existing);
-  if(input.validator!==record.validator)conflict();
-  if(!record.view.actions.includes(action))deny();
-  // Validate the command against the exact view that produced this validator.
-  const operation=native.prepare(original,input.command,{requestId:key,beforeWrite:recheck});
+  const {atomic}=session;
+  const latest=async(entry:Intent)=>{
+    const fresh=(await session.reload()).record;
+    if(entry.receipt&&fresh.view.receiptId!==entry.receipt)conflict();
+    return fresh;
+  };
+  const prepare=(current:typeof opened)=>{
+    if(input.validator!==current.record.validator)conflict();
+    if(!current.record.view.actions.includes(action))deny();
+    return current.native.prepare(current.original,input.command,{requestId:key,beforeWrite:recheck});
+  };
+  let entry=await find();
+  if(entry&&entry.fingerprint!==fingerprint)conflict();
+  if(entry?.completed_at)return latest(entry);
+  if(entry&&(!entry.native_atomic||!atomic))throw new BridgeError(503,'unconfirmed');
+  if(entry&&atomic&&await resume(db,atomic.database,entry,now))return latest(await find());
+  const operation=prepare(opened);
   await recheck();
-  const won=await one(db,`INSERT INTO talabridge.commands(client,principal,intent,fingerprint,application,action,started_at)
-    VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING RETURNING intent`,[...identity,fingerprint,id,action,now()]);
-  if(!won)return replay(await find());
-  // Once dispatched, never automatically resend an ambiguous native write.
+  if(!entry){
+    const won=await one<Intent>(db,`INSERT INTO talabridge.commands
+      (client,principal,intent,fingerprint,application,action,started_at,grant_id,native_atomic)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT DO NOTHING RETURNING `+selectIntent,
+      [...identity,fingerprint,id,action,now(),d.grantId,!!atomic]);
+    if(!won){
+      entry=await find();
+      if(!entry||entry.fingerprint!==fingerprint)conflict();
+      if(entry.completed_at)return latest(entry);
+      if(!entry.native_atomic||!atomic)throw new BridgeError(503,'unconfirmed');
+    }else entry=won;
+  }
+  if(atomic){
+    const result=await commitNative(atomic,entry,async resolve=>{
+      await recheck();
+      const current=await openCase(d,id,resolve,signal);
+      const next=await prepare(current).run(signal);
+      project(d,id,next);
+      await recheck();
+      return next;
+    });
+    await confirm(db,entry,result,now());
+    return latest(await find());
+  }
+  // A remote HTTP mutation without a transaction witness stays blocked on ambiguity.
   const next=await operation.run(signal);
   const updated=project(d,id,next);
-  const at=now();
-  await db.transaction(async tx=>{
-    await tx.query(`UPDATE talabridge.commands SET completed_at=$4,receipt=$5
-      WHERE client=$1 AND principal=$2 AND intent=$3`,[...identity,at,next.receiptId]);
-    if(allows(d,'events'))await tx.query(`INSERT INTO talabridge.events
-      (id,grant_id,application,action,revision,created_at,next_at) VALUES($1,$2,$3,$4,$5,$6,$6)`,
-      [randomUUID(),d.grantId,id,action,next.revision,at]);
-  });
+  await confirm(db,entry,{receipt:next.receiptId,revision:next.revision},now());
   return updated;
 }
