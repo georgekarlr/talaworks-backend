@@ -4,6 +4,29 @@
 
 Use these instructions for the server-side OpenID Connect profile. The partner backend retains its existing skin, SDK controls and navigation. The user authenticates on the provider's hosted page. Linking needs a separate native account confirmation and explicit consent for the displayed issuer, tenant and group.
 
+## Check the target databases
+
+Run the [read-only database check](../scripts/check-talabridge-database.sql) before setup and again after installation or an upgrade. It reads PostgreSQL catalogs only. Use separate connections to the two databases. The example uses locally configured PostgreSQL service names so credentials stay out of command history.
+
+```sh
+for service in talaworks_native talabridge_registry
+do
+  PGSERVICE="$service" PGOPTIONS='-c default_transaction_read_only=on' \
+    psql -X -v ON_ERROR_STOP=1 -f scripts/check-talabridge-database.sql || exit 1
+done
+```
+
+Check both result rows. A successful query can still report blockers.
+
+| Connection | Required profile | Required blockers | What to check if it fails |
+| --- | --- | --- | --- |
+| TalaWorks application | `native` | `{}` | Application functions, group columns and the private confirmation table with a unique operation key |
+| Partner registry | `registry` | `{}` | Registration, proof, grant, recovery, event, enrollment and audit tables and their key constraints |
+
+Stop if either connection is missing, returns the wrong profile, reports a blocker or cannot run the check. A mixed profile means both roles share a database. Inspect the connection targets before applying migrations. Review public grants and access inherited by the `anon` and `authenticated` roles on private schemas and tables. Never repair a failed check by granting access to a web role.
+
+The result covers the listed database structures and grants. Verify the actual service credentials, native session validation, tenant, group, role and allowed destinations separately. Keep management disabled until the hosted workflow and revocation checks below pass.
+
 ## Managed registration
 
 Use this path for an owner-managed connection. It replaces the one-time manual register and grant calls below. The public partner API stays at v1. The owner command lives on the authenticated native API. The default application keeps the controls unavailable until the gateway advertises support.
