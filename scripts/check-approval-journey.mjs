@@ -221,7 +221,7 @@ export async function approvalFixture(required=true,documentCount=1){
   config.allowedOrigin=origin;
   return {origin,ownerToken,staffToken,applicantToken,stop:()=>new Promise(resolve=>{server.close(resolve);server.closeAllConnections();})};
  }
- return {org,group,field,get id(){return id;},get receipt(){return receipt;},form,mine,createDraft,draftCommand,owner,manager,destination,slots,ruleSettings,publish,control,transition,submit,applicant,approver,processor,other,query,scalar,queue,repeat,detail,staff,outputs,released,history,acknowledge,stage,listen,close:()=>db.close()};
+ return {db,org,group,field,get id(){return id;},get receipt(){return receipt;},form,mine,createDraft,draftCommand,owner,manager,destination,slots,ruleSettings,publish,control,transition,submit,applicant,approver,processor,other,query,scalar,queue,repeat,detail,staff,outputs,released,history,acknowledge,stage,listen,close:()=>db.close()};
 }
 
 if(import.meta.main){
