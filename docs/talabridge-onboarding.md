@@ -21,7 +21,7 @@ Check both result rows. A successful query can still report blockers.
 | Connection | Required profile | Required blockers | What to check if it fails |
 | --- | --- | --- | --- |
 | TalaWorks application | `native` | `{}` | Application functions, group columns and the private confirmation table with a unique operation key |
-| Partner registry | `registry` | `{}` | Registration, proof, grant, recovery, event, enrollment and audit tables and their key constraints |
+| Partner registry | `registry` | `{}` | Registration, proof, grant, recovery, event, enrollment, owner audit and identity audit tables and their key constraints |
 
 Stop if either connection is missing, returns the wrong profile, reports a blocker or cannot run the check. A mixed profile means both roles share a database. Inspect the connection targets before applying migrations. Review public grants and access inherited by the `anon` and `authenticated` roles on private schemas and tables. Never repair a failed check by granting access to a web role.
 
@@ -32,9 +32,9 @@ The result covers the listed database structures and grants. Verify the actual s
 Use this path for an owner-managed connection. It replaces the one-time manual register and grant calls below. The public partner API stays at v1. The owner command lives on the authenticated native API. The default application keeps the controls unavailable until the gateway advertises support.
 
 1. Review the provider settings below. Register the exact HTTPS callback on the portal, store secrets and the broker key on the trusted host, and approve one organization, group, role and permission ceiling. Require a separate registration for each role. The owner can neither change destinations nor submit key material.
-2. Install [the schema](../src/bridge/schema.sql) in a fresh private registry. An existing registry with recovery support needs [the management upgrade](../src/bridge/upgrade-management.sql) once. Apply the recovery upgrade first if the registry predates provider support. Use separate database roles and pools for native and registry operations.
+2. Install [the schema](../src/bridge/schema.sql) in a fresh private registry. For earlier registries, apply only the missing upgrades in order. Start with [recovery](../src/bridge/upgrade-recovery.sql), then [management](../src/bridge/upgrade-management.sql), then [identity history](../src/bridge/upgrade-identity.sql). A registry that already supports owner management needs only the last upgrade. Install identity history before updating any host that links or disconnects accounts. Existing links remain in place. History starts with the first new operation. Use separate database roles and pools for native and registry operations.
 3. Prepare an [approved partner](../src/bridge/management.ts) from the operator configuration. Choose a unique integration UUID and keep the reviewed registration immutable. Retain its public description until the owner revokes it. Discovery runs at registration and sign-in. An unavailable identity provider does not prevent revocation.
-4. Mount [the portal login handlers](../src/bridge/host.ts) at POST `/bridge/v1/onboarding/{integrationId}/link`, POST `/bridge/v1/onboarding/{integrationId}/sign-in` and the exact registered GET callback. Route each callback to its approved profile. Keep the binding in a protected server session. Validate CSRF and the session in `session`, including ownership of the initiated profile. Bind `confirmNative` to that request and verify fresh native authentication, a usable independent sign-in method and specific consent for the identity and registration. Deliver sign-in proofs only to the confidential client through `signedIn`. The final redirect is fixed and carries no code or proof. Do not log query strings or sensitive headers.
+4. Mount [the portal login handlers](../src/bridge/host.ts) at POST `/bridge/v1/onboarding/{integrationId}/link`, POST `/bridge/v1/onboarding/{integrationId}/sign-in` and the exact registered GET callback. Route each callback to its approved profile. Keep the binding in a protected server session. Validate CSRF and the session in `session`, including ownership of the initiated profile. Use [native confirmation](#confirm-a-connection-or-disconnection) to review the verified identity, or bind a trusted `confirmNative` implementation to that request. Require fresh native authentication, a usable independent sign-in method and specific consent for the identity and registration. Deliver sign-in proofs only to the confidential client through `signedIn`. The final redirect is fixed and carries no code or proof. Do not log query strings or sensitive headers.
 5. Serve [the bridge host](../src/bridge/host.ts) behind admission controls. In Node, pass it to `partnerListener`. For Workers, use [bridgeWorker](../src/bridge/worker.ts) with request-local resources, Node compatibility and private PostgreSQL bindings. Use separate native and registry pools. Close both after each request. A portal login handler needs its own trusted session host. Never use the cookie-free partner listener as the browser's login host.
 6. Wrap the native API transport with [withPartnerManagement](../src/bridge/gateway.ts) after native capability projection. Set the exact API and frontend origins and bind the private bridge service. Keep this wrapper unconfigured until the deployment passes the checklist. Use `nativeOwner` with the trusted native organization endpoint. The directory callback must resolve a display name and current eligibility from native account, group, membership, seat and subscription rules. Never use browser-supplied identities, email matches or fixture authorization.
 7. Register from **Integrations**. Complete a consented portal link and review the request in the intended organization. Confirm a minimal grant, a denied command, a permission change and a revoked session. Verify callback delivery and denial after revocation. Confirm all roles against the deployment's billing, storage and membership policies before admitting users.
@@ -76,6 +76,55 @@ POST `/api/v1/organizations/{organizationId}/talabridge` with native bearer auth
 Management changes and audit records commit together. Verify the returned organization and actor. Refresh after a conflict or an uncertain result before issuing another command. A grant always includes `read`. Sending messages needs conversation access and acknowledgment needs result access. The enrollment reference identifies a specific request. Revocation does not remove the user's native identity or delete a case.
 
 To stop new onboarding, withdraw the gateway capability and disable portal starts. To end existing access, revoke the grant or client first, then verify session and event denial. Keep the journal, confirmations and audit history for reconciliation.
+
+## Confirm a connection or disconnection
+
+Use [native confirmation](../src/bridge/confirmation.ts) when the portal needs to show the verified partner account before asking for consent. The optional review handler pauses the link after the provider callback. It leaves ordinary sign-in and the five partner API resources unchanged. No route, provider, or tenant is enabled by installing the code.
+
+### What the person sees
+
+1. From the portal, sign in to the partner account and return to the trusted confirmation page. Check the provider, tenant and account hint. For a connection, check the organization, group, role and maximum permissions. Resolve display names from the approved profile. Explain that an owner must still approve the access request.
+2. Sign in again with the same TalaWorks account and confirm the displayed action. Cancel to leave the connection unchanged. If the review expires or the account changes, start again. Renewing a session does not count as signing in again.
+3. Before disconnecting, check that the person can still sign in directly to TalaWorks. Explain that disconnecting ends **all** grants through that external identity, including grants in other groups. Applications and the native account remain. To remove a single permission or grant, use the owner controls instead.
+
+### Host integration
+
+Keep one protected, short-lived review per operation. Bind it to the initiating portal session and principal. The example assumes a server-side session store, a CSRF check, native sign-in and a fixed trusted API transport supplied by the portal.
+
+```ts
+import {nativeConfirmations, reviewDetails} from '../src/bridge/confirmation.ts'
+import {createLoginRoutes} from '../src/bridge/host.ts'
+
+const changes = nativeConfirmations({
+  db, base: access.base, origin: apiOrigin, send: trustedNativeFetch
+})
+const portal = createLoginRoutes({
+  partner, session, signedIn, returnUrl,
+  review: {url: confirmationPageUrl, save: savePrivateReview}
+})
+
+// To disconnect, obtain the selected link from this person's protected account.
+const pending = await changes.reviewUnlink(currentSession, identityId)
+await savePrivateReview(currentSession, pending)
+
+// On the confirmation page, send only this projection to the browser.
+const display = reviewDetails(await loadPrivateReview(currentSession))
+
+// On an explicit POST, verify the origin and CSRF, then take this review once.
+// Obtain the token and session ID from the trusted native sign-in result.
+const review = await takePrivateReview(currentSession, form.reviewId)
+await changes.confirm(currentSession, review, {
+  reviewId: form.reviewId, confirmed: form.confirmed === true,
+  sessionId: login.session.sessionId, accessToken: login.accessToken
+})
+```
+
+- Set the review page to an exact HTTPS URL on the callback origin without a query or fragment. Use private, non-cacheable responses. Render the account hint as text. Never send the saved review, proof, session binding, tokens or keys to the browser or logs. Discard the review on cancel, account change or expiry. Use the displayed ID for the POST so an old tab cannot approve a newer request.
+- The link review expires with its signed proof, at most 60 seconds after issue. A disconnect review also lasts 60 seconds. The adapter reads `GET /api/v1/auth/session` with the native bearer. The current active principal, session ID and verified native identity must agree. The native session must have started within 60 seconds. A missing or revoked method, locked account, changed profile or failed check prevents the change. Keep the host's separate sign-in and CSRF protections in place.
+- The registry records link creation, enrollment requests and disconnects in `talabridge.identity_log`. Each entry contains the actor, link reference, action, time and applicable client. A failed audit write rolls back the entire change. A successful disconnect retires all grants for that link. Existing sessions and pending event deliveries then fail their next authorization check.
+- Hosts using direct `provider.finish` or login routes without `review` must still provide their own trusted `confirmNative` implementation. Where all links use the review path, use `createAccess(db, base)` without a confirmation callback. This denies direct links and disconnects. Only the confirmation handler needs the native reauthentication result.
+
+Run the [isolated confirmation tests](../tests/bridge-confirmation.test.ts) before enabling the host. They exercise the native HTTP session route, the account SQL, a loopback issuer and a separate registry. Verify actual credentials, portal session storage, CSRF, cancellation, method loss and revoked partner access on the approved deployment before opening onboarding.
 
 ## Connect an approved provider
 
@@ -141,7 +190,7 @@ flowchart TD
   C -->|Success| F["Read current authorized view"]
 ```
 
-- For a new registry, install [the current schema](../src/bridge/schema.sql). For an existing v1 registry, apply [the one-time upgrade](../src/bridge/upgrade-recovery.sql) before starting the updated host. Never run both on the same registry. The upgrade keeps legacy pending writes outside automatic recovery.
+- For a new registry, install [the current schema](../src/bridge/schema.sql). For an earlier registry, follow the [upgrade sequence](#managed-registration) before starting the updated host. Never run a fresh install over an existing registry. The upgrade keeps legacy pending writes outside automatic recovery.
 - Install [the confirmation table](../src/bridge/native-receipts.sql) in the native application database. Use a private service role and a separate pool for each database. Keep both operation histories for the full retry and reconciliation window. No answers, file bytes or conversation text are required in confirmations.
 - Compose [the server-only adapter](https://github.com/georgekarlr/talaworks/blob/main/src/server/partnerTransactions.ts) with the existing registry. The `authorize` callback must set the authenticated native actor on the supplied transaction, check the active account, group, membership and seat, and return a boolean. The adapter verifies the database actor, rechecks authorization before each write and uses the native workflow functions. The download callback must resolve the released object for this principal and application and verify its integrity. Do not expose a database connection to a partner.
 - The native profile supports existing interactive data drafts, correction, messaging, direct handover, review, decision, verified outputs, acknowledgment and closure. File-intake draft submission and connected visits stay on the existing native path. Keep a deployment on its current profile if its workflow needs those capabilities.

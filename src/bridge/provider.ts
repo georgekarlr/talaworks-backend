@@ -99,7 +99,9 @@ export async function openProvider(options:ProviderOptions){
       code_challenge_method:'S256',max_age:linkPrincipal?'60':'300',...(linkPrincipal?{prompt:'login'}:{})}).toString();
     return url.href;
   }
-  async function finish(binding:string,callback:string,requestGrant=false){
+  // Only the trusted portal may hold the result. A link proof is short lived
+  // and can be reviewed before any identity or enrollment is written.
+  async function redeem(binding:string,callback:string){
     if(!label(binding)||binding.length<32||callback.length>8192)unauthenticated();
     const target=https(callback);
     const params=target.searchParams;
@@ -131,14 +133,20 @@ export async function openProvider(options:ProviderOptions){
       p.iat!>now||p.iat!<now-300||Number(p.auth_time)>p.iat!||
       Number(p.auth_time)<now-(flow.principal?60:300))unauthenticated();
     await current();
-    const nonce=randomUUID();
+    const nonce=randomUUID(),expires=Math.min(now+60,p.exp!);
     const handoff=await new SignJWT({tenant:c.tenant,redirectUri,integrationId,organizationId:c.organizationId,
       groupId:c.groupId,role:c.role,...(flow.principal?{principalId:flow.principal}:{})})
       .setProtectedHeader({alg:'ES256',typ:flow.principal?'talabridge-link+jwt':'talabridge-handoff+jwt'})
       .setIssuer(issuer).setSubject(p.sub).setAudience(c.audience).setJti(nonce).setIssuedAt(now)
-      .setExpirationTime(Math.min(now+60,p.exp!)).sign(privateKey);
-    if(flow.principal)return {kind:'linked' as const,identityId:await access.admin.link(integrationId,flow.principal,handoff,requestGrant)};
+      .setExpirationTime(expires).sign(privateKey);
+    if(flow.principal)return {kind:'link' as const,principalId:flow.principal,subject:p.sub,handoff,
+      expiresAt:expires*1000};
     return {kind:'handoff' as const,handoff,nonce};
   }
-  return {registration:()=>structuredClone(registration),register:(tx?:Query)=>access.admin.register(registration,tx),begin,finish};
+  async function finish(binding:string,callback:string,requestGrant=false){
+    const proof=await redeem(binding,callback);
+    if(proof.kind==='handoff')return proof;
+    return {kind:'linked' as const,identityId:await access.admin.link(integrationId,proof.principalId,proof.handoff,requestGrant)};
+  }
+  return {registration:()=>structuredClone(registration),register:(tx?:Query)=>access.admin.register(registration,tx),begin,redeem,finish};
 }

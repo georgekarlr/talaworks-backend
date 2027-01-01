@@ -1,11 +1,11 @@
 import {importJWK,jwtVerify,type JWTPayload} from 'jose';
 import {randomBytes,randomUUID} from 'node:crypto';
 import {redeemBridgeHandoff,type VerifiedHandoff} from '../domain/bridge-handoff.ts';
-import {conflict,deny,digest,exact,https,issuerUrl,invalid,label,one,permissions,unauthenticated,uuid,
+import {canonical,conflict,deny,digest,exact,https,issuerUrl,invalid,label,one,permissions,unauthenticated,uuid,
   type Database,type Delegation,type PublicKey,type Query,type Registration} from './policy.ts';
 
 type Identity=Pick<VerifiedHandoff,'issuer'|'tenant'|'subject'>;
-type LinkConfirmation={principalId:string;authenticatedAt:number;consented:boolean};
+type LinkConfirmation={principalId:string;authenticatedAt:number;consented:boolean;expiresAt?:number};
 export type Exchange={integrationId:string;redirectUri:string;clientAssertion:string;handoff:string};
 const key=async(k:PublicKey)=>{
   if(!exact(k,['kty','crv','x','y'])||k.kty!=='EC'||k.crv!=='P-256'||!label(k.x)||!label(k.y))invalid();
@@ -53,11 +53,11 @@ const live=`SELECT g.expires_at AS expiry, g.id AS "grantId", l.principal AS "pr
 const maxSessionSeconds=300;
 
 // Only a trusted administration process may receive the provisioning interface.
-// confirmNative must reauthenticate an independent native sign-in method and
-// collect consent for this exact identity and operation on a trusted surface.
+// Direct link and unlink are closed by default. A custom confirmNative must
+// reauthenticate independently and collect consent for this exact operation.
 export function createAccess(db:Database,base:string,confirmNative:(
   identity:Identity,operation:'link'|'unlink',principalId:string,client?:Readonly<Registration>
-)=>Promise<LinkConfirmation>,clock:()=>number=Date.now){
+)=>Promise<LinkConfirmation> = async()=>deny(),clock:()=>number=Date.now){
   const origin=https(base);
   if(origin.pathname!=='/bridge/v1'||base.includes('?'))invalid();
   const now=()=>{const n=clock();if(!Number.isSafeInteger(n)||n<1)deny();return n;};
@@ -68,11 +68,23 @@ export function createAccess(db:Database,base:string,confirmNative:(
     if(!row)unauthenticated();
     return row.registration;
   }
-  async function confirm({issuer,tenant,subject}:Identity,op:'link'|'unlink',id:string,registration?:Registration){
-    const auth=await confirmNative({issuer,tenant,subject},op,id,registration);
-    const age=now()-auth.authenticatedAt;
-    if(!uuid(id)||auth.principalId!==id||auth.consented!==true||
-       !Number.isSafeInteger(auth.authenticatedAt)||age<0||age>60000)deny();
+  async function confirm({issuer,tenant,subject,expiresAtMs}:Identity&{expiresAtMs?:number},
+      op:'link'|'unlink',id:string,registration?:Registration){
+    const {principalId,consented,authenticatedAt,expiresAt}=await confirmNative({issuer,tenant,subject},op,id,registration);
+    if(!uuid(id)||principalId!==id||consented!==true||!Number.isSafeInteger(authenticatedAt)||
+       expiresAt!==undefined&&!Number.isSafeInteger(expiresAt))deny();
+    // Recheck after any database lock waits, before committing the audit and change.
+    const check=()=>{
+      const at=now();
+      if(expiresAtMs!==undefined&&expiresAtMs<=at)unauthenticated();
+      if(at<authenticatedAt||at-authenticatedAt>60000||expiresAt!==undefined&&expiresAt<=at)deny();
+    };
+    check();
+    return check;
+  }
+  async function audit(tx:Query,action:'link'|'enroll'|'unlink',actor:string,identityId:string,clientId?:string){
+    await tx.query(`INSERT INTO talabridge.identity_log(action,actor,identity_id,client,occurred_at)
+      VALUES($1,$2,$3,$4,$5)`,[action,actor,identityId,clientId??null,now()]);
   }
   const admin={
     async register(input:Registration,tx:Query=db){
@@ -93,13 +105,17 @@ export function createAccess(db:Database,base:string,confirmNative:(
     async link(integrationId:string,principalId:string,token:string,requestGrant=false){
       const c=await client(integrationId);
       const p=await proofFor(c,token,'talabridge-link+jwt',now(),principalId);
-      await confirm(p,'link',principalId,c);
+      const check=await confirm(p,'link',principalId,c);
       return db.transaction(async tx=>{
-        await client(integrationId,tx);
+        if(canonical(await client(integrationId,tx))!==canonical(c))deny();
         await useProof(tx,p,now());
         const added=await one<{id:string}>(tx,`INSERT INTO talabridge.links(id,issuer,tenant,subject,principal,linked_at)
           VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING RETURNING id`,[randomUUID(),p.issuer,p.tenant,p.subject,principalId,now()]);
-        if(!requestGrant)return added?.id??deny();
+        if(added)await audit(tx,'link',principalId,added.id,integrationId);
+        if(!requestGrant){
+          check();
+          return added?.id??deny();
+        }
         // Reuse only the same independently confirmed principal. Each client needs its own consent.
         const identity=added??await one<{id:string}>(tx,`SELECT id FROM talabridge.links WHERE issuer=$1 AND tenant=$2
           AND subject=$3 AND principal=$4 AND NOT revoked FOR UPDATE`,[p.issuer,p.tenant,p.subject,principalId]);
@@ -109,15 +125,26 @@ export function createAccess(db:Database,base:string,confirmNative:(
           WHERE NOT EXISTS (SELECT 1 FROM talabridge.grants g WHERE g.client=$1 AND g.identity_id=$2
             AND NOT g.revoked AND g.expires_at>$3) RETURNING id`,[integrationId,identity.id,now()]);
         if(!pending)conflict();
+        await audit(tx,'enroll',principalId,identity.id,integrationId);
+        check();
         return identity.id;
       });
     },
     async unlink(id:string){
+      if(!uuid(id))deny();
       const entry=await one<Identity&{principal:string}>(db,`SELECT issuer,tenant,subject,principal
         FROM talabridge.links WHERE id=$1 AND NOT revoked`,[id]);
       if(!entry)deny();
-      await confirm(entry,'unlink',entry.principal);
-      await db.query('UPDATE talabridge.links SET revoked=true WHERE id=$1',[id]);
+      const check=await confirm(entry,'unlink',entry.principal);
+      await db.transaction(async tx=>{
+        const changed=await one(tx,`UPDATE talabridge.links SET revoked=true
+          WHERE id=$1 AND principal=$2 AND issuer=$3 AND tenant=$4 AND subject=$5 AND NOT revoked RETURNING id`,
+          [id,entry.principal,entry.issuer,entry.tenant,entry.subject]);
+        if(!changed)deny();
+        await tx.query('UPDATE talabridge.grants SET revoked=true WHERE identity_id=$1 AND NOT revoked',[id]);
+        await audit(tx,'unlink',entry.principal,id);
+        check();
+      });
     },
     async grant(integrationId:string,identityId:string,names:string[],expiresAt:number,tx:Query=db){
       const granted=[...names];
@@ -126,7 +153,7 @@ export function createAccess(db:Database,base:string,confirmNative:(
       if(!granted.every(n=>c.permissions.includes(n))||!Number.isSafeInteger(expiresAt)||expiresAt<=now())deny();
       const id=randomUUID();
       const row=await one(tx,`INSERT INTO talabridge.grants(id,client,identity_id,permissions,expires_at)
-        SELECT $1,$2,id,$3,$4 FROM talabridge.links WHERE id=$5 AND NOT revoked AND issuer=$6 AND tenant=$7
+        SELECT $1,$2,id,$3,$4 FROM talabridge.links WHERE id=$5 AND NOT revoked AND issuer=$6 AND tenant=$7 FOR SHARE
         RETURNING id`,[id,c.integrationId,granted,expiresAt,identityId,c.issuer,c.tenant]);
       if(!row)deny();
       return id;

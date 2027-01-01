@@ -46,6 +46,10 @@ test('require separate registry, active identity and grant uniqueness, recovery 
   assert.deepEqual(await inspect(db),{profile:'unconfigured',blockers:['No installation found']});
   await db.exec(source('src/bridge/schema.sql'));
   assert.deepEqual(await inspect(db),{profile:'registry',blockers:[]});
+  await db.exec('DROP TABLE talabridge.identity_log');
+  assert.deepEqual((await inspect(db)).blockers,['Missing or incompatible table talabridge.identity_log']);
+  await db.exec(source('src/bridge/upgrade-identity.sql'));
+  assert.deepEqual(await inspect(db),{profile:'registry',blockers:[]});
   await db.exec(`DROP TABLE talabridge.management_log;
     DROP INDEX talabridge.active_grant;
     DROP INDEX talabridge.active_identity;

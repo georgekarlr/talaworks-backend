@@ -38,6 +38,7 @@ WITH targets AS (
     ('registry','talabridge.commands','{"client":"uuid","principal":"uuid","intent":"uuid","fingerprint":"text","application":"uuid","action":"text","started_at":"bigint","completed_at":"bigint","receipt":"uuid","operation":"uuid","native_atomic":"boolean","grant_id":"uuid"}'),
     ('registry','talabridge.events','{"id":"uuid","sequence":"bigint","grant_id":"uuid","application":"uuid","action":"text","revision":"bigint","created_at":"bigint","attempts":"integer","next_at":"bigint","status":"text"}'),
     ('registry','talabridge.enrollments','{"id":"uuid","client":"uuid","identity_id":"uuid","requested_at":"bigint","grant_id":"uuid"}'),
+    ('registry','talabridge.identity_log','{"id":"bigint","identity_id":"uuid","actor":"uuid","client":"uuid","action":"text","occurred_at":"bigint"}'),
     ('registry','talabridge.management_log','{"id":"bigint","client":"uuid","actor":"uuid","occurred_at":"bigint","action":"text","grant_id":"uuid","permissions":"text[]","expires_at":"bigint"}')
 ), installed_tables AS (
   SELECT t.relation, c.oid,
@@ -64,6 +65,7 @@ WITH targets AS (
     ('talabridge.enrollments', 'id', false),
     ('talabridge.enrollments', 'client,identity_id', false),
     ('talabridge.enrollments', 'grant_id', false),
+    ('talabridge.identity_log', 'id', false),
     ('talabridge.management_log', 'id', false)
 ), private_schemas AS (
   SELECT oid, nspacl FROM pg_namespace

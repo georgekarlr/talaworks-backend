@@ -40,7 +40,9 @@ const handler = createPartnerApi({db, access, resolve: resolveNative, admit})
 const listener = partnerListener(base, handler)
 ```
 
-`confirmNative` receives the issuer, tenant, subject, requested operation and expected principal. Require a separate usable native sign-in method, a native reauthentication within 60 seconds and an explicit approval for precisely this link or unlink. Return the authenticated principal ID, authentication time in milliseconds and consent. Never populate this callback from partner request data. The native host owns the last-sign-in-method check. Unlinking revokes the external identity and invalidates all grants tied to that link.
+For a server-held review and an independent check against the native session API, use the [confirmation adapter](talabridge-onboarding.md#confirm-a-connection-or-disconnection). Apply the [identity history upgrade](../src/bridge/upgrade-identity.sql) to existing managed registries before deploying the updated host. New installations include this table.
+
+For direct provisioning, `confirmNative` receives the issuer, tenant, subject, requested operation and expected principal. Require a separate usable native sign-in method, a native reauthentication within 60 seconds and an explicit approval for precisely this link or unlink. Return the authenticated principal ID, authentication time in milliseconds and consent. Never populate this callback from partner request data. The native host owns the last-sign-in-method check. Unlinking revokes the external identity and invalidates all grants tied to that link.
 
 ## Provisioning and exchange
 

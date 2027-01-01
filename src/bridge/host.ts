@@ -1,6 +1,7 @@
 import {bridgeFailure,createPartnerApi} from './api.ts';
 import {createManagement,checkedProvider,type ManagementOptions,type ApprovedPartner} from './management.ts';
 import {deny,https,invalid,uuid} from './policy.ts';
+import {linkReview,type LinkReview,type VerifiedSession} from './confirmation.ts';
 import type {Transport} from './partner.ts';
 
 export type BridgeOptions=Parameters<typeof createPartnerApi>[0]&{management?:Omit<ManagementOptions,'db'|'access'>};
@@ -26,21 +27,24 @@ export function createBridgeHost(options:BridgeOptions):Transport{
   };
 }
 
-type VerifiedSession={binding:string;principalId?:string};
 type LoginOptions={
   partner:ApprovedPartner;
   // Verify session binding, native reauthentication, consent and CSRF on the trusted portal.
   session:(request:Request,intent:'link'|'sign-in'|'callback')=>Promise<VerifiedSession>;
   // Store proof or exchange it on the server. The browser receives only a clean redirect.
   signedIn:(session:VerifiedSession,proof:{handoff:string;nonce:string})=>Promise<void>;
+  // Store the review in the protected session. Never serialize it to a page.
+  review?:{url:string;save:(session:VerifiedSession,review:LinkReview)=>Promise<void>};
   returnUrl:string
 };
 
 // Mount on the registered portal origin. Each profile owns one exact callback.
-export function createLoginRoutes({partner,session,signedIn,returnUrl}:LoginOptions):Transport{
+export function createLoginRoutes({partner,session,signedIn,review,returnUrl}:LoginOptions):Transport{
   const {redirectUri,integrationId}=partner.registration;
   const {origin}=https(redirectUri);
-  if(https(returnUrl).origin!==origin||returnUrl.includes('?')||returnUrl===redirectUri)invalid();
+  for(const url of review?[review.url,returnUrl]:[returnUrl]){
+    if(https(url).origin!==origin||url.includes('?')||url===redirectUri)invalid();
+  }
   const start=origin+'/bridge/v1/onboarding/'+integrationId+'/';
   const redirect=(location:string)=>new Response(null,{status:303,headers:{...privateHeaders,location}});
   return async request=>{
@@ -56,7 +60,12 @@ export function createLoginRoutes({partner,session,signedIn,returnUrl}:LoginOpti
       if(request.method!=='GET'||request.url.split('?')[0]!==redirectUri)return hidden();
       const state=await session(request,'callback');
       const provider=await checkedProvider(partner);
-      const proof=await provider.finish(state.binding,request.url,true);
+      const proof=review?await provider.redeem(state.binding,request.url):await provider.finish(state.binding,request.url,true);
+      if(proof.kind==='link'){
+        if(!review)deny();
+        await review.save(state,linkReview(state,provider.registration(),proof));
+        return redirect(review.url);
+      }
       if(proof.kind==='handoff')await signedIn(state,{handoff:proof.handoff,nonce:proof.nonce});
       return redirect(returnUrl);
     }catch(error){return bridgeFailure(error);}
