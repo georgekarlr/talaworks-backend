@@ -1,3 +1,5 @@
+import {requestedForm,withForm} from './receipt-form.mjs';
+
 const applicantProfile='application/json;profile=talaworks-applicants-v1, application/json';
 const received=/^\/api\/v1\/organizations\/[0-9a-f-]{36}\/data-received(?:-pages(?:\/[0-9a-f-]{36})?)?$/i;
 const authorProfile='application/json;profile=talaworks-receipt-authors-v1, application/json';
@@ -29,11 +31,16 @@ async function negotiated(result,started){
   const headers=new Headers(response.headers);
   headers.set(receiptHeader,started===undefined?'select-v1':'detail-v1;ms='+Math.max(0,Date.now()-started));
   headers.append('Access-Control-Expose-Headers',receiptHeader);
+  if(started===undefined){
+    headers.set('X-TalaWorks-Form','select-v1');
+    headers.append('Access-Control-Expose-Headers','X-TalaWorks-Form');
+  }
   return new Response(response.body,{status:200,headers});
 }
 
-function selectedReceipt(request,path,accept,dispatch){
-  const match=selection.exec(accept);
+async function selectedReceipt(request,path,accept,dispatch){
+  const form=requestedForm(accept);
+  const match=form?[accept,form.groupId,form.submissionId]:selection.exec(accept);
   if(!match||!eligible(request,path)){
     return new Response(null,{status:400,headers:{'cache-control':'no-store'}});
   }
@@ -41,7 +48,9 @@ function selectedReceipt(request,path,accept,dispatch){
   const headers=new Headers(request.headers);
   headers.set('Accept',applicantProfile);
   const detail=new Request(api+path+'/'+match[1]+'/'+match[2],{headers,signal:request.signal,redirect:'manual'});
-  return negotiated(compatibleResponse(true,()=>dispatch(detail)),started);
+  const response=await negotiated(compatibleResponse(true,()=>dispatch(detail)),started);
+  if(!form)return response;
+  return withForm(response,request,{...form,organizationId:path.split('/')[4]},dispatch);
 }
 
 // Adapt successful list and receipt responses. Keep the original request
@@ -50,7 +59,7 @@ export function submissionListResponse(request, path, dispatch) {
   const staff=staffDetail.exec(path);
   const accept=request.headers.get('Accept');
   if(request.method==='GET'&&received.test(path)){
-    if(accept?.includes('tw-receipt-v1'))return selectedReceipt(request,path,accept,dispatch);
+    if(accept?.includes('tw-receipt-v1')||accept?.includes(';tw2='))return selectedReceipt(request,path,accept,dispatch);
     if(accept!==applicantProfile)return compatibleResponse(false,dispatch,false,true);
     const headers=new Headers(request.headers);
     headers.set('Accept','application/json;profile=talaworks-closure-v1, application/json');

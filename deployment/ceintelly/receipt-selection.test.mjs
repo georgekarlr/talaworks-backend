@@ -91,3 +91,90 @@ test('denials and rate limits never retry or revert to the list, other methods k
   for(const headers of [{'set-cookie':'fixture'},{'access-control-allow-origin':'*'}])
     assert.equal((await run(make(),()=>reply({},headers))).headers.has(header),false);
 });
+
+const receiptId=crypto.randomUUID();
+const streamed='application/x-ndjson;tw2='+[group,id,receiptId].map(s=>s.replaceAll('-','')).join('.');
+const ids={organizationId:org,groupId:group,submissionId:id};
+const submission={...ids,receiptId,revision:8,ruleVersion:2,status:'submitted',submittedAt:'2026-12-27T04:00:00Z',
+  values:{'68a36f58-301a-4aed-a709-1b85ab82dd30':'Route'}};
+const runtime={...ids,revision:8,ruleVersion:2,progress:{path:[]}};
+const detailUrl=api+path+'/'+group+'/'+id;
+const readLines=async res=>(await res.text()).trim().split('\n').map(s=>JSON.parse(s));
+
+test('a negotiated first selection sends the detail before its signed staff form is available',async()=>{
+  assert.ok(streamed.length<=128);
+  assert.equal((await run(make(profile),()=>reply({items:[]}))).headers.get('x-talaworks-form'),'select-v1');
+  for(const intakeMode of ['files','data_only']){
+    const detail={submission:{...submission,intakeMode}};
+    const gate=Promise.withResolvers();
+    const calls=[];
+    const response=await run(make(streamed),forward=>{
+      calls.push(forward);
+      if(forward.url===detailUrl)return reply(detail);
+      return gate.promise;
+    });
+    assert.equal(response.headers.get('content-type'),'application/x-ndjson');
+    assert.match(response.headers.get('cache-control'),/no-store/);
+    assert.match(response.headers.get(header),/^detail-v1;ms=\d+$/);
+    const reader=response.body.getReader();
+    assert.deepEqual(JSON.parse(new TextDecoder().decode((await reader.read()).value)),detail);
+    assert.deepEqual(calls.map(r=>[r.method,r.url]),[['GET',detailUrl],['POST',api+'/api/v1/form-runtime']]);
+    const req=calls[1];
+    for(const key of ['authorization','origin','cf-connecting-ip','x-talaworks-contract'])
+      assert.equal(req.headers.get(key),calls[0].headers.get(key));
+    assert.equal(req.headers.get('content-type'),'application/json');
+    assert.deepEqual(await req.json(),{...ids,action:'read',staffWorkspace:true,expectedRevision:8,
+      formUpdates:true,retries:true,followUps:true,...(intakeMode==='files'?{documents:true}:{})});
+    gate.resolve(reply(runtime));
+    assert.deepEqual(JSON.parse(new TextDecoder().decode((await reader.read()).value)),{status:200,body:runtime});
+    assert.ok((await reader.read()).done);
+  }
+});
+
+test('standard, stale, wrong-scope and unverified receipts cannot dispatch a form',async()=>{
+  for(const change of [{values:{}},{groupId:id},{organizationId:id},{submissionId:org},{receiptId:id},
+      {submittedAt:null},{status:'draft'},{revision:0},{ruleVersion:null},{intakeMode:'other'}]){
+    let reads=0;
+    const detail={submission:{...submission,...change}};
+    const res=await run(make(streamed),()=>{reads++;return reply(detail);});
+    assert.deepEqual(await res.json(),detail);
+    assert.equal(reads,1);
+  }
+  for(const [accept,extra] of [[streamed+'x',{}],[streamed,{origin:'https://example.invalid'}],
+      [streamed,{cookie:'fixture'}],[streamed,{'x-talaworks-device':'test'}]]){
+    const res=await run(make(accept,extra),()=>assert.fail('unapproved dispatch'));
+    assert.equal(res.status,400);
+  }
+  for(const status of [401,403,409,429,500]){
+    let reads=0;
+    const res=await run(make(streamed),()=>{reads++;return new Response(null,{status});});
+    assert.equal(res.status,status);assert.equal(reads,1);
+  }
+});
+
+test('form denials, stale results and unsafe responses end the stream without returning a body or retrying',async()=>{
+  for(const [status,respond] of [[403,()=>Response.json({private:true},{status:403})],[429,()=>new Response(null,{status:429})],
+    [502,()=>reply({...runtime,groupId:id})],[502,()=>reply({...runtime,ruleVersion:7})],[502,()=>reply({...runtime,revision:1})],
+    [502,()=>reply(runtime,{'set-cookie':'test'})],[502,()=>reply(runtime,{'cache-control':'public'})],
+    [502,()=>reply(runtime,{'access-control-allow-origin':'*'})],[503,()=>{throw Error('unavailable');}]]){
+    let requests=0;
+    const res=await run(make(streamed),forward=>{
+      requests++;
+      return forward.url===detailUrl?reply({submission}):respond();
+    });
+    assert.deepEqual(await readLines(res),[{submission},{status}]);
+    assert.equal(requests,2);
+  }
+});
+
+test('leaving a receipt aborts the pending signed form',async()=>{
+  let signal;
+  const res=await run(make(streamed),forward=>{
+    if(forward.url===detailUrl)return reply({submission});
+    signal=forward.signal;
+    return new Promise((resolve,reject)=>signal.addEventListener('abort',()=>reject(signal.reason),{once:true}));
+  });
+  assert.equal(signal.aborted,false);
+  await res.body.cancel();
+  assert.equal(signal.aborted,true);
+});
