@@ -40,7 +40,7 @@ export function linkReview(session:VerifiedSession,registration:Registration,
 
 // Use the current native session projection. Session creation time survives
 // token renewal. Neither the partner login time nor token issue time qualifies.
-function independentMethod(value:unknown,principalId:string,sessionId:string){
+export function independentMethod(value:unknown,principalId:string,sessionId:string){
   if(!object(value))deny();
   const {principal,session,identities}=value;
   const issuer='talaworks://auth';

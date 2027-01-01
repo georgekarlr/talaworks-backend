@@ -7,12 +7,14 @@ import {openProvider,providerRegistration,type ProviderOptions} from './provider
 
 export const nativeVersion='2026-11-30.v1';
 type Provider=Awaited<ReturnType<typeof openProvider>>;
-export type ApprovedPartner={
+type Registrar=Pick<Provider,'registration'|'register'>;
+export type ApprovedPartner<T extends Registrar=Registrar>={
   name:string;groupName:string;registration:Registration;
   // Discovery is deliberately lazy. An issuer outage must never prevent revocation.
-  open:()=>Promise<Provider>
+  open:()=>Promise<T>
 };
-export async function approvedPartner(name:string,groupName:string,config:ProviderOptions):Promise<ApprovedPartner>{
+export type ExternalPartner=ApprovedPartner<Provider>;
+export async function approvedPartner(name:string,groupName:string,config:ProviderOptions):Promise<ExternalPartner>{
   return {name,groupName,registration:await providerRegistration(config),open:()=>openProvider(config)};
 }
 
@@ -30,7 +32,7 @@ const members=`SELECT e.id,e.identity_id,e.requested_at,e.grant_id,l.principal,g
   LEFT JOIN talabridge.grants g ON e.grant_id=g.id AND e.client=g.client AND e.identity_id=g.identity_id
   WHERE e.client=$1 AND NOT l.revoked`;
 const revision=(p:ApprovedPartner)=>digest(canonical([p.name,p.groupName,p.registration]));
-export async function checkedProvider(partner:ApprovedPartner){
+export async function checkedProvider<T extends Registrar>(partner:ApprovedPartner<T>){
   const provider=await partner.open();
   if(canonical(provider.registration())!==canonical(partner.registration))conflict();
   return provider;

@@ -1,5 +1,5 @@
 import {bridgeFailure,createPartnerApi} from './api.ts';
-import {createManagement,checkedProvider,type ManagementOptions,type ApprovedPartner} from './management.ts';
+import {createManagement,checkedProvider,type ManagementOptions,type ExternalPartner} from './management.ts';
 import {deny,https,invalid,uuid} from './policy.ts';
 import {linkReview,type LinkReview,type VerifiedSession} from './confirmation.ts';
 import type {Transport} from './partner.ts';
@@ -28,7 +28,7 @@ export function createBridgeHost(options:BridgeOptions):Transport{
 }
 
 type LoginOptions={
-  partner:ApprovedPartner;
+  partner:ExternalPartner;
   // Verify session binding, native reauthentication, consent and CSRF on the trusted portal.
   session:(request:Request,intent:'link'|'sign-in'|'callback')=>Promise<VerifiedSession>;
   // Store proof or exchange it on the server. The browser receives only a clean redirect.

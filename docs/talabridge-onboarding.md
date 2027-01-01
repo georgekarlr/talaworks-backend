@@ -4,6 +4,22 @@
 
 Use these instructions for the server-side OpenID Connect profile. The partner backend retains its existing skin, SDK controls and navigation. The user authenticates on the provider's hosted page. Linking needs a separate native account confirmation and explicit consent for the displayed issuer, tenant and group.
 
+## First-party applications
+
+Use the [first-party adapter](../src/bridge/first-party.ts) for an approved internal application that signs in through TalaWorks. No external identity provider is required.
+
+1. Construct `firstPartyApplication` on the trusted host with the fixed native API origin, site, registration identifiers, role and allowed permissions. Keep distinct ES256 issuer and client key pairs on the server. Supply the native transport and an access service with independent confirmation enabled.
+2. Include the returned `partner` in the managed catalog. Have the owner register the application. Present its scope and obtain explicit consent with a fresh native sign-in. Pass the current protected account and session to `requestAccess` within 60 seconds. The independent confirmation callback must verify the exact registration, principal and operation. The result is pending until an owner grants permissions and an expiry.
+3. Pass a per-user session source to `connect`. It supplies the current bearer credential only to the fixed native session service. Use the returned `request` with the partner lifecycle SDK. A changed session, identity or account ends access. Call `close` at sign-out. Never pass the native credential or signing keys to a partner.
+
+### Private dashboard demo
+
+The hosted dashboard uses the existing Pages API binding to verify each session. Its fictional requests use [separate tables](../src/bridge/demo.sql) on the existing native project. It cannot register a managed partner, grant organization access or load a native case.
+
+Apply the demo schema once and provision one gateway digest in the same transaction. Generate a random 32-byte proof encoded as 64 lowercase hexadecimal characters. Store only the SHA-256 digest of its UTF-8 text in `talabridge_demo.gateway.digest`. Configure the production Pages secret `TALABRIDGE_DEMO` as JSON containing the current project's HTTPS `origin`, publishable `key` and `proof`. Keep it out of browser build variables. The RPC also checks the authenticated database actor. Anonymous callers and direct table access receive no permissions. A missing binding leaves the route unavailable.
+
+Run `node --experimental-strip-types --test tests/bridge-first-party.test.ts tests/bridge-demo.test.ts` from the backend root. Use the frontend paired checks for Node, workerd, PostgreSQL and Chromium.
+
 ## Check the target databases
 
 Run the [read-only database check](../scripts/check-talabridge-database.sql) before setup and again after installation or an upgrade. It reads PostgreSQL catalogs only. Use separate connections to the two databases. The example uses locally configured PostgreSQL service names so credentials stay out of command history.

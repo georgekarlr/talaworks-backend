@@ -38,6 +38,18 @@ async function json(send:Transport,url:string,init:RequestInit={}){
   }catch{return unauthenticated();}
 }
 
+// Server only. Both trusted issuers use the same one-use, audience-bound proof.
+export async function issueProof(c:Registration,key:CryptoKey,subject:string,now:number,expiry:number,principal:string|null){
+  const nonce=randomUUID();
+  const {tenant,redirectUri,integrationId,organizationId,groupId,role}=c;
+  const handoff=await new SignJWT({tenant,redirectUri,integrationId,organizationId,groupId,role,
+    ...(principal?{principalId:principal}:{})})
+    .setProtectedHeader({alg:'ES256',typ:principal?'talabridge-link+jwt':'talabridge-handoff+jwt'})
+    .setIssuer(c.issuer).setSubject(subject).setAudience(c.audience).setJti(nonce).setIssuedAt(now)
+    .setExpirationTime(Math.min(now+60,expiry)).sign(key);
+  return {handoff,nonce};
+}
+
 // A confidential OIDC broker translates a verified ID token into the existing
 // proof format. Its scoped signing key never leaves this trusted host. Provision
 // only from reviewed operator configuration, never from a callback or discovery.
@@ -133,12 +145,8 @@ export async function openProvider(options:ProviderOptions){
       p.iat!>now||p.iat!<now-300||Number(p.auth_time)>p.iat!||
       Number(p.auth_time)<now-(flow.principal?60:300))unauthenticated();
     await current();
-    const nonce=randomUUID(),expires=Math.min(now+60,p.exp!);
-    const handoff=await new SignJWT({tenant:c.tenant,redirectUri,integrationId,organizationId:c.organizationId,
-      groupId:c.groupId,role:c.role,...(flow.principal?{principalId:flow.principal}:{})})
-      .setProtectedHeader({alg:'ES256',typ:flow.principal?'talabridge-link+jwt':'talabridge-handoff+jwt'})
-      .setIssuer(issuer).setSubject(p.sub).setAudience(c.audience).setJti(nonce).setIssuedAt(now)
-      .setExpirationTime(expires).sign(privateKey);
+    const expires=Math.min(now+60,p.exp!);
+    const {handoff,nonce}=await issueProof(c,privateKey,p.sub,now,expires,flow.principal);
     if(flow.principal)return {kind:'link' as const,principalId:flow.principal,subject:p.sub,handoff,
       expiresAt:expires*1000};
     return {kind:'handoff' as const,handoff,nonce};
